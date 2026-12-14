@@ -227,3 +227,37 @@ func TestGetBoxes(t *testing.T) {
 		t.Errorf("json: %d %q", code, out)
 	}
 }
+
+func TestDeleteBoxCLI(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	if code, _, stderr := run("delete", "box", "web"); code == 0 || !strings.Contains(stderr, "not found") {
+		t.Errorf("unknown box: %d %s", code, stderr)
+	}
+	if code, out, stderr := run("apply", "-f", filepath.Join(e.dir, "web.yaml")); code != 0 {
+		t.Fatalf("apply: %s %s", out, stderr)
+	}
+	// The apply cannot finish without workers: abort it, then delete.
+	_, out, _ := run("get", "boxes", "--output", "json")
+	var boxes []map[string]any
+	json.Unmarshal([]byte(out), &boxes)
+	if len(boxes) != 1 {
+		t.Fatalf("boxes: %s", out)
+	}
+	run("operation", "abort", boxes[0]["lastOperation"].(string))
+	for i := 0; i < 3; i++ {
+		e.m.Reconcile(time.Now())
+	}
+	code, out, stderr := run("delete", "box", "web")
+	if code != 0 || !strings.Contains(out, "box web: deleting (volumes are kept); operation") {
+		t.Fatalf("delete: %d %q %s", code, out, stderr)
+	}
+	if _, out, _ := run("get", "boxes", "--output", "json"); strings.TrimSpace(out) != "[]" {
+		t.Errorf("still listed: %s", out)
+	}
+	if code, _, stderr := run("delete", "box"); code != 2 || !strings.Contains(stderr, "Usage") {
+		t.Errorf("usage: %d %s", code, stderr)
+	}
+}
