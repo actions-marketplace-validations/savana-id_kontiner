@@ -275,10 +275,19 @@ func (m *Master) Reconcile(now time.Time) error {
 	}
 	sort.Slice(ops, func(i, j int) bool { return ops[i].CreatedAt.Before(ops[j].CreatedAt) })
 	for _, op := range ops {
-		if op.Type != OpApplyBox || op.Phase.Terminal() {
+		if op.Phase.Terminal() {
 			continue
 		}
-		if err := m.reconcileApply(op, now); err != nil && !errors.Is(err, operation.ErrPhaseChanged) && !errors.Is(err, store.ErrConflict) {
+		var err error
+		switch op.Type {
+		case OpApplyBox:
+			err = m.reconcileApply(op, now)
+		case OpDeleteBox:
+			err = m.reconcileDelete(op)
+		default:
+			continue
+		}
+		if err != nil && !errors.Is(err, operation.ErrPhaseChanged) && !errors.Is(err, store.ErrConflict) {
 			errs = append(errs, fmt.Errorf("operation %s: %w", op.ID, err))
 		}
 	}
