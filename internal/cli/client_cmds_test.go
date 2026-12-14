@@ -1,0 +1,179 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/savana-id/kontiner/internal/api"
+	"github.com/savana-id/kontiner/internal/ca"
+	"github.com/savana-id/kontiner/internal/deploy"
+	"github.com/savana-id/kontiner/internal/master"
+	"github.com/savana-id/kontiner/internal/operation"
+)
+
+const cliManifest = `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: web}
+spec: {members: [{kind: Workload, name: web}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: web}
+spec:
+  image: registry.lab.example/web:1
+  replicas: 1
+  resources: {requests: {cpu: 100m, memory: 64Mi}}
+`
+
+type cliEnv struct {
+	m     *master.Master
+	url   string
+	dir   string
+	creds string
+}
+
+// startAPI runs a real API server and writes an operator identity to disk.
+func startAPI(t *testing.T) *cliEnv {
+	t.Helper()
+	m, err := master.Bootstrap(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, key, _ := m.CA.IssueServer("api", []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
+	cfg, _ := api.TLSConfig(m.CA, cert, key)
+	h, _ := (&api.Server{M: m}).Handler()
+	srv := httptest.NewUnstartedServer(h)
+	srv.TLS = cfg
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	creds := filepath.Join(dir, "ci")
+	c, k, _ := m.CA.IssueClient("ci", ca.RoleOperator)
+	os.MkdirAll(creds, 0o700)
+	os.WriteFile(filepath.Join(creds, "client.crt"), c, 0o644)
+	os.WriteFile(filepath.Join(creds, "client.key"), k, 0o600)
+	os.WriteFile(filepath.Join(creds, "ca.crt"), m.CA.CertPEM(), 0o644)
+	os.WriteFile(filepath.Join(dir, "web.yaml"), []byte(cliManifest), 0o644)
+	t.Setenv("KONTINER_CONFIG", filepath.Join(dir, "config.json"))
+	return &cliEnv{m: m, url: srv.URL, dir: dir, creds: creds}
+}
+
+func run(args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := Run(args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestApplyWaitContract(t *testing.T) {
+	e := startAPI(t)
+	defer func(p time.Duration) { pollInterval = p }(pollInterval)
+	pollInterval = 10 * time.Millisecond
+	file := filepath.Join(e.dir, "web.yaml")
+
+	// No server configured: unreachable, nothing applied.
+	if code, _, stderr := run("apply", "-f", file); code != deploy.ExitUnreachable || !strings.Contains(stderr, "context add") {
+		t.Fatalf("no server: %d %s", code, stderr)
+	}
+	if code, out, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatalf("context add: %d %s %s", code, out, stderr)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(e.dir, "config.json")); !strings.Contains(string(raw), `"current": "lab"`) {
+		t.Errorf("config: %s", raw)
+	}
+	if fi, _ := os.Stat(filepath.Join(e.dir, "config.json")); fi.Mode().Perm() != 0o600 {
+		t.Errorf("config mode %v", fi.Mode())
+	}
+	// Invalid locally: exit 2, no request needed.
+	bad := filepath.Join(e.dir, "bad.yaml")
+	os.WriteFile(bad, []byte(strings.Replace(cliManifest, "replicas", "replica", 1)), 0o644)
+	if code, _, stderr := run("apply", "-f", bad); code != deploy.ExitInvalid || !strings.Contains(stderr, "replica") {
+		t.Errorf("invalid: %d %s", code, stderr)
+	}
+	if code, out, _ := run("apply", "-f", file, "--dry-run"); code != 0 || !strings.Contains(out, "nothing applied") {
+		t.Errorf("dry run: %d %s", code, out)
+	}
+
+	// Timeout: exit 3, Result printed, operation still running.
+	code, out, stderr := run("apply", "-f", file, "--wait", "--timeout", "50ms", "--output", "json")
+	res, err := deploy.Parse([]byte(out))
+	if code != deploy.ExitTimeout || err != nil || res.Phase != "Pending" || !strings.Contains(stderr, "kontiner operation wait "+res.OperationID) {
+		t.Fatalf("timeout: %d %q %q %v", code, out, stderr, err)
+	}
+	// Busy Box: exit 5.
+	if code, _, stderr := run("apply", "-f", file); code != deploy.ExitConflict {
+		t.Errorf("busy: %d %s", code, stderr)
+	}
+
+	// A controller finishes the operation while the CLI waits.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		e.m.Operations.Advance(res.OperationID, operation.Running, "")
+		time.Sleep(50 * time.Millisecond)
+		e.m.Operations.Advance(res.OperationID, operation.Succeeded, "")
+	}()
+	code, out, stderr = run("operation", "wait", res.OperationID, "--output", "json", "--timeout", "10s")
+	final, err := deploy.Parse([]byte(out))
+	if code != deploy.ExitSucceeded || err != nil || final.Phase != "Succeeded" || final.Revision != 1 {
+		t.Fatalf("wait: %d %q %q", code, out, stderr)
+	}
+
+	// A failed operation exits 1 with the result.
+	code, out, _ = run("apply", "-f", file, "--output", "json")
+	var r2 deploy.Result
+	json.Unmarshal([]byte(out), &r2)
+	e.m.Operations.Advance(r2.OperationID, operation.Failed, "image pull failed")
+	code, out, _ = run("operation", "wait", r2.OperationID)
+	if code != deploy.ExitFailed || !strings.Contains(out, "image pull failed") {
+		t.Errorf("failed: %d %s", code, out)
+	}
+
+	// Explicit flags override the context; a non-operator identity is refused (4).
+	mon := filepath.Join(e.dir, "mon")
+	c, k, _ := e.m.CA.IssueClient("prom", ca.RoleMonitoring)
+	os.MkdirAll(mon, 0o700)
+	os.WriteFile(filepath.Join(mon, "c.crt"), c, 0o644)
+	os.WriteFile(filepath.Join(mon, "c.key"), k, 0o600)
+	if code, _, stderr := run("get", "nodes", "--cert-file", filepath.Join(mon, "c.crt"), "--key-file", filepath.Join(mon, "c.key")); code != deploy.ExitUnreachable || !strings.Contains(stderr, "forbidden") {
+		t.Errorf("monitoring get nodes: %d %s", code, stderr)
+	}
+	if code, out, _ := run("get", "nodes"); code != 0 || !strings.HasPrefix(out, "NAME") {
+		t.Errorf("get nodes: %d %s", code, out)
+	}
+}
+
+func TestApplyRejectsHTTP(t *testing.T) {
+	e := startAPI(t)
+	code, _, stderr := run("apply", "-f", filepath.Join(e.dir, "web.yaml"), "--server", "http://127.0.0.1:1",
+		"--ca-file", filepath.Join(e.creds, "ca.crt"), "--cert-file", filepath.Join(e.creds, "client.crt"), "--key-file", filepath.Join(e.creds, "client.key"))
+	if code != deploy.ExitUnreachable || !strings.Contains(stderr, "https://") {
+		t.Errorf("http server: %d %s", code, stderr)
+	}
+}
+
+func TestNodeStatus(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339Nano) }
+	cases := []struct {
+		n          map[string]any
+		status, hb string
+	}{
+		{map[string]any{"lastHeartbeat": ago(3 * time.Second)}, "Ready", "3s ago"},
+		{map[string]any{}, "NotReady", "never"},
+		{map[string]any{"lastHeartbeat": "0001-01-01T00:00:00Z"}, "NotReady", "never"},
+		{map[string]any{"lastHeartbeat": ago(2 * time.Minute)}, "NotReady", "2m0s ago"},
+		{map[string]any{"lastHeartbeat": ago(time.Second), "cordoned": true}, "cordoned", "1s ago"},
+		{map[string]any{"lastHeartbeat": ago(time.Hour), "fenced": true}, "NotReady,fenced", "1h0m0s ago"},
+	}
+	for _, c := range cases {
+		if s, hb := nodeStatus(c.n, now); s != c.status || hb != c.hb {
+			t.Errorf("%v: %q %q, want %q %q", c.n, s, hb, c.status, c.hb)
+		}
+	}
+}

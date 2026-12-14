@@ -4,6 +4,7 @@ package cluster
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -74,7 +75,33 @@ type Node struct {
 	Allocatable   Resources         `json:"allocatable"`
 	Allocated     Resources         `json:"allocated"`
 	FreeDiskBytes int64             `json:"freeDiskBytes"`
-	Volumes       []string          `json:"volumes,omitempty"` // named volumes present on this node
+	// DiskPressure is reported by the worker when free disk is below its
+	// threshold: no new placement or move staging lands on the node.
+	// AgentVersion is the worker agent's build version, checked against the
+	// master's on enrollment and whenever the agent reconnects.
+	AgentVersion string `json:"agentVersion,omitempty"`
+	// Address is the IP or DNS name other nodes and the ingress use to reach
+	// instance ports on this worker, as the agent reports it.
+	Address      string   `json:"address,omitempty"`
+	DiskPressure bool     `json:"diskPressure,omitempty"`
+	Volumes      []string `json:"volumes,omitempty"` // named volumes present on this node
+	// StopProof is the evidence accepted at the last unfence.
+	StopProof *StopProof `json:"stopProof,omitempty"`
+}
+
+// StopProof is the stop evidence accepted when the node was last unfenced:
+// proof that these instances were stopped and these volumes unmounted while
+// the node was fenced at Epoch.
+type StopProof struct {
+	Epoch     uint64   `json:"epoch"`
+	Method    string   `json:"method"`
+	Instances []string `json:"instances,omitempty"`
+	Volumes   []string `json:"volumes,omitempty"`
+}
+
+// Proves reports whether the proof covers the instance and all its volumes.
+func (p *StopProof) Proves(instance string, volumes []string) bool {
+	return p != nil && covers(p.Instances, []string{instance}) && covers(p.Volumes, volumes)
 }
 
 // Schedulable reports whether the node may take new placements.
@@ -89,6 +116,23 @@ func (n Node) Schedulable() bool {
 // has been rescheduled elsewhere.
 func (n Node) ValidToken(epoch uint64) bool {
 	return !n.Fenced && epoch == n.FenceEpoch
+}
+
+// DefaultHeartbeatGrace is how long after its last heartbeat a node still
+// counts as live (workers report every 2s by default).
+const DefaultHeartbeatGrace = 30 * time.Second
+
+// Live reports whether the node has reported within grace of now; if not,
+// why. A node that never reported (joined, but its agent never ran with the
+// identity) is not live.
+func (n Node) Live(now time.Time, grace time.Duration) (bool, string) {
+	if n.LastHeartbeat.IsZero() {
+		return false, "node has not reported since it joined"
+	}
+	if age := now.Sub(n.LastHeartbeat); age > grace {
+		return false, fmt.Sprintf("no heartbeat for %s", age.Round(time.Second))
+	}
+	return true, ""
 }
 
 // Unhealthy reports whether the node has missed heartbeats past grace and is a
@@ -131,6 +175,11 @@ type Assignment struct {
 	ImageDigest         string    `json:"imageDigest"`
 	Resources           Resources `json:"resources"`
 	Volumes             []string  `json:"volumes,omitempty"`
+	// VolumeGenerations holds, for volumes that were ever moved, the
+	// generation of the authoritative ownership record at placement. The
+	// worker mounts only a local copy of exactly that generation, and never
+	// creates such a volume empty.
+	VolumeGenerations map[string]uint64 `json:"volumeGenerations,omitempty"`
 }
 
 // AcceptStatus reports whether a worker status tagged with statusGen should be

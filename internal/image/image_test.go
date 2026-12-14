@@ -92,20 +92,29 @@ func TestCacheLifecycle(t *testing.T) {
 		t.Fatal("empty cache should not have the digest")
 	}
 
-	dir, err := c.EnsureDir(d)
+	st, err := c.Stage()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Extracted but not yet committed: still not "present".
-	if err := os.WriteFile(filepath.Join(dir, "etc-hostname"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(st.RootfsDir(), "etc-hostname"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if c.Has(d) {
 		t.Error("uncommitted rootfs should not count as present")
 	}
+	if ds, _ := c.List(); len(ds) != 0 {
+		t.Errorf("staged image listed: %v", ds)
+	}
 
-	if err := c.Commit(d); err != nil {
+	if err := st.Commit(d); err != nil {
 		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(c.RootfsDir(d), "etc-hostname")); err != nil || string(b) != "x" {
+		t.Errorf("committed rootfs content: %q %v", b, err)
+	}
+	if _, err := os.Stat(st.dir); !os.IsNotExist(err) {
+		t.Error("staging directory left after commit")
 	}
 	if !c.Has(d) {
 		t.Error("committed rootfs should be present")

@@ -26,7 +26,8 @@ type Options struct {
 	PidsLimit      int64    // 0 = unset
 	Capabilities   []string // nil = drop all
 	CgroupsPath    string
-	UserNS         *IDMap // non-nil adds a user namespace with this mapping
+	UserNS         *IDMap  // non-nil adds a user namespace with this mapping
+	Mounts         []Mount // extra mounts (volumes), after the defaults
 }
 
 // IDMap maps container IDs starting at 0 onto host IDs for a user namespace.
@@ -37,8 +38,8 @@ type IDMap struct {
 }
 
 // BuildSpec produces an OCI runtime spec applying Kontiner's defaults:
-// non-root process, minimal capabilities, no_new_privs, PID/IPC/UTS/mount/
-// network namespaces, cgroup v2 resource limits, and masked/read-only paths.
+// non-root process, minimal capabilities, no_new_privs, a seccomp denylist,
+// PID/IPC/UTS/mount/network/cgroup namespaces, cgroup v2 resource limits, and masked/read-only paths.
 func BuildSpec(o Options) (*Spec, error) {
 	if o.ID == "" {
 		return nil, errors.New("spec: empty container ID")
@@ -80,11 +81,13 @@ func BuildSpec(o Options) (*Spec, error) {
 			{Type: "uts"},
 			{Type: "mount"},
 			{Type: "network"},
+			{Type: "cgroup"},
 		},
 		Resources:     buildResources(o),
 		CgroupsPath:   o.CgroupsPath,
 		MaskedPaths:   defaultMaskedPaths(),
 		ReadonlyPaths: defaultReadonlyPaths(),
+		Seccomp:       DefaultSeccomp(),
 	}
 	if o.UserNS != nil {
 		linux.Namespaces = append(linux.Namespaces, Namespace{Type: "user"})
@@ -97,7 +100,7 @@ func BuildSpec(o Options) (*Spec, error) {
 		Process:  process,
 		Root:     &Root{Path: o.RootfsPath, Readonly: o.ReadonlyRootfs},
 		Hostname: o.Hostname,
-		Mounts:   defaultMounts(),
+		Mounts:   append(defaultMounts(), o.Mounts...),
 		Linux:    linux,
 	}, nil
 }

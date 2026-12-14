@@ -28,21 +28,21 @@ type fakeFetcher struct {
 	files map[string]string // rootfs-relative path -> content
 }
 
-func (f *fakeFetcher) Fetch(_ context.Context, _ Reference, _ Digest, _ Platform, rootfsDir string) error {
+func (f *fakeFetcher) Fetch(_ context.Context, _ Reference, _ Digest, _ Platform, rootfsDir string) (Config, error) {
 	f.calls++
 	if f.fail {
-		return errors.New("fetch failed")
+		return Config{}, errors.New("fetch failed")
 	}
 	for name, content := range f.files {
 		p := filepath.Join(rootfsDir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return err
+			return Config{}, err
 		}
 		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			return err
+			return Config{}, err
 		}
 	}
-	return nil
+	return Config{Cmd: []string{"/bin/sh"}}, nil
 }
 
 func testDigest(t *testing.T, c byte) Digest {

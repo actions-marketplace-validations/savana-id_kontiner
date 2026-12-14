@@ -1,0 +1,16 @@
+apiVersion: 1
+providers:
+  # Built-in Kontiner dashboards, generated from internal/dashboards and baked
+  # into the image (not the data volume), so they are present even when Grafana
+  # starts from an empty volume. Read-only: edits belong in the Go definitions.
+  - name: kontiner
+    orgId: 1
+    folder: Kontiner
+    folderUid: kontiner
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards/kontiner
+      foldersFromFilesStructure: false

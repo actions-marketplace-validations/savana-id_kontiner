@@ -3,9 +3,13 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 )
 
 // WriteBundle writes config.json for spec into an OCI bundle directory,
@@ -84,4 +88,68 @@ func defaultRunner(ctx context.Context, name string, args []string) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+// RunCommand returns, unstarted, `runc run` for a bundle in the foreground:
+// the container's stdio is the command's, and the command exits with the
+// container's exit status (128+signal when killed). runc removes the
+// container when it exits. The command is not tied to a context: stopping a
+// container goes through Kill, so the workload can shut down gracefully.
+func (r Runc) RunCommand(id, bundleDir string) *exec.Cmd {
+	cmd := exec.Command(r.binary(), append(r.base(), "run", "--bundle", bundleDir, id)...)
+	// Own process group: a signal to the agent's group (Ctrl-C) does not
+	// reach runc or the workload.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return cmd
+}
+
+// State is the part of `runc state` Kontiner uses.
+type State struct {
+	ID     string `json:"id"`
+	Pid    int    `json:"pid"`
+	Status string `json:"status"` // creating, created, running, paused, stopped
+}
+
+// State returns the state of a container; an error means runc does not
+// know it.
+func (r Runc) State(ctx context.Context, id string) (State, error) {
+	out, err := exec.CommandContext(ctx, r.binary(), append(r.base(), "state", id)...).Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && len(ee.Stderr) > 0 {
+			return State{}, fmt.Errorf("runc state %s: %s", id, strings.TrimSpace(string(ee.Stderr)))
+		}
+		return State{}, fmt.Errorf("runc state %s: %w", id, err)
+	}
+	var st State
+	if err := json.Unmarshal(out, &st); err != nil {
+		return State{}, fmt.Errorf("runc state %s: %w", id, err)
+	}
+	return st, nil
+}
+
+// List returns the IDs of the containers runc knows under its root.
+func (r Runc) List(ctx context.Context) ([]string, error) {
+	if r.Root != "" {
+		// runc fails on a state root that does not exist yet (a fresh
+		// worker): no container can exist there.
+		if _, err := os.Stat(r.Root); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	out, err := exec.CommandContext(ctx, r.binary(), append(r.base(), "list", "--format", "json")...).Output()
+	if err != nil {
+		return nil, fmt.Errorf("runc list: %w", err)
+	}
+	var states []State
+	if s := strings.TrimSpace(string(out)); s != "" && s != "null" {
+		if err := json.Unmarshal(out, &states); err != nil {
+			return nil, fmt.Errorf("runc list: %w", err)
+		}
+	}
+	ids := make([]string, 0, len(states))
+	for _, s := range states {
+		ids = append(ids, s.ID)
+	}
+	return ids, nil
 }

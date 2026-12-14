@@ -1,0 +1,141 @@
+package executor
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/savana-id/kontiner/internal/runtime"
+)
+
+// TestMain doubles as a fake runc: invoked through a symlink named "runc",
+// it runs the bundle's process on the host (no isolation) so the executor's
+// process handling (stdio, signals, exit codes, state, delete) is exercised
+// for real without root.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "runc" {
+		os.Exit(fakeRunc(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+type fakeState struct {
+	ID     string `json:"id"`
+	Pid    int    `json:"pid"`
+	Status string `json:"status"`
+}
+
+func fakeRunc(args []string) int {
+	root := "/run/runc"
+	if len(args) >= 2 && args[0] == "--root" {
+		root, args = args[1], args[2:]
+	}
+	if len(args) == 0 {
+		return 2
+	}
+	stateDir := func(id string) string { return filepath.Join(root, id) }
+	readState := func(id string) (fakeState, error) {
+		var st fakeState
+		b, err := os.ReadFile(filepath.Join(stateDir(id), "state.json"))
+		if err != nil {
+			return st, fmt.Errorf("container %s does not exist", id)
+		}
+		return st, json.Unmarshal(b, &st)
+	}
+	fail := func(err error) int { fmt.Fprintln(os.Stderr, err); return 1 }
+	switch args[0] {
+	case "run": // run --bundle B ID
+		bundle, id := args[2], args[3]
+		var spec runtime.Spec
+		b, err := os.ReadFile(filepath.Join(bundle, "config.json"))
+		if err != nil {
+			return fail(err)
+		}
+		if err := json.Unmarshal(b, &spec); err != nil {
+			return fail(err)
+		}
+		rootfs := spec.Root.Path
+		// Keep the spec for assertions; emulate bind mounts with symlinks.
+		_ = os.MkdirAll(filepath.Join(root, "specs"), 0o700)
+		_ = os.WriteFile(filepath.Join(root, "specs", id+".json"), b, 0o600)
+		for _, mnt := range spec.Mounts {
+			if mnt.Type == "bind" {
+				dst := filepath.Join(rootfs, mnt.Destination)
+				_ = os.MkdirAll(filepath.Dir(dst), 0o755)
+				if err := os.Symlink(mnt.Source, dst); err != nil {
+					return fail(err)
+				}
+			}
+		}
+		cmd := exec.Command(filepath.Join(rootfs, spec.Process.Args[0]), spec.Process.Args[1:]...)
+		cmd.Env = append(spec.Process.Env, "ROOTFS="+rootfs)
+		cmd.Dir = rootfs
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Start(); err != nil {
+			return fail(err)
+		}
+		_ = os.MkdirAll(stateDir(id), 0o700)
+		sb, _ := json.Marshal(fakeState{ID: id, Pid: cmd.Process.Pid, Status: "running"})
+		_ = os.WriteFile(filepath.Join(stateDir(id), "state.json"), sb, 0o600)
+		err = cmd.Wait()
+		_ = os.RemoveAll(stateDir(id)) // runc run deletes the container on exit
+		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		return 0
+	case "state":
+		st, err := readState(args[1])
+		if err != nil {
+			return fail(err)
+		}
+		b, _ := json.Marshal(st)
+		os.Stdout.Write(b)
+		return 0
+	case "kill": // kill ID SIGNAL
+		st, err := readState(args[1])
+		if err != nil {
+			return fail(err)
+		}
+		sig := syscall.SIGTERM
+		if strings.TrimPrefix(args[2], "SIG") == "KILL" {
+			sig = syscall.SIGKILL
+		}
+		if err := syscall.Kill(st.Pid, sig); err != nil {
+			return fail(err)
+		}
+		return 0
+	case "delete": // delete [--force] ID
+		id := args[len(args)-1]
+		st, err := readState(id)
+		if err != nil {
+			return fail(err)
+		}
+		if args[1] == "--force" {
+			_ = syscall.Kill(st.Pid, syscall.SIGKILL)
+		}
+		_ = os.RemoveAll(stateDir(id))
+		return 0
+	case "list":
+		ents, _ := os.ReadDir(root)
+		var out []fakeState
+		for _, e := range ents {
+			if st, err := readState(e.Name()); err == nil {
+				out = append(out, st)
+			}
+		}
+		b, _ := json.Marshal(out)
+		os.Stdout.Write(b)
+		return 0
+	}
+	return fail(fmt.Errorf("fake runc: unsupported %v", args))
+}

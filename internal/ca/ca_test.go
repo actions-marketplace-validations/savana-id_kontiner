@@ -8,7 +8,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"net"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestGenerateAndIssue(t *testing.T) {
@@ -44,7 +47,7 @@ func TestGenerateAndIssue(t *testing.T) {
 	}
 
 	// Client cert verifies for ClientAuth with the expected CN.
-	cliCertPEM, _, err := authority.IssueClient("worker-a")
+	cliCertPEM, _, err := authority.IssueClient("worker-a", RoleWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +76,7 @@ func TestLoadRoundTrip(t *testing.T) {
 	// The loaded CA can still issue certs that verify against the original.
 	roots := x509.NewCertPool()
 	roots.AddCert(authority.Cert)
-	certPEM, _, err := loaded.IssueClient("worker-b")
+	certPEM, _, err := loaded.IssueClient("worker-b", RoleWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,4 +202,53 @@ func keyMatchesCert(t *testing.T, certPEM, keyPEM []byte) bool {
 		t.Fatal(err)
 	}
 	return key.PublicKey.Equal(cert.PublicKey)
+}
+
+func TestIssueClientForValidity(t *testing.T) {
+	c, err := Generate("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, _, err := c.IssueClientFor("ci", RoleDeployer, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := pem.Decode(certPEM)
+	cert, _ := x509.ParseCertificate(b.Bytes)
+	if life := cert.NotAfter.Sub(cert.NotBefore); life != 30*24*time.Hour {
+		t.Errorf("lifetime = %s", life)
+	}
+	for _, d := range []time.Duration{time.Minute, MaxClientValidity + time.Hour} {
+		if _, _, err := c.IssueClientFor("ci", RoleDeployer, d); err == nil {
+			t.Errorf("validity %s accepted", d)
+		}
+	}
+}
+
+func TestBoxScope(t *testing.T) {
+	c, err := Generate("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, _, err := c.IssueClientFor("ci", RoleDeployer, time.Hour, "web", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := pem.Decode(certPEM)
+	cert, _ := x509.ParseCertificate(b.Bytes)
+	if boxes, ok := BoxScope(cert); !ok || strings.Join(boxes, ",") != "web,api" {
+		t.Errorf("scope = %v %v", boxes, ok)
+	}
+	unscoped, _, _ := c.IssueClientFor("ci", RoleDeployer, time.Hour)
+	b, _ = pem.Decode(unscoped)
+	cert, _ = x509.ParseCertificate(b.Bytes)
+	if boxes, ok := BoxScope(cert); !ok || boxes != nil {
+		t.Errorf("unscoped = %v %v", boxes, ok)
+	}
+	for _, raw := range []string{"kontiner://box/Web", "kontiner://node/web", "kontiner://box/web?x=1", "kontiner://box/"} {
+		u, _ := url.Parse(raw)
+		if _, ok := BoxScope(&x509.Certificate{URIs: []*url.URL{u}}); ok {
+			t.Errorf("malformed scope %s accepted", raw)
+		}
+	}
 }

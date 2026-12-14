@@ -42,7 +42,14 @@ type Token struct {
 	Redeemed   bool      `json:"redeemed"`
 	RedeemedBy string    `json:"redeemedBy,omitempty"`
 	RedeemedAt time.Time `json:"redeemedAt,omitempty"`
+	// KeyDigest identifies the key the token was redeemed for (the CSR's
+	// public key), so the same worker can resume a join whose response was
+	// lost; see Resume.
+	KeyDigest string `json:"keyDigest,omitempty"`
 }
+
+// ErrNotResumable means a redeemed token cannot be resumed by this caller.
+var ErrNotResumable = errors.New("enrollment token was redeemed for another node or key, or has expired")
 
 // Store is a file-backed set of enrollment tokens.
 type Store struct {
@@ -89,6 +96,12 @@ func (s *Store) Issue(ttl time.Duration) (string, Token, error) {
 // nodeName. It fails if the token is unknown, expired, already redeemed, or the
 // secret is wrong.
 func (s *Store) Redeem(tokenString, nodeName string) (Token, error) {
+	return s.RedeemFor(tokenString, nodeName, "")
+}
+
+// RedeemFor is Redeem that also records the digest of the key the worker
+// enrolls with.
+func (s *Store) RedeemFor(tokenString, nodeName, keyDigest string) (Token, error) {
 	id, secret, ok := strings.Cut(tokenString, ".")
 	if !ok {
 		return Token{}, errors.New("enroll: token must be in the form id.secret")
@@ -116,6 +129,7 @@ func (s *Store) Redeem(tokenString, nodeName string) (Token, error) {
 			t.Redeemed = true
 			t.RedeemedBy = nodeName
 			t.RedeemedAt = s.now().UTC()
+			t.KeyDigest = keyDigest
 			if err := s.save(tokens); err != nil {
 				return err
 			}
@@ -128,6 +142,39 @@ func (s *Store) Redeem(tokenString, nodeName string) (Token, error) {
 		return Token{}, err
 	}
 	return result, nil
+}
+
+// Resume checks that an already redeemed token was redeemed by nodeName for
+// the same key, with the right secret and before the token's original expiry.
+// It lets a worker whose join response was lost retry with the same token and
+// key; it never consumes anything.
+func (s *Store) Resume(tokenString, nodeName, keyDigest string) (Token, error) {
+	id, secret, ok := strings.Cut(tokenString, ".")
+	if !ok || keyDigest == "" {
+		return Token{}, ErrNotResumable
+	}
+	var result Token
+	err := s.withLock(func() error {
+		tokens, err := s.load()
+		if err != nil {
+			return err
+		}
+		for _, t := range tokens {
+			if t.ID != id {
+				continue
+			}
+			if subtle.ConstantTimeCompare([]byte(t.SecretHash), []byte(hashSecret(secret))) != 1 {
+				return ErrBadSecret
+			}
+			if !t.Redeemed || t.RedeemedBy != nodeName || t.KeyDigest != keyDigest || s.now().After(t.ExpiresAt) {
+				return ErrNotResumable
+			}
+			result = t
+			return nil
+		}
+		return ErrNotFound
+	})
+	return result, err
 }
 
 // List returns all stored tokens.

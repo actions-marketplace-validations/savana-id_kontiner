@@ -7,6 +7,7 @@ package scheduler
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/savana-id/kontiner/internal/cluster"
 )
@@ -17,7 +18,15 @@ type Request struct {
 	Arch            string            // required CPU arch; empty = any
 	NodeSelector    map[string]string // required node labels
 	RequiredVolumes []string          // named volumes that pin placement
-	DiskBytes       int64             // scratch/disk headroom required
+	// VolumeOwners names, for volumes that were ever moved, the node the
+	// authoritative ownership record assigns them to: only that node may
+	// take the replica, whatever copies other nodes still report.
+	VolumeOwners map[string]string
+	DiskBytes    int64 // scratch/disk headroom required
+	// Now, when set, requires a node to have reported within
+	// HeartbeatGrace (cluster.DefaultHeartbeatGrace when zero).
+	Now            time.Time
+	HeartbeatGrace time.Duration
 }
 
 // Fit reports whether a node can take a replica of req, and if not, why.
@@ -25,11 +34,23 @@ func Fit(n cluster.Node, req Request) (bool, string) {
 	if n.Fenced {
 		return false, "node is fenced"
 	}
+	if !req.Now.IsZero() {
+		grace := req.HeartbeatGrace
+		if grace <= 0 {
+			grace = cluster.DefaultHeartbeatGrace
+		}
+		if ok, why := n.Live(req.Now, grace); !ok {
+			return false, why
+		}
+	}
 	if n.Cordoned {
 		return false, "node is cordoned"
 	}
 	if n.Draining {
 		return false, "node is draining"
+	}
+	if n.DiskPressure {
+		return false, "node is under disk pressure"
 	}
 	if req.Arch != "" && n.Arch != req.Arch {
 		return false, fmt.Sprintf("arch mismatch: need %s, node is %s", req.Arch, n.Arch)
@@ -40,6 +61,9 @@ func Fit(n cluster.Node, req Request) (bool, string) {
 		}
 	}
 	for _, vol := range req.RequiredVolumes {
+		if owner, ok := req.VolumeOwners[vol]; ok && owner != n.Name {
+			return false, fmt.Sprintf("volume %q is owned by %s", vol, owner)
+		}
 		if !n.HasVolume(vol) {
 			return false, fmt.Sprintf("volume %q not present on node", vol)
 		}

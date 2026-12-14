@@ -1,0 +1,64 @@
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: observability
+spec:
+  members:
+    - { kind: Volume, name: prometheus-data }
+    - { kind: Volume, name: grafana-data }
+    - { kind: Workload, name: prometheus }
+    - { kind: Workload, name: grafana }
+    - { kind: Service, name: prometheus }
+    - { kind: Service, name: grafana }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: prometheus
+spec:
+  image: registry.lab.example/observability/prometheus:1
+  replicas: 1
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { cpu: 1000m, memory: 1Gi, pids: 256 }
+  volumes:
+    - { name: prometheus-data, mountPath: /prometheus }
+  readiness: { path: /-/ready, port: 9090 }
+  scaling: { mode: manual }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: grafana
+spec:
+  image: registry.lab.example/observability/grafana:1
+  replicas: 1
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits: { cpu: 1000m, memory: 1Gi, pids: 256 }
+  volumes:
+    - { name: grafana-data, mountPath: /var/lib/grafana }
+  secrets:
+    - { ref: kv/observability/grafana, mountPath: /run/secrets/grafana }
+  readiness: { path: /api/health, port: 3000 }
+  scaling: { mode: manual }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: prometheus
+spec:
+  workload: prometheus
+  protocol: http
+  port: 9090
+  targetPort: 9090
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: grafana
+spec:
+  workload: grafana
+  protocol: http
+  port: 3000
+  targetPort: 3000

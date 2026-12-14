@@ -11,4 +11,10 @@ type Config struct {
 	NodeName string
 	// Standalone runs the agent without a master (section 1 runtime).
 	Standalone bool
+	// MetricsListen is an optional private address for the Prometheus endpoint.
+	MetricsListen string
+	// AllowNonBtrfs lets a lab or development worker start with its data dir
+	// on another filesystem: the btrfs preflight failure becomes a warning.
+	// Volumes, snapshots, and moves need Btrfs and will not work.
+	AllowNonBtrfs bool
 }
