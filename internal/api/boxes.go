@@ -87,6 +87,28 @@ func forbiddenBox(w http.ResponseWriter, id Identity, box string) {
 		fmt.Sprintf("identity %s may only use Box(es) %s, not %s", id.Name, strings.Join(id.Boxes, ", "), box))
 }
 
+// BoxList is the answer of GET /api/v1/boxes.
+type BoxList struct {
+	Items []master.BoxSummary `json:"items"`
+}
+
+// listBoxes lists the Boxes the caller may use: all for an operator, the
+// allowed ones for a deployer limited to some Boxes.
+func (s *Server) listBoxes(w http.ResponseWriter, _ *http.Request, id Identity) {
+	all, err := s.M.ListBoxes()
+	if err != nil {
+		fromError(w, err)
+		return
+	}
+	items := make([]master.BoxSummary, 0, len(all))
+	for _, b := range all {
+		if id.MayUseBox(b.Name) {
+			items = append(items, b)
+		}
+	}
+	writeJSON(w, http.StatusOK, BoxList{Items: items})
+}
+
 func (s *Server) getBox(w http.ResponseWriter, r *http.Request, id Identity) {
 	if !id.MayUseBox(r.PathValue("name")) {
 		forbiddenBox(w, id, r.PathValue("name"))

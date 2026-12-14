@@ -269,8 +269,11 @@ func runOperation(args []string, stdout, stderr io.Writer) int {
 }
 
 func runGet(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && (args[0] == "boxes" || args[0] == "box") {
+		return runGetBoxes(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "nodes" {
-		fmt.Fprintln(stderr, "Usage: kontiner get nodes [--output text|json]")
+		fmt.Fprintln(stderr, "Usage: kontiner get nodes|boxes [--output text|json]")
 		return deploy.ExitInvalid
 	}
 	fs := flag.NewFlagSet("kontiner get nodes", flag.ContinueOnError)
@@ -305,8 +308,68 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func runGetBoxes(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("kontiner get boxes", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	output := fs.String("output", "text", "text or json")
+	o := connFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return deploy.ExitInvalid
+	}
+	c, code := connect(o, stderr)
+	if c == nil {
+		return code
+	}
+	var list struct {
+		Items []struct {
+			Name                  string    `json:"name"`
+			Revision              int64     `json:"revision"`
+			LastSucceededRevision int64     `json:"lastSucceededRevision"`
+			LastOperationPhase    string    `json:"lastOperationPhase"`
+			Instances             int       `json:"instances"`
+			Ready                 int       `json:"ready"`
+			UpdatedAt             time.Time `json:"updatedAt"`
+		} `json:"items"`
+	}
+	var raw json.RawMessage
+	if err := c.JSON(context.Background(), "GET", "/api/v1/boxes", nil, &raw); err != nil {
+		return apiExit(err, stderr)
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if *output == "json" {
+		var items struct {
+			Items json.RawMessage `json:"items"`
+		}
+		_ = json.Unmarshal(raw, &items)
+		fmt.Fprintln(stdout, string(items.Items))
+		return 0
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tREVISION\tLAST GOOD\tLAST OPERATION\tREADY\tUPDATED")
+	now := time.Now()
+	for _, b := range list.Items {
+		good, phase := "-", b.LastOperationPhase
+		if b.LastSucceededRevision > 0 {
+			good = strconv.FormatInt(b.LastSucceededRevision, 10)
+		}
+		if phase == "" {
+			phase = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%d/%d\t%s ago\n", b.Name, b.Revision, good, phase, b.Ready, b.Instances,
+			now.Sub(b.UpdatedAt).Truncate(time.Second))
+	}
+	_ = tw.Flush()
+	if len(list.Items) == 0 {
+		fmt.Fprintln(stderr, "no boxes (apply one with: kontiner apply -f FILE)")
+	}
+	return 0
+}
+
 func runContext(args []string, stdout, stderr io.Writer) int {
-	usage := "Usage: kontiner context add NAME --server URL --credentials DIR [--use] | context use NAME | context list"
+	usage := "Usage: kontiner context add NAME --server URL --credentials DIR [--use] | context use NAME | context remove NAME | context list"
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -362,6 +425,17 @@ func runContext(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		cfg.Current = name
+	case "remove", "rm":
+		if _, ok := cfg.Contexts[name]; !ok {
+			fmt.Fprintf(stderr, "context %q not found\n", name)
+			return 1
+		}
+		// Only the entry goes: the credentials directory is left in place.
+		delete(cfg.Contexts, name)
+		if cfg.Current == name {
+			cfg.Current = ""
+			fmt.Fprintf(stdout, "removed the current context %q; choose another with: kontiner context use NAME\n", name)
+		}
 	case "list":
 		for _, n := range cfg.Names() {
 			mark := " "

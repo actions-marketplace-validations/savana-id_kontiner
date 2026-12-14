@@ -421,6 +421,25 @@ func newSmokeEnv(t *testing.T) *smokeEnv {
 			t.Logf("executor log:\n%s", logw.String())
 		}
 	})
+	// Leave nothing running: a stopped controller (standalone, bootstrap)
+	// deliberately keeps its containers, so stop them here, then force-delete
+	// whatever is still in this test's runc root. Runs before the directory
+	// is removed (cleanups run last-registered first).
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, st := range e.Instances() {
+			if !st.Phase.Terminal() {
+				_ = e.Stop(ctx, st.InstanceID)
+			}
+		}
+		ids, _ := rc.List(ctx)
+		for _, id := range ids {
+			if err := rc.Delete(ctx, id, true); err != nil {
+				t.Errorf("container %s left running: %v", id, err)
+			}
+		}
+	})
 
 	publish := func(t *testing.T, tag string, env ...string) string {
 		t.Helper()

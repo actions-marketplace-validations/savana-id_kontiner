@@ -11,6 +11,16 @@ git clone https://github.com/savana-id/kontiner.git && cd kontiner
 make build && sudo install bin/kontiner /usr/local/bin/
 ```
 
+Untuk demo satu mesin (master dan worker di host yang sama, port 9443), cukup:
+
+```sh
+scripts/setup-demo.sh up        # juga: status, down, purge; atur dengan PORT=, WORKER_DIR=, dst. (lihat kepala skrip)
+export KONTINER_CONFIG=~/kontiner-demo/config.json
+bin/kontiner get nodes
+```
+
+Langkah manual untuk master dan worker terpisah:
+
 ### 1. Master
 
 ```sh
