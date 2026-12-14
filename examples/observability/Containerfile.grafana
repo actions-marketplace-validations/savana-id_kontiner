@@ -1,0 +1,26 @@
+ARG BASE_IMAGE=grafana/grafana:13.4.0-slim
+FROM ${BASE_IMAGE}
+# The slim base ships without the Prometheus and Loki datasource plugins and
+# would download them from grafana.com at every start into the data volume.
+# Install them at build time into the image instead, so Grafana boots from an
+# empty volume with no internet access and the volume holds only Grafana state.
+# Pin plugin versions with --build-arg for reproducible releases.
+ARG PROMETHEUS_PLUGIN_VERSION=
+ARG LOKI_PLUGIN_VERSION=
+USER root
+RUN mkdir -p /usr/share/grafana/plugins-kontiner \
+ && grafana cli --pluginsDir /usr/share/grafana/plugins-kontiner plugins install prometheus ${PROMETHEUS_PLUGIN_VERSION} \
+ && grafana cli --pluginsDir /usr/share/grafana/plugins-kontiner plugins install loki ${LOKI_PLUGIN_VERSION} \
+ && chown -R root:root /usr/share/grafana/plugins-kontiner \
+ && chmod -R a+rX,go-w /usr/share/grafana/plugins-kontiner
+USER grafana
+COPY datasources.yml /etc/grafana/provisioning/datasources/kontiner.yml
+COPY dashboards.yml /etc/grafana/provisioning/dashboards/kontiner.yml
+COPY dashboards/ /etc/grafana/dashboards/kontiner/
+ENV KONTINER_PROMETHEUS_URL=http://prometheus.svc.kontiner.internal:9090 \
+    KONTINER_LOKI_URL=http://loki.svc.kontiner.internal:3100 \
+    GF_PATHS_PLUGINS=/usr/share/grafana/plugins-kontiner \
+    GF_PLUGINS_PREINSTALL_DISABLED=true \
+    GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/grafana/admin_password \
+    GF_AUTH_ANONYMOUS_ENABLED=false \
+    GF_USERS_ALLOW_SIGN_UP=false

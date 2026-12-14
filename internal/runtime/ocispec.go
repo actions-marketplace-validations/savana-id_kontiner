@@ -61,6 +61,21 @@ type Linux struct {
 	CgroupsPath   string      `json:"cgroupsPath,omitempty"`
 	MaskedPaths   []string    `json:"maskedPaths,omitempty"`
 	ReadonlyPaths []string    `json:"readonlyPaths,omitempty"`
+	Seccomp       *Seccomp    `json:"seccomp,omitempty"`
+}
+
+// Seccomp is the OCI seccomp configuration.
+type Seccomp struct {
+	DefaultAction string        `json:"defaultAction"`
+	Architectures []string      `json:"architectures,omitempty"`
+	Syscalls      []SyscallRule `json:"syscalls,omitempty"`
+}
+
+// SyscallRule applies an action to named syscalls.
+type SyscallRule struct {
+	Names    []string `json:"names"`
+	Action   string   `json:"action"`
+	ErrnoRet *uint    `json:"errnoRet,omitempty"`
 }
 
 // Namespace is a Linux namespace the container enters or creates.

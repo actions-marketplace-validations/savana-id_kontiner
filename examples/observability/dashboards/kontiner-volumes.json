@@ -1,0 +1,217 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Move berjalan",
+      "description": "Move yang belum selesai (pending, running, aborting).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(kontiner_volume_moves{phase=~\"Pending|Running|Aborting\"})"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Move gagal/dibatalkan",
+      "description": "Move dengan hasil Failed atau Aborted yang masih tersimpan.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(kontiner_volume_moves{phase=~\"Failed|Aborted\"})"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Move berhasil",
+      "description": "Move dengan hasil Succeeded yang masih tersimpan.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(kontiner_volume_moves{phase=\"Succeeded\"})"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Move per fase",
+      "description": "Jumlah move tersimpan per fase.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_volume_moves",
+          "legendFormat": "{{phase}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Generasi volume",
+      "description": "Generasi kepemilikan volume lokal per worker; naik setiap move ter-commit.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_volume_generation",
+          "legendFormat": "{{worker}} {{volume}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Pemakaian volume",
+      "description": "Ruang yang dipakai tiap volume bernama.\n\nBelum ada data: menunggu metrik `kontiner_volume_used_bytes` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_volume_used_bytes",
+          "legendFormat": "{{worker}} {{volume}}"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "kontiner",
+    "volume"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Kontiner / Volume dan move",
+  "uid": "kontiner-volumes",
+  "version": 1
+}

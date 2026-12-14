@@ -77,6 +77,12 @@ func (m *MemKV) Snapshot(w io.Writer) error {
 // CAS, or assignment carrying the old epoch is no longer valid. Revisions are
 // restored as-is for internal consistency; external callers must gate on Epoch.
 func (m *MemKV) Restore(r io.Reader) error {
+	return m.load(r, 1)
+}
+
+// load reads a verified snapshot and advances the epoch by bump: 1 for a
+// disaster-recovery Restore, 0 when a FileKV reloads its own state on start.
+func (m *MemKV) load(r io.Reader, bump int64) error {
 	var snap snapshot
 	if err := json.NewDecoder(r).Decode(&snap); err != nil {
 		return err
@@ -98,7 +104,7 @@ func (m *MemKV) Restore(r io.Reader) error {
 	}
 	m.mu.Lock()
 	m.rev = snap.Body.Rev
-	m.epoch = snap.Body.Epoch + 1 // new control-plane epoch
+	m.epoch = snap.Body.Epoch + bump
 	m.items = items
 	m.mu.Unlock()
 	return nil

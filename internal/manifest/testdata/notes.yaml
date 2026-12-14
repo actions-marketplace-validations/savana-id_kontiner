@@ -1,0 +1,51 @@
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: notes
+spec:
+  members:
+    - { kind: Volume, name: notes-data }
+    - { kind: Workload, name: notes }
+    - { kind: Service, name: notes }
+    - { kind: Ingress, name: notes }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: notes
+spec:
+  image: registry.lab.example/notes:1.0
+  replicas: 1
+  resources:
+    requests: { cpu: 250m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 256Mi, pids: 128 }
+  volumes:
+    - { name: notes-data, mountPath: /var/lib/notes }
+  readiness: { path: /ready, port: 3000 }
+  init:
+    profile: web-defaults
+    command: ["/app/notes", "prepare"]
+    timeout: 30s
+  secrets:
+    - { ref: kv/notes, mountPath: /run/secrets/notes }
+  scaling: { mode: verticalRecommend }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: notes
+spec:
+  workload: notes
+  protocol: http
+  port: 8080
+  targetPort: 3000
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Ingress
+metadata:
+  name: notes
+spec:
+  host: notes.lab.example
+  path: /
+  service: notes
+  tlsRef: kv/ingress/notes

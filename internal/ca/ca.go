@@ -7,15 +7,19 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -106,10 +110,77 @@ func (c *CA) IssueServer(commonName string, dnsNames []string, ips []net.IP) (ce
 	return c.issue(commonName, dnsNames, ips, x509.ExtKeyUsageServerAuth)
 }
 
-// IssueClient issues a client certificate (ExtKeyUsageClientAuth) with the
-// given common name, signed by the CA. Used for worker mTLS identity.
-func (c *CA) IssueClient(commonName string) (certPEM, keyPEM []byte, err error) {
-	return c.issue(commonName, nil, nil, x509.ExtKeyUsageClientAuth)
+// IssueClient issues a client certificate and key for a role, generated on the
+// master. Used for operator, CI, and monitoring identities; workers instead
+// send a CSR so their key never leaves the worker.
+func (c *CA) IssueClient(commonName, role string) (certPEM, keyPEM []byte, err error) {
+	return c.IssueClientFor(commonName, role, leafValidity)
+}
+
+// MaxClientValidity bounds how long a master-issued client identity lives.
+const MaxClientValidity = leafValidity
+
+// IssueClientFor is IssueClient with an explicit validity (at most
+// MaxClientValidity), e.g. short-lived CI deployer identities. boxes, only
+// for the deployer role, limits the identity to those Boxes (see BoxScope);
+// none means every Box.
+func (c *CA) IssueClientFor(commonName, role string, validity time.Duration, boxes ...string) (certPEM, keyPEM []byte, err error) {
+	if !knownRole(role) {
+		return nil, nil, fmt.Errorf("ca: unknown role %q", role)
+	}
+	if validity < time.Hour || validity > MaxClientValidity {
+		return nil, nil, fmt.Errorf("ca: validity %s must be between 1h and %s", validity, MaxClientValidity)
+	}
+	if len(boxes) > 0 && role != RoleDeployer {
+		return nil, nil, errors.New("ca: only deployer identities can be scoped to Boxes")
+	}
+	var uris []*url.URL
+	for _, b := range boxes {
+		if !validBoxName(b) {
+			return nil, nil, fmt.Errorf("ca: %q is not a Box name", b)
+		}
+		uris = append(uris, &url.URL{Scheme: boxScheme, Host: "box", Path: "/" + b})
+	}
+	return c.issueFor(commonName, []string{role}, nil, nil, uris, x509.ExtKeyUsageClientAuth, validity)
+}
+
+const boxScheme = "kontiner"
+
+// validBoxName matches the manifest's DNS-label rule for names.
+func validBoxName(s string) bool {
+	if len(s) == 0 || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// Fingerprint identifies a certificate for pinning: "sha256:" and the hex
+// SHA-256 of its DER encoding. A joining worker pins the cluster CA by it.
+func Fingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// BoxScope returns the Boxes a deployer certificate is limited to, from its
+// kontiner://box/NAME URIs; nil means unscoped. ok is false when a scope URI
+// is malformed, which callers must treat as "no Box allowed".
+func BoxScope(cert *x509.Certificate) (boxes []string, ok bool) {
+	for _, u := range cert.URIs {
+		if u.Scheme != boxScheme {
+			continue
+		}
+		name := strings.TrimPrefix(u.Path, "/")
+		if u.Host != "box" || !validBoxName(name) || u.RawQuery != "" || u.Fragment != "" {
+			return nil, false
+		}
+		boxes = append(boxes, name)
+	}
+	return boxes, true
 }
 
 // VerifyCSR parses a PEM-encoded CSR, verifies its self-signature, and returns
@@ -130,10 +201,43 @@ func VerifyCSR(csrPEM []byte) (string, error) {
 	return csr.Subject.CommonName, nil
 }
 
-// SignClientCSR signs a worker's certificate signing request as a client
-// certificate (ExtKeyUsageClientAuth), so the worker's private key never
-// leaves the worker. The CSR's self-signature is verified first.
+// Roles carried in a client certificate's Organization. A certificate has
+// exactly one; the API authorizes by it.
+const (
+	RoleWorker     = "kontiner:workers"
+	RoleOperator   = "kontiner:operators"
+	RoleMonitoring = "kontiner:monitoring"
+	// RoleDeployer is for CI: apply Boxes and follow or abort its own applies.
+	RoleDeployer = "kontiner:deployers"
+)
+
+func knownRole(r string) bool {
+	return r == RoleWorker || r == RoleOperator || r == RoleMonitoring || r == RoleDeployer
+}
+
+// RoleOf returns the role of a client certificate, or "" if it carries none or
+// more than one.
+func RoleOf(cert *x509.Certificate) string {
+	if len(cert.Subject.Organization) != 1 || !knownRole(cert.Subject.Organization[0]) {
+		return ""
+	}
+	return cert.Subject.Organization[0]
+}
+
+// SignClientCSR signs a worker's certificate signing request as a worker
+// client certificate, so the worker's private key never leaves the worker. The
+// CSR's self-signature is verified. Only the CSR's common name and key are
+// used: the subject is rebuilt with the worker role, so a CSR cannot claim
+// another role (such as operator) through its subject fields.
 func (c *CA) SignClientCSR(csrPEM []byte) ([]byte, error) {
+	csr, err := parseCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+	return c.signClient(csr, csr.Subject.CommonName, RoleWorker)
+}
+
+func parseCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 	b, _ := pem.Decode(csrPEM)
 	if b == nil || b.Type != "CERTIFICATE REQUEST" {
 		return nil, errors.New("ca: invalid CSR PEM")
@@ -145,6 +249,13 @@ func (c *CA) SignClientCSR(csrPEM []byte) ([]byte, error) {
 	if err := csr.CheckSignature(); err != nil {
 		return nil, fmt.Errorf("ca: csr signature: %w", err)
 	}
+	return csr, nil
+}
+
+func (c *CA) signClient(csr *x509.CertificateRequest, cn, role string) ([]byte, error) {
+	if cn == "" || !knownRole(role) {
+		return nil, errors.New("ca: client certificate needs a common name and a known role")
+	}
 	serial, err := randomSerial()
 	if err != nil {
 		return nil, err
@@ -152,7 +263,7 @@ func (c *CA) SignClientCSR(csrPEM []byte) ([]byte, error) {
 	now := time.Now().Add(-time.Minute)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      csr.Subject,
+		Subject:      pkix.Name{CommonName: cn, Organization: []string{role}},
 		NotBefore:    now,
 		NotAfter:     now.Add(leafValidity),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -166,6 +277,14 @@ func (c *CA) SignClientCSR(csrPEM []byte) ([]byte, error) {
 }
 
 func (c *CA) issue(commonName string, dnsNames []string, ips []net.IP, eku x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
+	return c.issueWith(commonName, nil, dnsNames, ips, eku)
+}
+
+func (c *CA) issueWith(commonName string, org, dnsNames []string, ips []net.IP, eku x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
+	return c.issueFor(commonName, org, dnsNames, ips, nil, eku, leafValidity)
+}
+
+func (c *CA) issueFor(commonName string, org, dnsNames []string, ips []net.IP, uris []*url.URL, eku x509.ExtKeyUsage, validity time.Duration) (certPEM, keyPEM []byte, err error) {
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
@@ -177,13 +296,14 @@ func (c *CA) issue(commonName string, dnsNames []string, ips []net.IP, eku x509.
 	now := time.Now().Add(-time.Minute)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: commonName},
+		Subject:      pkix.Name{CommonName: commonName, Organization: org},
 		NotBefore:    now,
-		NotAfter:     now.Add(leafValidity),
+		NotAfter:     now.Add(validity),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{eku},
 		DNSNames:     dnsNames,
 		IPAddresses:  ips,
+		URIs:         uris,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.Cert, &leafKey.PublicKey, c.key)
 	if err != nil {

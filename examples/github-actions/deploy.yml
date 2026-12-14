@@ -1,0 +1,52 @@
+# Copy to .github/workflows/deploy.yml in the application repository.
+#
+# Secrets (from `kontiner master user create github-ci --role deployer --out ci/`):
+#   KONTINER_SERVER       https://kontiner.example.com:8443
+#   KONTINER_CA_CERT      contents of ci/ca.crt
+#   KONTINER_CLIENT_CERT  contents of ci/client.crt
+#   KONTINER_CLIENT_KEY   contents of ci/client.key
+# Deployer certificates are short-lived (30 days by default): re-issue and
+# update the two client secrets before they expire.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One deploy per Box at a time; a newer push waits instead of failing with
+# "another operation is in progress" (exit code 5).
+concurrency:
+  group: deploy-hello
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+
+      # Build and push registry.lab.example/hello:${{ github.sha }} here, then
+      # point the manifest at that tag.
+      - name: Set image tag
+        run: sed -i "s|registry.lab.example/hello:.*|registry.lab.example/hello:${GITHUB_SHA}|" deploy/box.yaml
+
+      - id: deploy
+        uses: savana-id/kontiner/actions/kontiner-deploy@v1
+        with:
+          kontiner-version: v0.1.0
+          manifest: deploy/box.yaml
+          server: ${{ secrets.KONTINER_SERVER }}
+          ca-cert: ${{ secrets.KONTINER_CA_CERT }}
+          client-cert: ${{ secrets.KONTINER_CLIENT_CERT }}
+          client-key: ${{ secrets.KONTINER_CLIENT_KEY }}
+          timeout: 10m
+
+      - if: always()
+        env:
+          OPERATION: ${{ steps.deploy.outputs.operation-id }}
+          STATUS: ${{ steps.deploy.outputs.status }}
+        run: echo "Box hello, operation $OPERATION, status $STATUS"

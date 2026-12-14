@@ -1,0 +1,53 @@
+name: Promote action tag
+
+# Deliberate step that moves the action's major tag (v1) to a Kontiner
+# release, after checking that the release has every asset and that
+# action-e2e passed on its commit. Run it from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag to promote, e.g. v0.2.0
+        required: true
+      action-tag:
+        description: Action major tag to move
+        required: true
+        default: v1
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: action-release # require a reviewer in the repository settings
+    permissions:
+      contents: write # push the tag
+      actions: read # read action-e2e runs
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Check the release and its e2e run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          ACTION_TAG: ${{ inputs.action-tag }}
+        run: |
+          [[ $RELEASE =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::release must be a final vX.Y.Z (no pre-release)"; exit 1; }
+          [[ $ACTION_TAG =~ ^v[1-9][0-9]*$ ]] || { echo "::error::action-tag must look like v1"; exit 1; }
+          assets=$(gh release view "$RELEASE" --json assets --jq '.assets[].name' | sort | tr '\n' ' ')
+          want="SHA256SUMS kontiner-deploy-linux-amd64 kontiner-deploy-linux-arm64 kontiner-linux-amd64 kontiner-linux-arm64 "
+          [[ $assets == "$want" ]] || { echo "::error::release $RELEASE assets are '$assets', want '$want'"; exit 1; }
+          sha=$(git rev-list -n1 "refs/tags/$RELEASE")
+          ok=$(gh run list --workflow action-e2e.yml --commit "$sha" --status success --json databaseId --jq length)
+          [[ $ok -gt 0 ]] || { echo "::error::no successful action-e2e run for $RELEASE ($sha)"; exit 1; }
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+      - name: Move the action tag
+        env:
+          ACTION_TAG: ${{ inputs.action-tag }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          git tag -f "$ACTION_TAG" "$SHA"
+          git push -f origin "refs/tags/$ACTION_TAG"
+          echo "$ACTION_TAG -> $RELEASE ($SHA)" >> "$GITHUB_STEP_SUMMARY"
