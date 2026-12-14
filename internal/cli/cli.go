@@ -40,10 +40,11 @@ Usage:
   kontiner master restore     Restore the state from a backup (master stopped)
   kontiner node token create  Issue a worker enrollment token
   kontiner node join          Enroll this worker with a master (then: kontiner worker run)
-  kontiner context add NAME   Save an API server and identity (also: use, list)
+  kontiner context add NAME   Save an API server and identity (also: use, remove, list)
   kontiner apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
   kontiner operation wait ID  Follow an operation (also: get, abort)
   kontiner get nodes          List workers
+  kontiner get boxes          List Boxes with revision, last operation, and ready instances
   kontiner describe box NAME  Desired, last successful, and actual state
   kontiner rollback box NAME  Re-apply the last successful (or a given) revision
 
