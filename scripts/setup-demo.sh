@@ -19,7 +19,6 @@
 # The demo uses its own CLI config ($DEMO_DIR/config.json); to use it from
 # your shell:  export KONTINER_CONFIG=$DEMO_DIR/config.json
 set -euo pipefail
-
 root=$(cd "$(dirname "$0")/.." && pwd)
 K=$root/bin/kontiner
 PORT=${PORT:-9443}

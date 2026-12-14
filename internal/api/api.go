@@ -125,6 +125,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/operations/{id}/result", s.requireID(s.operationResult, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("POST /api/v1/operations/{id}/abort", s.requireID(s.abort, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("POST /api/v1/apply", s.requireID(s.apply, ca.RoleOperator, ca.RoleDeployer))
+	mux.HandleFunc("GET /api/v1/boxes", s.requireID(s.listBoxes, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/boxes/{name}", s.requireID(s.getBox, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("POST /api/v1/boxes/{name}/rollback", s.requireID(s.rollback, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/ingress/config", s.require(s.ingressConfig, ca.RoleWorker))
