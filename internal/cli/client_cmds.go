@@ -306,7 +306,7 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 }
 
 func runContext(args []string, stdout, stderr io.Writer) int {
-	usage := "Usage: kontiner context add NAME --server URL --credentials DIR [--use] | context use NAME | context list"
+	usage := "Usage: kontiner context add NAME --server URL --credentials DIR [--use] | context use NAME | context remove NAME | context list"
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -362,6 +362,17 @@ func runContext(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		cfg.Current = name
+	case "remove", "rm":
+		if _, ok := cfg.Contexts[name]; !ok {
+			fmt.Fprintf(stderr, "context %q not found\n", name)
+			return 1
+		}
+		// Only the entry goes: the credentials directory is left in place.
+		delete(cfg.Contexts, name)
+		if cfg.Current == name {
+			cfg.Current = ""
+			fmt.Fprintf(stdout, "removed the current context %q; choose another with: kontiner context use NAME\n", name)
+		}
 	case "list":
 		for _, n := range cfg.Names() {
 			mark := " "

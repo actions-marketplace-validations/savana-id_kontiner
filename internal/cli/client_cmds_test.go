@@ -177,3 +177,30 @@ func TestNodeStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestContextRemove(t *testing.T) {
+	e := startAPI(t)
+	for _, n := range []string{"lab", "prod"} {
+		if code, _, stderr := run("context", "add", n, "--server", e.url, "--credentials", e.creds); code != 0 {
+			t.Fatalf("add %s: %s", n, stderr)
+		}
+	}
+	if code, _, _ := run("context", "remove", "prod"); code != 0 {
+		t.Fatal("remove prod")
+	}
+	if _, out, _ := run("context", "list"); strings.Contains(out, "prod") || !strings.Contains(out, "* lab") {
+		t.Errorf("after removing prod: %q", out)
+	}
+	if code, out, _ := run("context", "rm", "lab"); code != 0 || !strings.Contains(out, "removed the current context") {
+		t.Errorf("remove current: %d %q", code, out)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(e.dir, "config.json")); strings.Contains(string(raw), `"lab"`) {
+		t.Errorf("config still has lab: %s", raw)
+	}
+	if _, err := os.Stat(filepath.Join(e.creds, "client.key")); err != nil {
+		t.Error("credentials deleted with the context")
+	}
+	if code, _, stderr := run("context", "remove", "nope"); code != 1 || !strings.Contains(stderr, "not found") {
+		t.Errorf("unknown: %d %s", code, stderr)
+	}
+}
