@@ -12,6 +12,7 @@ import (
 	"github.com/savana-id/kontiner/internal/cluster"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -486,6 +487,43 @@ func runRollback(args []string, stdout, stderr io.Writer) int {
 	}
 	if *output == "text" {
 		fmt.Fprintf(stdout, "box %s: rolling back as revision %d; operation %s %s\n", res.Box, res.Revision, res.OperationID, res.Phase)
+	}
+	if !*wait {
+		if *output == "json" {
+			printJSON(stdout, res.Result)
+		}
+		return deploy.ExitSucceeded
+	}
+	return waitFor(ctx, c, res.Result, *timeout, *output, stdout, stderr)
+}
+
+func runDelete(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 2 || args[0] != "box" || strings.HasPrefix(args[1], "-") {
+		fmt.Fprintln(stderr, "Usage: kontiner delete box NAME [--wait [--timeout 15m]] [--output text|json]")
+		return deploy.ExitInvalid
+	}
+	name := args[1]
+	fs := flag.NewFlagSet("kontiner delete box", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	wait := fs.Bool("wait", false, "wait until the instances are stopped and the delete finishes")
+	timeout := fs.Duration("timeout", 15*time.Minute, "with --wait: stop waiting after this long")
+	output := fs.String("output", "text", "text or json")
+	o := connFlags(fs)
+	if err := fs.Parse(args[2:]); err != nil {
+		return deploy.ExitInvalid
+	}
+	c, code := connect(o, stderr)
+	if c == nil {
+		return code
+	}
+	ctx := context.Background()
+	hdr := http.Header{"Idempotency-Key": {newKey()}}
+	var res applyResponse
+	if err := c.Do(ctx, "DELETE", "/api/v1/boxes/"+url.PathEscape(name), hdr, nil, &res); err != nil {
+		return apiExit(err, stderr)
+	}
+	if *output == "text" {
+		fmt.Fprintf(stdout, "box %s: deleting (volumes are kept); operation %s %s\n", name, res.OperationID, res.Phase)
 	}
 	if !*wait {
 		if *output == "json" {

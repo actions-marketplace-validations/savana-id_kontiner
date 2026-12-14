@@ -47,6 +47,7 @@ Usage:
   kontiner get boxes          List Boxes with revision, last operation, and ready instances
   kontiner describe box NAME  Desired, last successful, and actual state
   kontiner rollback box NAME  Re-apply the last successful (or a given) revision
+  kontiner delete box NAME    Stop a Box's instances and remove it (volumes are kept)
 
 Run "kontiner <command> --help" for command options.
 `
@@ -77,6 +78,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runGet(args[1:], stdout, stderr)
 	case "rollback":
 		return runRollback(args[1:], stdout, stderr)
+	case "delete":
+		return runDelete(args[1:], stdout, stderr)
 	case "describe":
 		return runDescribe(args[1:], stdout, stderr)
 	case "context":

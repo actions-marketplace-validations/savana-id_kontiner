@@ -213,6 +213,9 @@ func (m *Master) AbortOperation(id, reason string) (operation.Operation, error) 
 		if err != nil {
 			return operation.Operation{}, err
 		}
+		if op.Type == OpDeleteBox && !op.Phase.Terminal() {
+			return operation.Operation{}, ErrDeleteNotAbortable
+		}
 		var next operation.Phase
 		switch op.Phase {
 		case operation.Pending:
