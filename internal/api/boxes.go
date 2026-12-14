@@ -109,6 +109,25 @@ func (s *Server) listBoxes(w http.ResponseWriter, _ *http.Request, id Identity) 
 	writeJSON(w, http.StatusOK, BoxList{Items: items})
 }
 
+// deleteBox serves DELETE /api/v1/boxes/{name} (operators only): it starts
+// the delete operation and answers 202 with it.
+func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, id Identity) {
+	name := r.PathValue("name")
+	op, err := s.M.DeleteBox(name, r.Header.Get("Idempotency-Key"), id.Caller())
+	switch {
+	case errors.Is(err, operation.ErrTargetBusy):
+		writeErr(w, http.StatusConflict, CodeConflict, "another operation is in progress for this box; wait for it or abort it")
+		return
+	case errors.Is(err, operation.ErrIdempotencyMismatch):
+		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
+		return
+	case err != nil:
+		fromError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, ApplyResponse{Result: result(op, master.BoxRecord{Name: name}), Changed: true})
+}
+
 func (s *Server) getBox(w http.ResponseWriter, r *http.Request, id Identity) {
 	if !id.MayUseBox(r.PathValue("name")) {
 		forbiddenBox(w, id, r.PathValue("name"))
@@ -158,6 +177,9 @@ func (s *Server) operationResult(w http.ResponseWriter, r *http.Request, id Iden
 		return
 	}
 	var rec master.BoxRecord
+	if op.Type == master.OpDeleteBox {
+		rec = master.BoxRecord{Name: strings.TrimPrefix(op.Target, "box/")}
+	}
 	if op.Type == master.OpApplyBox {
 		// The revision this operation rolls out, not whatever is latest.
 		var err error
@@ -199,7 +221,7 @@ func (s *Server) abort(w http.ResponseWriter, r *http.Request, id Identity) {
 		reason += ": " + req.Reason
 	}
 	op, err := s.M.AbortOperation(target.ID, reason)
-	if errors.Is(err, master.ErrNotAbortable) {
+	if errors.Is(err, master.ErrNotAbortable) || errors.Is(err, master.ErrDeleteNotAbortable) {
 		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
 		return
 	}
