@@ -64,7 +64,8 @@ jobs:
           test -n "$OP" && test "$BOX" = hello && test "$STATUS" = Succeeded && test "$TIMED_OUT" = false
 
       - name: Break the image
-        run: sed -i 's|hello:1.0|hello:bad|' examples/github-actions/box.yaml
+        # A copy: later steps (test-action.sh) use the example unchanged.
+        run: sed 's|hello:1.0|hello:bad|' examples/github-actions/box.yaml > broken-box.yaml
       - id: broken
         name: Deploy a failing revision
         continue-on-error: true
@@ -72,7 +73,7 @@ jobs:
         with:
           kontiner-version: ${{ env.KONTINER_VERSION }}
           download-url: file://${{ runner.temp }}/mirror
-          manifest: examples/github-actions/box.yaml
+          manifest: broken-box.yaml
           server: ${{ steps.lab.outputs.server }}
           ca-cert: ${{ steps.lab.outputs.ca-cert }}
           client-cert: ${{ steps.lab.outputs.client-cert }}
