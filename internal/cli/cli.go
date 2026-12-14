@@ -44,6 +44,7 @@ Usage:
   kontiner apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
   kontiner operation wait ID  Follow an operation (also: get, abort)
   kontiner get nodes          List workers
+  kontiner get boxes          List Boxes with revision, last operation, and ready instances
   kontiner describe box NAME  Desired, last successful, and actual state
   kontiner rollback box NAME  Re-apply the last successful (or a given) revision
 

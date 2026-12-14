@@ -204,3 +204,26 @@ func TestContextRemove(t *testing.T) {
 		t.Errorf("unknown: %d %s", code, stderr)
 	}
 }
+
+func TestGetBoxes(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	if code, _, stderr := run("get", "boxes"); code != 0 || !strings.Contains(stderr, "no boxes") {
+		t.Errorf("empty: %d %s", code, stderr)
+	}
+	if code, _, stderr := run("apply", "-f", filepath.Join(e.dir, "web.yaml")); code != 0 {
+		t.Fatalf("apply: %s", stderr)
+	}
+	code, out, _ := run("get", "boxes")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if code != 0 || len(lines) != 2 || !strings.HasPrefix(lines[0], "NAME") || !strings.HasPrefix(lines[1], "web ") {
+		t.Errorf("table: %d %q", code, out)
+	}
+	code, out, _ = run("get", "boxes", "--output", "json")
+	var items []map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &items) != nil || len(items) != 1 || items[0]["name"] != "web" {
+		t.Errorf("json: %d %q", code, out)
+	}
+}
