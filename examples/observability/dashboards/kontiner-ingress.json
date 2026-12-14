@@ -1,0 +1,219 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Service tanpa backend (503)",
+      "description": "Service yang tidak punya backend ready sehingga NGINX mengembalikan 503.\n\nBelum ada data: menunggu metrik `kontiner_service_ready_backends` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "count(kontiner_service_ready_backends == 0) or vector(0)"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Ingress tertinggal",
+      "description": "Ingress yang generasi konfigurasi terapannya di bawah generasi yang diminta.\n\nBelum ada data: menunggu metrik `kontiner_ingress_config_generation` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "count(kontiner_ingress_config_generation{state=\"applied\"} \u003c on (worker) kontiner_ingress_config_generation{state=\"desired\"}) or vector(0)"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Request 5xx",
+      "description": "Laju respons 5xx dari NGINX.\n\nBelum ada data: menunggu metrik `kontiner_ingress_requests_total` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(rate(kontiner_ingress_requests_total{status=~\"5..\"}[$__rate_interval])) or vector(0)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Backend ready per Service",
+      "description": "Endpoint ready generasi terkini per Service.\n\nBelum ada data: menunggu metrik `kontiner_service_ready_backends` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_service_ready_backends",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Generasi konfigurasi ingress",
+      "description": "Generasi yang diminta controller dan yang sudah diterapkan NGINX.\n\nBelum ada data: menunggu metrik `kontiner_ingress_config_generation` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_ingress_config_generation",
+          "legendFormat": "{{worker}} {{state}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Request per status",
+      "description": "Laju request NGINX per kode status.\n\nBelum ada data: menunggu metrik `kontiner_ingress_requests_total` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum by (status) (rate(kontiner_ingress_requests_total[$__rate_interval]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "kontiner",
+    "ingress"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Kontiner / Service, Ingress, dan NGINX",
+  "uid": "kontiner-ingress",
+  "version": 1
+}

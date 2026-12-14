@@ -1,0 +1,216 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "etcd punya leader",
+      "description": "1 jika anggota etcd melihat leader.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "min(etcd_server_has_leader)"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Pergantian leader etcd (1 jam)",
+      "description": "Pergantian leader dalam satu jam terakhir.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(increase(etcd_server_leader_changes_seen_total[1h]))"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Ukuran DB etcd",
+      "description": "Ukuran database backend etcd.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "max(etcd_mvcc_db_total_size_in_bytes)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Operasi aktif",
+      "description": "Operasi yang belum mencapai fase akhir.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(kontiner_operations{phase=~\"Pending|Running|Aborting\"})"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Operasi per fase",
+      "description": "Jumlah operasi tersimpan per fase.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_operations",
+          "legendFormat": "{{phase}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Request API per kode",
+      "description": "Laju request API master per kode status.\n\nBelum ada data: menunggu metrik `kontiner_api_requests_total` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum by (code) (rate(kontiner_api_requests_total[$__rate_interval]))",
+          "legendFormat": "{{code}}"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "kontiner",
+    "control-plane"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Kontiner / Control plane",
+  "uid": "kontiner-control-plane",
+  "version": 1
+}

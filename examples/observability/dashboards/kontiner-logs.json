@@ -1,0 +1,77 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "logs",
+      "title": "Log workload",
+      "description": "Log historis dari Loki. Saat Loki tidak tersedia, gunakan `kontiner logs --local-dir` di worker.",
+      "datasource": {
+        "type": "loki",
+        "uid": "kontiner-loki"
+      },
+      "gridPos": {
+        "h": 20,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "kontiner-loki"
+          },
+          "expr": "{workload=~\"${workload:regex}\"}"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "kontiner",
+    "logs"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "workload",
+        "label": "Workload",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "kontiner-loki"
+        },
+        "query": "label_values(workload)",
+        "definition": "label_values(workload)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".+",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Kontiner / Log",
+  "uid": "kontiner-logs",
+  "version": 1
+}

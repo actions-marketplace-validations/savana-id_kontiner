@@ -1,0 +1,347 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Agent aktif",
+      "description": "Jumlah agent worker yang melayani /metrics.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(kontiner_agent_up)"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Worker dapat dijadwalkan",
+      "description": "Worker yang menerima placement baru.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(kontiner_scheduler_node_schedulable)"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Worker cordon/drain/fenced",
+      "description": "Worker terdaftar yang tidak menerima placement baru.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "count(kontiner_scheduler_node_schedulable == 0) or vector(0)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Target scrape turun",
+      "description": "Target Prometheus dari discovery Kontiner yang gagal di-scrape.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "count(up{job=\"kontiner\"} == 0) or vector(0)"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Umur heartbeat",
+      "description": "Detik sejak heartbeat terakhir per worker.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "time() - kontiner_worker_last_heartbeat_timestamp_seconds",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Disk bebas",
+      "description": "Disk bebas yang terakhir dilaporkan worker.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_worker_reported_disk_free_bytes",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Worker tekanan disk",
+      "description": "Worker yang melaporkan tekanan disk: tidak menerima placement atau staging move baru.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 12
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "sum(kontiner_worker_disk_pressure) or vector(0)"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Sisa masa sertifikat worker",
+      "description": "Hari sampai sertifikat client worker kedaluwarsa. Perpanjangan otomatis berjalan setelah dua pertiga masa berlaku; di bawah 60 hari berarti perpanjangan gagal berulang.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "(kontiner_worker_certificate_expiry_timestamp_seconds - time()) / 86400",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "CPU logis agent",
+      "description": "CPU logis yang tersedia untuk proses agent.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_agent_available_logical_cpus",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Kapasitas teralokasi",
+      "description": "Rasio resource teralokasi terhadap allocatable per worker.\n\nBelum ada data: menunggu metrik `kontiner_node_allocatable` (KON-4.4), `kontiner_node_allocated` (KON-4.4).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_node_allocated / kontiner_node_allocatable",
+          "legendFormat": "{{worker}} {{resource}}"
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "kontiner",
+    "cluster"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Kontiner / Cluster dan node",
+  "uid": "kontiner-cluster",
+  "version": 1
+}

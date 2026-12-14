@@ -176,3 +176,11 @@ func TestRuncCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestListMissingRoot(t *testing.T) {
+	r := Runc{Binary: "/nonexistent/runc", Root: filepath.Join(t.TempDir(), "absent")}
+	ids, err := r.List(context.Background())
+	if err != nil || len(ids) != 0 {
+		t.Errorf("List = %v, %v", ids, err)
+	}
+}

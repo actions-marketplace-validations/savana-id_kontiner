@@ -42,8 +42,7 @@ func (b BtrfsSubvolumer) run(ctx context.Context, args []string) error {
 	}
 	cmd := exec.CommandContext(ctx, b.binary(), args...)
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	return run(cmd) // stderr goes into the error
 }
 
 // Create creates a Btrfs subvolume at path.

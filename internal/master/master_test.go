@@ -23,6 +23,7 @@ func TestBootstrapCreatesThenReusesCA(t *testing.T) {
 		}
 	}
 
+	first.Close()
 	second, err := Bootstrap(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +63,7 @@ func TestIssueEnrollmentTokenRedeemable(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A master re-bootstrapped over the same dir can redeem the token.
+	m.Close()
 	m2, err := Bootstrap(dir)
 	if err != nil {
 		t.Fatal(err)

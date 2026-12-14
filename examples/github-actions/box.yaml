@@ -1,0 +1,45 @@
+# A stateless Box deployed by examples/github-actions/deploy.yml: two
+# replicas behind a Service and an Ingress. CI changes only the image tag.
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: hello
+spec:
+  members:
+    - { kind: Workload, name: hello }
+    - { kind: Service, name: hello }
+    - { kind: Ingress, name: hello }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: hello
+spec:
+  image: registry.lab.example/hello:1.0
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 64Mi }
+    limits: { cpu: 250m, memory: 128Mi, pids: 64 }
+  readiness: { path: /ready, port: 8080 }
+  rollout: { maxSurge: 1, maxUnavailable: 0 }
+  progressDeadline: 5m
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: hello
+spec:
+  workload: hello
+  protocol: http
+  port: 80
+  targetPort: 8080
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Ingress
+metadata:
+  name: hello
+spec:
+  host: hello.lab.example
+  path: /
+  service: hello
+  tlsRef: kv/ingress/hello

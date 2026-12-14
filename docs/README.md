@@ -12,6 +12,11 @@ Panduan ini menjelaskan cara menyiapkan dan mengoperasikan cluster Kontiner keci
 4. [Deploy sebuah Box](deploy-box.md) — menulis manifest, apply, rollback, dan delete.
 5. [Jaringan dan Service](networking.md) — Service privat, DNS, NGINX Ingress, dan TLS via Vault.
 6. [Observability](observability.md) — log (Loki), metrik (Prometheus), dan dashboard Grafana bawaan.
+7. [Uji kegagalan di lab](testing.md) — load balancing, worker hilang, tekanan disk, dan control plane hilang.
+8. [Deployment lab](lab.md) — topologi dan langkah membangun cluster lab dari nol.
+9. [Sertifikat dan rotasi](certificates.md) — identitas worker, perpanjangan otomatis, API, CA, dan TLS publik.
+10. [Upgrade bertahap](upgrade.md) — aturan versi master/worker, urutan upgrade, dan rollback.
+11. [SDK Go](sdk.md) — client Go publik: apply, wait, Box/workload, node, operasi.
 
 ## Topologi target MVP
 

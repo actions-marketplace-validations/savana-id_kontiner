@@ -1,0 +1,95 @@
+name: Action e2e
+
+# Runs the kontiner-deploy composite action on a real GitHub runner against a
+# simulated lab cluster (real master, simulated agents: scripts/lab-sim.sh),
+# with binaries built from this commit and verified like a release.
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-box:
+    runs-on: ubuntu-latest
+    env:
+      KONTINER_VERSION: v0.0.0-ci
+      # The mirror below is built in this job: a trusted file:// mirror.
+      KONTINER_TRUSTED_FILE_MIRROR: 'true'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build release artifacts into a local mirror
+        run: scripts/dist.sh "$KONTINER_VERSION" "$RUNNER_TEMP/mirror"
+      - id: lab
+        name: Start the simulated lab
+        run: |
+          scripts/lab-sim.sh start "$RUNNER_TEMP/lab" "$RUNNER_TEMP/mirror/kontiner-linux-amd64"
+          source "$RUNNER_TEMP/lab/lab.env"
+          echo "server=$KONTINER_LAB_SERVER" >> "$GITHUB_OUTPUT"
+          # Test-only credentials of a throwaway CA; a real workflow uses secrets.
+          for f in ca client; do
+            d=$(openssl rand -hex 16)
+            { echo "$f-cert<<$d"; cat "$RUNNER_TEMP/lab/ci/$f.crt"; echo "$d"; } >> "$GITHUB_OUTPUT"
+          done
+          d=$(openssl rand -hex 16)
+          { echo "client-key<<$d"; cat "$RUNNER_TEMP/lab/ci/client.key"; echo "$d"; } >> "$GITHUB_OUTPUT"
+
+      - id: deploy
+        name: Deploy the example Box
+        uses: ./actions/kontiner-deploy
+        with:
+          kontiner-version: ${{ env.KONTINER_VERSION }}
+          download-url: file://${{ runner.temp }}/mirror
+          manifest: examples/github-actions/box.yaml
+          server: ${{ steps.lab.outputs.server }}
+          ca-cert: ${{ steps.lab.outputs.ca-cert }}
+          client-cert: ${{ steps.lab.outputs.client-cert }}
+          client-key: ${{ steps.lab.outputs.client-key }}
+          timeout: 2m
+      - name: Check deploy outputs
+        env:
+          OP: ${{ steps.deploy.outputs.operation-id }}
+          BOX: ${{ steps.deploy.outputs.box }}
+          STATUS: ${{ steps.deploy.outputs.status }}
+          TIMED_OUT: ${{ steps.deploy.outputs.timed-out }}
+        run: |
+          echo "operation=$OP box=$BOX status=$STATUS timed-out=$TIMED_OUT"
+          test -n "$OP" && test "$BOX" = hello && test "$STATUS" = Succeeded && test "$TIMED_OUT" = false
+
+      - name: Break the image
+        run: sed -i 's|hello:1.0|hello:bad|' examples/github-actions/box.yaml
+      - id: broken
+        name: Deploy a failing revision
+        continue-on-error: true
+        uses: ./actions/kontiner-deploy
+        with:
+          kontiner-version: ${{ env.KONTINER_VERSION }}
+          download-url: file://${{ runner.temp }}/mirror
+          manifest: examples/github-actions/box.yaml
+          server: ${{ steps.lab.outputs.server }}
+          ca-cert: ${{ steps.lab.outputs.ca-cert }}
+          client-cert: ${{ steps.lab.outputs.client-cert }}
+          client-key: ${{ steps.lab.outputs.client-key }}
+          timeout: 2m
+      - name: Check the failing deploy failed the step
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          STATUS: ${{ steps.broken.outputs.status }}
+        run: |
+          echo "outcome=$OUTCOME status=$STATUS"
+          test "$OUTCOME" = failure && test "$STATUS" = Failed
+
+      - name: Full action test suite (local composite runner)
+        run: scripts/test-action.sh
+      - if: always()
+        name: Stop the lab
+        run: |
+          scripts/lab-sim.sh stop "$RUNNER_TEMP/lab"
+          tail -20 "$RUNNER_TEMP/lab/serve.log" || true
