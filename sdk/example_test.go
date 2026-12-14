@@ -12,7 +12,7 @@ import (
 )
 
 // Apply a Box manifest and wait for its rollout, as a deploy tool would.
-// The credentials are a deployer identity from `kontiner master user create
+// The credentials are a deployer identity from `kt master user create
 // ci --role deployer`.
 func Example_applyAndWait() {
 	cfg, err := sdk.ConfigFromFiles("https://203.0.113.10:6443",

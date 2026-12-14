@@ -1,0 +1,53 @@
+# Contoh Box stateless: 2 replika web di belakang Service dan Ingress.
+#
+#   kt apply -f scripts/samples/web.yaml --dry-run   # cek dulu
+#   kt apply -f scripts/samples/web.yaml --wait
+#   kt get wl ; kt get svc ; kt get ing
+#   kt delete bx web --wait
+#
+# Image nginx-unprivileged berjalan sebagai non-root dan mendengarkan port
+# 8080, cocok dengan capability yang di-drop semua. Ganti dengan image dari
+# registry Anda sendiri bila worker tidak bisa menarik dari Docker Hub.
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: web
+spec:
+  members:
+    - { kind: Workload, name: web }
+    - { kind: Service, name: web }
+    - { kind: Ingress, name: web }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: web
+spec:
+  image: docker.io/nginxinc/nginx-unprivileged:1.27-alpine
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 32Mi }
+    limits: { cpu: 250m, memory: 64Mi, pids: 64 }
+  readiness: { path: /, port: 8080 }
+  rollout: { maxSurge: 1, maxUnavailable: 0 }
+  progressDeadline: 5m
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: web
+spec:
+  workload: web
+  protocol: http
+  port: 80
+  targetPort: 8080
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Ingress
+metadata:
+  name: web
+spec:
+  host: web.lab.example
+  path: /
+  service: web
+  tlsRef: kv/ingress/web

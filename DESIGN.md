@@ -10,7 +10,7 @@ Bocker menjadi referensi untuk pola cgroup, namespace, bridge/veth, dan snapshot
 
 ```mermaid
 flowchart LR
-    CLI[kontiner CLI] --> API
+    CLI[kt CLI] --> API
     subgraph Master["Master · control plane"]
         API[API dan autentikasi]
         C[Scheduler dan controller]
@@ -179,25 +179,25 @@ spec:
 ```
 
 ```bash
-kontiner context add lab --server https://kontiner.lab.example
-kontiner login --context lab
-kontiner volume create notes-data --node worker-a
-kontiner apply -f notes.yaml --dry-run
-kontiner apply -f notes.yaml --wait
-kontiner get boxes
-kontiner describe box notes
-kontiner get workloads
-kontiner describe workload notes
-kontiner logs notes --phase init
-kontiner restart notes --wait
-kontiner move notes --to worker-b --wait
-kontiner recommend resources notes
-kontiner volume backup notes-data --wait
-kontiner rollback box notes --wait
-kontiner delete box notes
+kt context add lab --server https://kontiner.lab.example
+kt login --context lab
+kt volume create notes-data --node worker-a
+kt apply -f notes.yaml --dry-run
+kt apply -f notes.yaml --wait
+kt get boxes
+kt describe box notes
+kt get workloads
+kt describe workload notes
+kt logs notes --phase init
+kt restart notes --wait
+kt move notes --to worker-b --wait
+kt recommend resources notes
+kt volume backup notes-data --wait
+kt rollback box notes --wait
+kt delete box notes
 ```
 
-Apply dan rollback box mengembalikan satu ID operasi yang mengagregasi operasi tiap anggota; status box melaporkan kemajuan dan alasan gagal per anggota. Mutasi mengembalikan ID operasi. `--wait` menunggu hasil, dan timeout CLI tidak membatalkan operasi. Gunakan `kontiner operation wait OP_ID` untuk melanjutkan pemantauan. Rekomendasi resource diterapkan dengan `kontiner resize notes --recommendation REC_ID --wait`. `get` dan `describe` menyediakan keluaran `-o json`. Dalam lingkup dan masa retensi kunci idempotensi, retry dengan request identik mengembalikan operasi asli. Penggunaan kunci yang sama dengan payload berbeda menghasilkan konflik. Simpan indeks selama operasi masih aktif. Operasi yang menyentuh workload atau volume yang sama harus memegang reservasi eksklusif. Untuk operasi multiobjek, buat operasi, indeks, dan reservasi dalam satu transaksi atau sediakan rekonsiliasi untuk memulihkan kegagalan parsial. Pemilik operasi melepas reservasi setelah efek operasi aman.
+Apply dan rollback box mengembalikan satu ID operasi yang mengagregasi operasi tiap anggota; status box melaporkan kemajuan dan alasan gagal per anggota. Mutasi mengembalikan ID operasi. `--wait` menunggu hasil, dan timeout CLI tidak membatalkan operasi. Gunakan `kt operation wait OP_ID` untuk melanjutkan pemantauan. Rekomendasi resource diterapkan dengan `kt resize notes --recommendation REC_ID --wait`. `get` dan `describe` menyediakan keluaran `-o json`. Dalam lingkup dan masa retensi kunci idempotensi, retry dengan request identik mengembalikan operasi asli. Penggunaan kunci yang sama dengan payload berbeda menghasilkan konflik. Simpan indeks selama operasi masih aktif. Operasi yang menyentuh workload atau volume yang sama harus memegang reservasi eksklusif. Untuk operasi multiobjek, buat operasi, indeks, dan reservasi dalam satu transaksi atau sediakan rekonsiliasi untuk memulihkan kegagalan parsial. Pemilik operasi melepas reservasi setelah efek operasi aman.
 
 ## Kegagalan, observabilitas, dan upgrade
 
@@ -209,7 +209,7 @@ Apply dan rollback box mengembalikan satu ID operasi yang mengagregasi operasi t
 | Ingress gagal | Workload tetap berjalan. Pada topologi satu ingress, alamat layanan menunggu pemulihan proxy. |
 | Disk menipis | Hentikan placement dan staging baru, laporkan tekanan disk, dan bersihkan cache yang tidak direferensikan. Volume aktif dan backup yang masih dalam retensi dilindungi. |
 
-Expose metrik node, penempatan tertunda, probe gagal, restart, disk, volume move, dan generasi ingress. Prometheus sebagai layanan infrastruktur men-scrape endpoint metrik master, worker, agent, dan NGINX melalui discovery target dari API. Metrik domain diekspos oleh exporter Kontiner bawaan pada master dan agent dalam format Prometheus, melengkapi metrik node dan container standar, dengan label domain (workload, instance, volume, box, revisi, operation, dan worker) agar selaras dengan dashboard bawaan dan korelasi log. Grafana menyatukan metrik Prometheus dan log Loki, dengan dashboard bawaan yang di-provision saat startup untuk cluster dan node, workload dan instance, volume serta move, Service/Ingress dan NGINX, scaling/HPA, dan control plane (etcd dan API). Kaitkan event dan log dengan workload ID, instance ID, serta operation ID. Kirim log ke Grafana Loki dengan indeks workload, worker, dan box. Simpan instance ID, revisi, dan operation ID sebagai structured metadata. Majukan checkpoint pengiriman setelah Loki mengonfirmasi batch. Respons yang hilang dapat menyebabkan batch dikirim ulang. Laporkan gap bila retensi lokal sudah menghapus segmen yang diperlukan. Stdout/stderr digabung per instance dengan label stream dan tetap tersedia lewat `kontiner logs` saat Loki tidak terjangkau. Batasi ukuran record dan buffer parsial, rotasi berdasarkan ukuran serta jumlah segmen, dan terapkan kuota node serta retensi untuk instance yang sudah dihapus. Nilai secret tidak boleh masuk log. Sediakan pemeriksaan kompatibilitas master/worker dan versi skema manifest. Uji restore backup sebelum upgrade control plane. Upgrade worker melalui cordon dan drain, satu node setiap kali, dengan pengecekan kapasitas untuk pengganti.
+Expose metrik node, penempatan tertunda, probe gagal, restart, disk, volume move, dan generasi ingress. Prometheus sebagai layanan infrastruktur men-scrape endpoint metrik master, worker, agent, dan NGINX melalui discovery target dari API. Metrik domain diekspos oleh exporter Kontiner bawaan pada master dan agent dalam format Prometheus, melengkapi metrik node dan container standar, dengan label domain (workload, instance, volume, box, revisi, operation, dan worker) agar selaras dengan dashboard bawaan dan korelasi log. Grafana menyatukan metrik Prometheus dan log Loki, dengan dashboard bawaan yang di-provision saat startup untuk cluster dan node, workload dan instance, volume serta move, Service/Ingress dan NGINX, scaling/HPA, dan control plane (etcd dan API). Kaitkan event dan log dengan workload ID, instance ID, serta operation ID. Kirim log ke Grafana Loki dengan indeks workload, worker, dan box. Simpan instance ID, revisi, dan operation ID sebagai structured metadata. Majukan checkpoint pengiriman setelah Loki mengonfirmasi batch. Respons yang hilang dapat menyebabkan batch dikirim ulang. Laporkan gap bila retensi lokal sudah menghapus segmen yang diperlukan. Stdout/stderr digabung per instance dengan label stream dan tetap tersedia lewat `kt logs` saat Loki tidak terjangkau. Batasi ukuran record dan buffer parsial, rotasi berdasarkan ukuran serta jumlah segmen, dan terapkan kuota node serta retensi untuk instance yang sudah dihapus. Nilai secret tidak boleh masuk log. Sediakan pemeriksaan kompatibilitas master/worker dan versi skema manifest. Uji restore backup sebelum upgrade control plane. Upgrade worker melalui cordon dan drain, satu node setiap kali, dengan pengecekan kapasitas untuk pengganti.
 
 ## Tahapan implementasi dan kriteria penerimaan
 

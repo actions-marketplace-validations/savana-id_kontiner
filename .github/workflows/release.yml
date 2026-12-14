@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag vMAJOR.MINOR.PATCH (or vX.Y.Z-rc.N for a pre-release) to publish
-# kontiner-linux-*, kontiner-deploy-linux-* (amd64, arm64), and SHA256SUMS to GitHub
+# kt-linux-*, kontiner-deploy-linux-* (amd64, arm64), and SHA256SUMS to GitHub
 # Releases. install.sh is fetched from GitHub Raw at the same tag.
 # Only full semver tags: moving action tags such as v1 never start a release.
 on:
@@ -39,8 +39,8 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            dist/kontiner-linux-amd64
-            dist/kontiner-linux-arm64
+            dist/kt-linux-amd64
+            dist/kt-linux-arm64
             dist/kontiner-deploy-linux-amd64
             dist/kontiner-deploy-linux-arm64
       - name: Publish release
@@ -50,7 +50,7 @@ jobs:
         run: |
           pre=
           case "$TAG" in *-*) pre=--prerelease ;; esac
-          gh release create "$TAG" dist/kontiner-linux-amd64 dist/kontiner-linux-arm64 \
+          gh release create "$TAG" dist/kt-linux-amd64 dist/kt-linux-arm64 \
             dist/kontiner-deploy-linux-amd64 dist/kontiner-deploy-linux-arm64 dist/SHA256SUMS \
             --verify-tag $pre --title "Kontiner $TAG" \
             --notes "Install or upgrade the CLI (Linux amd64/arm64):
@@ -77,8 +77,8 @@ jobs:
           home=$(mktemp -d)
           env -u GH_TOKEN -u GITHUB_TOKEN HOME="$home" \
             sh -c "curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh | sh -s -- --version ${TAG}"
-          test "$("$home/.local/bin/kontiner" version)" = "${TAG#v}"
-          echo "KONTINER_BIN=$home/.local/bin/kontiner" >> "$GITHUB_ENV"
+          test "$("$home/.local/bin/kt" version)" = "${TAG#v}"
+          echo "KONTINER_BIN=$home/.local/bin/kt" >> "$GITHUB_ENV"
       - name: Verify provenance of the installed binary
         env:
           GH_TOKEN: ${{ github.token }}

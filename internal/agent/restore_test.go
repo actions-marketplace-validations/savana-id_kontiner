@@ -111,7 +111,7 @@ func TestWorkerResyncsAfterRestore(t *testing.T) {
 	}
 	oldEpoch := s.cpEpoch
 
-	// Restore, as `kontiner master restore` with the master stopped.
+	// Restore, as `kt master restore` with the master stopped.
 	m1.Close()
 	newEpoch, err := master.Restore(dataDir, &backup)
 	if err != nil {

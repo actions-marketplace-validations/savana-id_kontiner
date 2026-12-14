@@ -5,7 +5,7 @@
       "id": 1,
       "type": "logs",
       "title": "Log workload",
-      "description": "Log historis dari Loki. Saat Loki tidak tersedia, gunakan `kontiner logs --local-dir` di worker.",
+      "description": "Log historis dari Loki. Saat Loki tidak tersedia, `kt logs NAME` membaca log terbaru dari worker.",
       "datasource": {
         "type": "loki",
         "uid": "kontiner-loki"

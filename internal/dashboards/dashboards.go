@@ -158,7 +158,7 @@ func All() []Dashboard {
 			UID: "kontiner-logs", Title: "Kontiner / Log", Tags: []string{"kontiner", "logs"},
 			Vars: []Var{workloadVar},
 			Panels: []Panel{
-				{Title: "Log workload", Type: "logs", DS: Loki, W: 24, H: 20, Description: "Log historis dari Loki. Saat Loki tidak tersedia, gunakan `kontiner logs --local-dir` di worker.",
+				{Title: "Log workload", Type: "logs", DS: Loki, W: 24, H: 20, Description: "Log historis dari Loki. Saat Loki tidak tersedia, `kt logs NAME` membaca log terbaru dari worker.",
 					Targets: []Target{{Expr: `{workload=~"${workload:regex}"}`}}},
 			},
 		},

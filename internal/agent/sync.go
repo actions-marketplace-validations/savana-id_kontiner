@@ -10,6 +10,7 @@ import (
 	"github.com/savana-id/kontiner/internal/api"
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/master"
+	"github.com/savana-id/kontiner/internal/podnet"
 )
 
 // Executor runs instances on this node. Start and Stop must be idempotent
@@ -35,6 +36,8 @@ type ExecStatus struct {
 	Reason           string
 	Exit             *instance.ExitStatus
 	VolumesUnmounted bool
+	// IP is the instance's internal address ("" without a network).
+	IP string
 }
 
 // MasterAPI is the part of the master API the sync loop uses (Master
@@ -60,6 +63,16 @@ type Syncer struct {
 	// Moves, when set, cleans up interrupted volume moves after each
 	// accepted instance report.
 	Moves *MoveCleanup
+	// Volumes, when set, creates requested volumes and reports the node's
+	// volumes with each status report.
+	Volumes *LocalVolumes
+	// Net, when set, applies the master's network plan (bridge, routes,
+	// firewall, names, NodePorts) before instances start.
+	Net interface {
+		Apply(ctx context.Context, p podnet.Plan) error
+	}
+	// Ship, when set, receives each assignment list: what to ship to Loki.
+	Ship *LogShipper
 
 	epoch uint64
 	// cpEpoch is the control-plane epoch of the latest assignment list.
@@ -103,10 +116,18 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if s.Disk != nil {
 		free, pressure = s.Disk()
 	}
-	err := s.API.ReportStatus(ctx, api.StatusReport{
+	rep := api.StatusReport{
 		FenceEpoch: s.epoch, ControlPlaneEpoch: s.cpEpoch, AgentVersion: s.Version, Address: s.Address,
 		FreeDiskBytes: free, DiskPressure: pressure,
-	})
+	}
+	if s.Volumes != nil {
+		names, err := s.Volumes.Names()
+		if err != nil {
+			return fmt.Errorf("list volumes: %w", err)
+		}
+		rep.Volumes = names
+	}
+	err := s.API.ReportStatus(ctx, rep)
 	// A stale control-plane epoch (the master's state was restored): the
 	// assignment list below carries the new one; resync from it.
 	if err != nil && !Fenced(err) && !StaleEpoch(err) {
@@ -124,9 +145,29 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		fmt.Fprintf(s.Log, "worker: control plane restored (epoch %d -> %d): reconciling to its assignments\n", s.cpEpoch, list.ControlPlaneEpoch)
 	}
 	s.epoch, s.cpEpoch, s.listed = list.FenceEpoch, list.ControlPlaneEpoch, true
+	if s.Ship != nil {
+		s.Ship.Update(list)
+	}
 
 	listed := map[string]master.Assignment{}
 	var errs []string
+	if s.Net != nil && list.Network != nil {
+		if err := s.Net.Apply(ctx, *list.Network); err != nil {
+			errs = append(errs, fmt.Sprintf("network: %v", err))
+		}
+	}
+	if s.Volumes != nil && len(list.Volumes) > 0 {
+		created, verrs := s.Volumes.Ensure(ctx, list.Volumes, s.Log)
+		errs = append(errs, verrs...)
+		if created { // tell the scheduler now rather than next round
+			if names, err := s.Volumes.Names(); err == nil {
+				rep.Volumes, rep.FenceEpoch, rep.ControlPlaneEpoch = names, s.epoch, s.cpEpoch
+				if err := s.API.ReportStatus(ctx, rep); err != nil {
+					errs = append(errs, fmt.Sprintf("report volumes: %v", err))
+				}
+			}
+		}
+	}
 	for _, a := range list.Items {
 		listed[a.InstanceID] = a
 		if a.Stop {
@@ -192,6 +233,7 @@ func (s *Syncer) statuses(items []master.Assignment) []master.InstanceStatus {
 		out = append(out, master.InstanceStatus{
 			InstanceID: a.InstanceID, PlacementGeneration: a.PlacementGeneration, FenceEpoch: s.epoch,
 			Phase: st.Phase, Ready: st.Ready, Reason: st.Reason, Exit: st.Exit, VolumesUnmounted: st.VolumesUnmounted,
+			IP: st.IP,
 		})
 	}
 	return out

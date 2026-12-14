@@ -21,7 +21,7 @@ Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace
 Pasang dependensi, lalu jalankan preflight untuk memverifikasi systemd, cgroup v2, runc, Btrfs, dan jaringan.
 
 ```sh
-kontiner worker preflight
+kt worker preflight
 ```
 
 Perbaiki setiap temuan sebelum melanjutkan. Worker yang gagal preflight akan terlihat oleh master dengan alasan penolakan.
@@ -33,7 +33,7 @@ Worker yang belum join (atau dijalankan dengan `--standalone`) menjalankan Box d
 ```sh
 sudo mkdir -p /var/lib/kontiner/boxes
 sudo cp hello.yaml /var/lib/kontiner/boxes/
-sudo kontiner worker run          # --boxes DIR untuk direktori lain
+sudo kt worker run          # --boxes DIR untuk direktori lain
 ```
 
 - **Desired state.** Setiap `*.yaml`/`*.yml` di `<data-dir>/boxes` adalah satu Box. Menambah, mengubah, atau menghapus berkas berlaku dalam 2 detik.
@@ -49,19 +49,19 @@ sudo kontiner worker run          # --boxes DIR untuk direktori lain
 Di master, terbitkan token. Keluarannya memuat fingerprint CA cluster dan perintah join yang siap disalin:
 
 ```sh
-kontiner node token create --ttl 1h
+kt node token create --ttl 1h
 ```
 
 Di worker:
 
 ```sh
-kontiner node join \
+kt node join \
   --server https://kontiner.lab.example:8443 \
   --token <TOKEN_ENROLLMENT> \
   --ca-sha256 sha256:<FINGERPRINT_CA> \
   --name worker-a \
   --label zone=lab
-kontiner worker run          # mode terhubung otomatis setelah join
+kt worker run          # mode terhubung otomatis setelah join
 ```
 
 - **Kepercayaan ke master.** Worker hanya memercayai master lewat CA yang di-pin: `--ca-sha256` (fingerprint dari `node token create`) atau `--ca-file` (salinan `ca.crt`). Salah satunya wajib. Ambil fingerprint atau file CA dari kanal operator tepercaya, bukan dari server yang akan di-join. Bila server tidak menunjukkan CA itu, join ditolak sebelum token terkirim.
@@ -77,12 +77,12 @@ kontiner worker run          # mode terhubung otomatis setelah join
   - Hal ini hanya berlaku sampai token kedaluwarsa dan sebelum node pertama kali melapor.
   - Hanya satu `node join` per data dir pada satu waktu (`pki/join.lock`). Join kedua ditolak sebelum menyentuh pending key, agar tidak mengganti kunci yang sudah diikat master ke token.
 - **Pending key hilang** (join terputus, lalu `pki/` terhapus atau data dir dibuat ulang). Retry dengan token yang sama ditolak karena master mengikat token ke kunci yang hilang. Pemulihan oleh operator:
-  1. `kontiner get nodes`: node lama harus `NotReady` dengan LAST HEARTBEAT `never`. Bila node itu **pernah** melapor, ini bukan join yang terputus. Node itu punya identitas yang berfungsi, jadi tangani sebagai worker yang hilang (fencing, KON-2.6), jangan join ulang.
-  2. `kontiner describe box NAME` untuk setiap Box: pastikan tidak ada instance di node lama. Node yang belum pernah melapor tidak menerima instance baru (scheduler hanya memakai node yang melapor dalam 30 detik terakhir).
+  1. `kt get nodes`: node lama harus `NotReady` dengan LAST HEARTBEAT `never`. Bila node itu **pernah** melapor, ini bukan join yang terputus. Node itu punya identitas yang berfungsi, jadi tangani sebagai worker yang hilang (fencing, KON-2.6), jangan join ulang.
+  2. `kt describe box NAME` untuk setiap Box: pastikan tidak ada instance di node lama. Node yang belum pernah melapor tidak menerima instance baru (scheduler hanya memakai node yang melapor dalam 30 detik terakhir).
   3. Di worker: pastikan tidak ada `cluster.json`, lalu terbitkan token baru dan join dengan **nama baru**. Sertifikat lama tidak bisa dipakai siapa pun karena kuncinya hilang.
   4. Registrasi lama tetap tercatat sebagai `NotReady`. Perintah admin untuk menghapusnya (`reset-join`/hapus node) menyusul setelah prosedur fencing dan pemulihan teruji.
 - **Nama node huruf kecil (lab).** Worker yang join sebelum validasi nama dengan nama berhuruf besar tetap berjalan, tetapi join ulang dengan nama itu ditolak. Re-enrollment dengan nama huruf kecil:
-  - **Hanya untuk node tanpa assignment.** Periksa `kontiner describe box` untuk setiap Box. Selama fencing dan drain (KON-2.6) belum ada, master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Node dengan assignment jangan di-re-enroll: tunggu KON-2.6, atau bangun ulang cluster lab dari kosong.
+  - **Hanya untuk node tanpa assignment.** Periksa `kt describe box` untuk setiap Box. Selama fencing dan drain (KON-2.6) belum ada, master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Node dengan assignment jangan di-re-enroll: tunggu KON-2.6, atau bangun ulang cluster lab dari kosong.
   - Langkah: hentikan `worker run` di node lama; pindahkan `<data-dir>/cluster.json` dan `<data-dir>/pki` ke cadangan; terbitkan token baru; `node join --name <nama-huruf-kecil>`; jalankan `worker run`. Saat start, agent membersihkan container sisa. Registrasi lama tetap `NotReady` dan tidak menerima instance.
 - **Token** sekali pakai. Bisa juga lewat env `KONTINER_JOIN_TOKEN`, agar tidak tampil di daftar proses.
 
@@ -119,7 +119,7 @@ Registry berjalan sebagai *bootstrap container*: dikelola agent langsung, di mod
 
    ```sh
    skopeo copy docker://docker.io/library/registry:3 oci:/tmp/registry-oci   # di mesin yang punya akses
-   sudo kontiner image import /tmp/registry-oci                               # mencetak sha256:...
+   sudo kt image import /tmp/registry-oci                               # mencetak sha256:...
    ```
 
    Lapisan image diverifikasi seperti saat pull. Untuk OCI layout, digest yang dicetak sama dengan digest di registry asal.
@@ -127,7 +127,7 @@ Registry berjalan sebagai *bootstrap container*: dikelola agent langsung, di mod
 2. **Konfigurasi.** Image dipin berdasarkan digest, jadi registry start dari cache tanpa jaringan:
 
    ```sh
-   sudo kontiner registry init --image docker.io/library/registry@sha256:... \
+   sudo kt registry init --image docker.io/library/registry@sha256:... \
      --cert /etc/kontiner/registry.pem --key /etc/kontiner/registry-key.pem --listen :5000
    ```
 
@@ -136,12 +136,12 @@ Registry berjalan sebagai *bootstrap container*: dikelola agent langsung, di mod
 3. **Kredensial.** Peran `push` (CI: baca dan tulis) dan `pull` (worker: hanya baca). Secret acak ditampilkan sekali dan disimpan sebagai hash SHA-256. Perubahan berlaku tanpa restart.
 
    ```sh
-   sudo kontiner registry user add ci --role push
-   sudo kontiner registry user add worker-a --role pull
-   sudo kontiner registry user list        # juga: rotate NAME, remove NAME
+   sudo kt registry user add ci --role push
+   sudo kt registry user add worker-a --role pull
+   sudo kt registry user list        # juga: rotate NAME, remove NAME
    ```
 
-4. **Restart agent** (`kontiner worker run`).
+4. **Restart agent** (`kt worker run`).
 
 Cara kerjanya:
 
@@ -168,8 +168,8 @@ sudo KONTINER_RUNC_SMOKE=1 KONTINER_SMOKE_DIR=/mnt/btrfs/smoke \
 Dari host dengan context operator:
 
 ```sh
-kontiner get nodes
-kontiner describe node worker-a
+kt get nodes
+kt describe node worker-a
 ```
 
 Node harus tampil `Ready`: node itu melapor dalam 30 detik terakhir dan tidak di-fence, cordon, drain, atau dalam tekanan disk. Node yang belum pernah melapor atau berhenti melapor tampil `NotReady` dan tidak menerima instance baru.
@@ -178,8 +178,8 @@ Node harus tampil `Ready`: node itu melapor dalam 30 detik terakhir dan tidak di
 
 | Perintah | Efek |
 | --- | --- |
-| `kontiner node cordon worker-a` | Hentikan penempatan baru; instance yang berjalan tetap hidup. |
-| `kontiner node drain worker-a` | Pindahkan workload stateless; tampilkan volume stateful yang masih perlu `kontiner move`. |
-| `kontiner node label worker-a key=value` | Perbarui label untuk penjadwalan. |
+| `kt node cordon worker-a` | Hentikan penempatan baru; instance yang berjalan tetap hidup. |
+| `kt node drain worker-a` | Pindahkan workload stateless; tampilkan volume stateful yang masih perlu `kt move`. |
+| `kt node label worker-a key=value` | Perbarui label untuk penjadwalan. |
 
 Upgrade worker dilakukan satu node setiap kali: cordon, drain, upgrade, lalu kembalikan ke pool setelah kapasitas pengganti dipastikan. Lihat [upgrade bertahap](upgrade.md).

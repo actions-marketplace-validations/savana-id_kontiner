@@ -159,3 +159,47 @@ func TestDeleteBoxResumesAfterCrash(t *testing.T) {
 		t.Errorf("not deleted: %v, %d left", err, l.boxInstances("shop"))
 	}
 }
+
+// describe explains a failed apply: why it failed, which member, what the
+// worker reported, and the history that led there.
+func TestBoxStatusExplainsFailure(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.until(l.applyDoc(shop("1", 1, "")).ID, nil)
+	l.behave["bad"] = "fail"
+	failed := l.until(l.applyDoc(shop("bad", 1, "")).ID, nil)
+	if failed.Phase != operation.Failed {
+		t.Fatalf("apply: %s", failed.Phase)
+	}
+	st, err := l.m.GetBoxStatus("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastOperation != failed.ID || st.LastOperationReason == "" || st.LastOperationReason != failed.Reason {
+		t.Errorf("reason: %q, op reason %q", st.LastOperationReason, failed.Reason)
+	}
+	// The failed instance is already gone; the worker's reason survives in
+	// the member.
+	var wl bool
+	for _, m := range st.Members {
+		if m.Kind == "Workload" && m.Phase == string(operation.Failed) && strings.Contains(m.Reason, "exit code 1") {
+			wl = true
+		}
+	}
+	if !wl {
+		t.Errorf("members: %+v", st.Members)
+	}
+	// Both applies appear, oldest first, ending with the failure.
+	var started int
+	for i, e := range st.Events {
+		if strings.HasPrefix(e.Message, "apply-box started by ops/ci") {
+			started++
+		}
+		if i > 0 && e.Time.Before(st.Events[i-1].Time) {
+			t.Errorf("events out of order: %+v", st.Events)
+		}
+	}
+	lastEv := st.Events[len(st.Events)-1]
+	if started != 2 || lastEv.Operation != failed.ID || !strings.HasPrefix(lastEv.Message, "Failed: ") {
+		t.Errorf("events: %+v", st.Events)
+	}
+}

@@ -17,8 +17,10 @@ import (
 
 	"github.com/savana-id/kontiner/internal/agent"
 	"github.com/savana-id/kontiner/internal/cluster"
+	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/quantity"
 	"github.com/savana-id/kontiner/internal/version"
+	"github.com/savana-id/kontiner/internal/worker"
 )
 
 type labelFlag map[string]string
@@ -34,13 +36,13 @@ func (l labelFlag) Set(v string) error {
 }
 
 func runNodeJoin(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner node join", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt node join", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	server := fs.String("server", "", "master API URL, https://host:port (required)")
-	token := fs.String("token", "", "enrollment token from `kontiner node token create` (required; or env KONTINER_JOIN_TOKEN)")
+	token := fs.String("token", "", "enrollment token from `kt node token create` (required; or env KONTINER_JOIN_TOKEN)")
 	name := fs.String("name", "", "node name (default: hostname)")
 	caFile := fs.String("ca-file", "", "cluster CA certificate (PEM), copied from the master")
-	caSHA := fs.String("ca-sha256", "", "cluster CA fingerprint printed by `kontiner node token create`")
+	caSHA := fs.String("ca-sha256", "", "cluster CA fingerprint printed by `kt node token create`")
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "worker data directory")
 	cpu := fs.String("cpu", "", "allocatable CPU, e.g. 4 or 3500m (default: all CPUs)")
 	mem := fs.String("memory", "", "allocatable memory, e.g. 7Gi (default: MemTotal minus 512Mi for the host)")
@@ -89,7 +91,7 @@ func runNodeJoin(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "joined %s as node %q (cpu %dm, memory %d bytes)\nstart the agent: kontiner worker run --data-dir %s\n",
+	fmt.Fprintf(stdout, "joined %s as node %q (cpu %dm, memory %d bytes)\nstart the agent: kt worker run --data-dir %s\n",
 		*server, *name, o.Allocatable.CPUMillis, o.Allocatable.MemBytes, *dataDir)
 	return 0
 }
@@ -140,7 +142,7 @@ func memTotal() (int64, error) {
 }
 
 // runConnected runs the sync loop of a joined worker until ctx ends.
-func runConnected(ctx context.Context, dataDir, advertise string, interval time.Duration, ex agent.Executor, moves *agent.MoveCleanup, stdout io.Writer) error {
+func runConnected(ctx context.Context, dataDir, advertise string, interval time.Duration, ex agent.Executor, moves *agent.MoveCleanup, pn *podnet.Network, stdout io.Writer) error {
 	m, err := agent.ConnectMaster(dataDir)
 	if err != nil {
 		return err
@@ -151,10 +153,21 @@ func runConnected(ctx context.Context, dataDir, advertise string, interval time.
 	fmt.Fprintf(stdout, "worker connected mode: node %s, master %s, address %s\n", m.Node, m.Server, advertise)
 	s := &agent.Syncer{API: m, Exec: ex, Version: version.Version, Address: advertise, Log: stdout, Interval: interval,
 		Disk: func() (int64, bool) { return freeDisk(dataDir), false }}
+	if pn != nil {
+		s.Net = pn
+	}
 	if moves != nil {
 		moves.Node = m.Node
 		s.Moves = moves
+		if moves.Store != nil {
+			s.Volumes = &agent.LocalVolumes{Store: *moves.Store, Node: m.Node}
+		}
 	}
+	instances := worker.NewLayout(dataDir).Instances
+	logs := &agent.LogServer{API: m, Dir: instances, Log: stdout}
+	go logs.Run(ctx)
+	s.Ship = &agent.LogShipper{Dir: instances, Node: m.Node, Log: stdout}
+	go s.Ship.Run(ctx)
 	return s.Run(ctx)
 }
 

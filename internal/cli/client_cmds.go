@@ -80,7 +80,7 @@ type applyResponse struct {
 }
 
 func runApply(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner apply", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt apply", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	file := fs.String("f", "", "Box manifest (YAML), or - for stdin")
 	dryRun := fs.Bool("dry-run", false, "validate locally and on the server; change nothing")
@@ -93,7 +93,7 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 		return deploy.ExitInvalid
 	}
 	if *file == "" || (*output != "text" && *output != "json") || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "Usage: kontiner apply -f FILE [--dry-run] [--wait [--timeout 15m]] [--output text|json]")
+		fmt.Fprintln(stderr, "Usage: kt apply -f FILE [--dry-run] [--wait [--timeout 15m]] [--output text|json]")
 		return deploy.ExitInvalid
 	}
 	var raw []byte
@@ -173,7 +173,7 @@ func waitFor(ctx context.Context, c *client.Client, last deploy.Result, timeout 
 			if output == "json" {
 				printJSON(stdout, last)
 			}
-			fmt.Fprintf(stderr, "timed out after %s; operation %s is still %s and keeps running.\nContinue with: kontiner operation wait %s\n",
+			fmt.Fprintf(stderr, "timed out after %s; operation %s is still %s and keeps running.\nContinue with: kt operation wait %s\n",
 				timeout, last.OperationID, last.Phase, last.OperationID)
 			return deploy.ExitTimeout
 		}
@@ -223,13 +223,13 @@ func printJSON(w io.Writer, v any) {
 }
 
 func runOperation(args []string, stdout, stderr io.Writer) int {
-	usage := "Usage: kontiner operation <get|wait|abort> ID"
+	usage := "Usage: kt operation <get|wait|abort> ID"
 	if len(args) < 2 || strings.HasPrefix(args[1], "-") {
 		fmt.Fprintln(stderr, usage)
 		return deploy.ExitInvalid
 	}
 	sub, id := args[0], args[1]
-	fs := flag.NewFlagSet("kontiner operation "+sub, flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt operation "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	timeout := fs.Duration("timeout", 15*time.Minute, "wait: stop waiting after this long")
 	output := fs.String("output", "text", "text or json")
@@ -269,19 +269,12 @@ func runOperation(args []string, stdout, stderr io.Writer) int {
 	return deploy.ExitInvalid
 }
 
-func runGet(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && (args[0] == "boxes" || args[0] == "box") {
-		return runGetBoxes(args[1:], stdout, stderr)
-	}
-	if len(args) == 0 || args[0] != "nodes" {
-		fmt.Fprintln(stderr, "Usage: kontiner get nodes|boxes [--output text|json]")
-		return deploy.ExitInvalid
-	}
-	fs := flag.NewFlagSet("kontiner get nodes", flag.ContinueOnError)
+func runGetNodes(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("kt get nodes", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	output := fs.String("output", "text", "text or json")
 	o := connFlags(fs)
-	if err := fs.Parse(args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return deploy.ExitInvalid
 	}
 	c, code := connect(o, stderr)
@@ -310,7 +303,7 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 }
 
 func runGetBoxes(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner get boxes", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt get boxes", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	output := fs.String("output", "text", "text or json")
 	o := connFlags(fs)
@@ -364,22 +357,22 @@ func runGetBoxes(args []string, stdout, stderr io.Writer) int {
 	}
 	_ = tw.Flush()
 	if len(list.Items) == 0 {
-		fmt.Fprintln(stderr, "no boxes (apply one with: kontiner apply -f FILE)")
+		fmt.Fprintln(stderr, "no boxes (apply one with: kt apply -f FILE)")
 	}
 	return 0
 }
 
 func runContext(args []string, stdout, stderr io.Writer) int {
-	usage := "Usage: kontiner context add NAME --server URL --credentials DIR [--use] | context use NAME | context remove NAME | context list"
+	usage := "Usage: kt context add NAME --server URL --credentials DIR [--use] | context use NAME | context remove NAME | context list"
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	fs := flag.NewFlagSet("kontiner context", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt context", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", client.DefaultConfigPath(), "config file")
 	server := fs.String("server", "", "API URL (https://)")
-	creds := fs.String("credentials", "", "directory with ca.crt, client.crt, client.key (from `kontiner master user create --out`)")
+	creds := fs.String("credentials", "", "directory with ca.crt, client.crt, client.key (from `kt master user create --out`)")
 	use := fs.Bool("use", false, "make it the current context")
 	rest := args[1:]
 	var name string
@@ -435,7 +428,7 @@ func runContext(args []string, stdout, stderr io.Writer) int {
 		delete(cfg.Contexts, name)
 		if cfg.Current == name {
 			cfg.Current = ""
-			fmt.Fprintf(stdout, "removed the current context %q; choose another with: kontiner context use NAME\n", name)
+			fmt.Fprintf(stdout, "removed the current context %q; choose another with: kt context use NAME\n", name)
 		}
 	case "list":
 		for _, n := range cfg.Names() {
@@ -459,12 +452,12 @@ func runContext(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRollback(args []string, stdout, stderr io.Writer) int {
-	if len(args) < 2 || args[0] != "box" || strings.HasPrefix(args[1], "-") {
-		fmt.Fprintln(stderr, "Usage: kontiner rollback box NAME [--to-revision N] [--wait [--timeout 15m]] [--output text|json]")
+	if len(args) < 2 || !isBox(args[0]) || strings.HasPrefix(args[1], "-") {
+		fmt.Fprintln(stderr, "Usage: kt rollback box NAME [--to-revision N] [--wait [--timeout 15m]] [--output text|json]")
 		return deploy.ExitInvalid
 	}
 	name := args[1]
-	fs := flag.NewFlagSet("kontiner rollback box", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt rollback box", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	to := fs.Int64("to-revision", 0, "revision to return to (default: the last successful one)")
 	wait := fs.Bool("wait", false, "wait until the operation finishes")
@@ -498,12 +491,12 @@ func runRollback(args []string, stdout, stderr io.Writer) int {
 }
 
 func runDelete(args []string, stdout, stderr io.Writer) int {
-	if len(args) < 2 || args[0] != "box" || strings.HasPrefix(args[1], "-") {
-		fmt.Fprintln(stderr, "Usage: kontiner delete box NAME [--wait [--timeout 15m]] [--output text|json]")
+	if len(args) < 2 || !isBox(args[0]) || strings.HasPrefix(args[1], "-") {
+		fmt.Fprintln(stderr, "Usage: kt delete box NAME [--wait [--timeout 15m]] [--output text|json]")
 		return deploy.ExitInvalid
 	}
 	name := args[1]
-	fs := flag.NewFlagSet("kontiner delete box", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt delete box", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	wait := fs.Bool("wait", false, "wait until the instances are stopped and the delete finishes")
 	timeout := fs.Duration("timeout", 15*time.Minute, "with --wait: stop waiting after this long")
@@ -535,11 +528,11 @@ func runDelete(args []string, stdout, stderr io.Writer) int {
 }
 
 func runDescribe(args []string, stdout, stderr io.Writer) int {
-	if len(args) < 2 || args[0] != "box" || strings.HasPrefix(args[1], "-") {
-		fmt.Fprintln(stderr, "Usage: kontiner describe box NAME [--output text|json]")
+	if len(args) < 2 || !isBox(args[0]) || strings.HasPrefix(args[1], "-") {
+		fmt.Fprintln(stderr, "Usage: kt describe box NAME [--output text|json]")
 		return deploy.ExitInvalid
 	}
-	fs := flag.NewFlagSet("kontiner describe box", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt describe box", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	output := fs.String("output", "text", "text or json")
 	o := connFlags(fs)
@@ -550,48 +543,103 @@ func runDescribe(args []string, stdout, stderr io.Writer) int {
 	if c == nil {
 		return code
 	}
-	var st struct {
-		Name                  string `json:"name"`
-		Revision              int64  `json:"revision"`
-		LastSucceededRevision int64  `json:"lastSucceededRevision"`
-		LastOperation         string `json:"lastOperation"`
-		LastOperationPhase    string `json:"lastOperationPhase"`
-		Instances             []struct {
-			ID       string `json:"id"`
-			Workload string `json:"workload"`
-			Revision int64  `json:"revision"`
-			Node     string `json:"node"`
-			Phase    string `json:"phase"`
-			Ready    bool   `json:"ready"`
-			Stopping bool   `json:"stopping"`
-		} `json:"instances"`
-	}
 	var raw json.RawMessage
-	if err := c.JSON(context.Background(), "GET", "/api/v1/boxes/"+args[1], nil, &raw); err != nil {
+	if err := c.JSON(context.Background(), "GET", "/api/v1/boxes/"+url.PathEscape(args[1]), nil, &raw); err != nil {
 		return apiExit(err, stderr)
 	}
 	if *output == "json" {
 		printJSON(stdout, raw)
 		return 0
 	}
+	printDescribe(stdout, raw, time.Now())
+	return 0
+}
+
+type boxDescription struct {
+	Name                  string `json:"name"`
+	Revision              int64  `json:"revision"`
+	LastSucceededRevision int64  `json:"lastSucceededRevision"`
+	LastOperation         string `json:"lastOperation"`
+	LastOperationPhase    string `json:"lastOperationPhase"`
+	LastOperationReason   string `json:"lastOperationReason"`
+	Members               []struct {
+		Kind, Name, Phase, Reason string
+	} `json:"members"`
+	Instances []struct {
+		ID       string `json:"id"`
+		Workload string `json:"workload"`
+		Revision int64  `json:"revision"`
+		Node     string `json:"node"`
+		Phase    string `json:"phase"`
+		Ready    bool   `json:"ready"`
+		Stopping bool   `json:"stopping"`
+		Reason   string `json:"reason"`
+		IP       string `json:"ip"`
+	} `json:"instances"`
+	Events []struct {
+		Time      time.Time `json:"time"`
+		Operation string    `json:"operation"`
+		Message   string    `json:"message"`
+	} `json:"events"`
+}
+
+func printDescribe(w io.Writer, raw []byte, now time.Time) {
+	var st boxDescription
 	_ = json.Unmarshal(raw, &st)
 	last := "none"
 	if st.LastSucceededRevision > 0 {
 		last = strconv.FormatInt(st.LastSucceededRevision, 10)
 	}
-	fmt.Fprintf(stdout, "Box:              %s\nDesired revision: %d\nLast successful:  %s\nLast operation:   %s %s\n\n",
+	fmt.Fprintf(w, "Box:              %s\nDesired revision: %d\nLast successful:  %s\nLast operation:   %s %s\n",
 		st.Name, st.Revision, last, st.LastOperation, st.LastOperationPhase)
-	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "INSTANCE\tWORKLOAD\tREVISION\tNODE\tPHASE\tREADY")
-	for _, i := range st.Instances {
-		phase := i.Phase
-		if i.Stopping {
-			phase += " (stopping)"
+	if st.LastOperationReason != "" {
+		fmt.Fprintf(w, "Reason:           %s\n", st.LastOperationReason)
+	}
+	dash := func(s string) string {
+		if s == "" {
+			return "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%t\n", i.ID, i.Workload, i.Revision, i.Node, phase, i.Ready)
+		return s
+	}
+	if len(st.Members) > 0 {
+		fmt.Fprintln(w, "\nMembers:")
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "  KIND\tNAME\tPHASE\tREASON")
+		for _, m := range st.Members {
+			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", m.Kind, m.Name, m.Phase, dash(m.Reason))
+		}
+		_ = tw.Flush()
+	}
+	fmt.Fprintln(w, "\nInstances:")
+	if len(st.Instances) == 0 {
+		fmt.Fprintln(w, "  none")
+	} else {
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "  ID\tWORKLOAD\tREVISION\tNODE\tIP\tPHASE\tREADY\tREASON")
+		for _, i := range st.Instances {
+			phase := i.Phase
+			if i.Stopping {
+				phase += " (stopping)"
+			}
+			fmt.Fprintf(tw, "  %s\t%s\t%d\t%s\t%s\t%s\t%t\t%s\n", i.ID, i.Workload, i.Revision, i.Node, dash(i.IP), phase, i.Ready, dash(i.Reason))
+		}
+		_ = tw.Flush()
+	}
+	fmt.Fprintln(w, "\nEvents:")
+	if len(st.Events) == 0 {
+		fmt.Fprintln(w, "  none")
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "  AGE\tOPERATION\tMESSAGE")
+	for _, e := range st.Events {
+		id := e.Operation
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\n", shortDuration(now.Sub(e.Time)), id, e.Message)
 	}
 	_ = tw.Flush()
-	return 0
 }
 
 // nodeStatus is the STATUS and LAST HEARTBEAT of `get nodes`. A node is

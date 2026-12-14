@@ -13,7 +13,7 @@ import (
 const nodePrefix = "nodes/"
 
 // NodeRegistry stores worker node records in a KV store. The controller lists
-// it for `kontiner get nodes` and the scheduler reads it for placement.
+// it for `kt get nodes` and the scheduler reads it for placement.
 type NodeRegistry struct {
 	kv store.KV
 }
@@ -123,6 +123,9 @@ type Report struct {
 	At            time.Time
 	// Incompatible cordons the node in the same write (version skew).
 	Incompatible bool
+	// Volumes are the named volumes the worker holds; nil (an agent that
+	// does not report them) keeps the recorded list.
+	Volumes []string
 }
 
 // ErrFenced means the node is fenced or presented a stale fence epoch.
@@ -142,6 +145,10 @@ func (r *NodeRegistry) ApplyReport(name string, rep Report) (Node, error) {
 		}
 		n.FreeDiskBytes, n.DiskPressure = rep.FreeDiskBytes, rep.DiskPressure
 		n.LastHeartbeat = rep.At.UTC()
+		if rep.Volumes != nil {
+			n.Volumes = append([]string{}, rep.Volumes...)
+			sort.Strings(n.Volumes)
+		}
 		if rep.Incompatible {
 			n.Cordoned = true
 		}

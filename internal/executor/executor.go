@@ -30,7 +30,9 @@ import (
 	"github.com/savana-id/kontiner/internal/image"
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/logbuf"
+	"github.com/savana-id/kontiner/internal/manifest"
 	"github.com/savana-id/kontiner/internal/master"
+	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/quantity"
 	"github.com/savana-id/kontiner/internal/runtime"
 	"github.com/savana-id/kontiner/internal/volume"
@@ -81,8 +83,18 @@ type Config struct {
 	// CgroupParent holds each instance's cgroup (default /kontiner), so
 	// executors sharing a host keep their cgroups apart.
 	CgroupParent string
-	LogOptions   logbuf.Options
-	Log          io.Writer
+	// Net, when set, gives every instance an internal IP on the worker's
+	// bridge; nil leaves instances with only loopback.
+	Net        Network
+	LogOptions logbuf.Options
+	Log        io.Writer
+}
+
+// Network attaches instances to the worker's instance network
+// (podnet.Network).
+type Network interface {
+	Attach(id, box, dir string) (podnet.Attachment, error)
+	Detach(ctx context.Context, id string) error
 }
 
 // Executor implements agent.Executor.
@@ -374,6 +386,12 @@ func (e *Executor) cleanup(ctx context.Context, in *inst) error {
 	if err := e.cfg.RootFS.Discard(ctx, filepath.Join(e.dir(id), "rootfs")); err != nil {
 		errs = append(errs, fmt.Errorf("discard rootfs: %w", err))
 	}
+	if e.cfg.Net != nil {
+		// The container is gone, and its address with it: free the lease.
+		if err := e.cfg.Net.Detach(ctx, id); err != nil {
+			errs = append(errs, fmt.Errorf("network: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -435,7 +453,11 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if err := e.cfg.RootFS.Prepare(ctx, dig, rootfs); err != nil {
 		return nil, nil, fmt.Errorf("rootfs: %w", err)
 	}
-	uid, gid, err := resolveUser(rootfs, cfg.User)
+	user := cfg.User
+	if spec.User != "" {
+		user = spec.User
+	}
+	uid, gid, err := resolveUser(rootfs, user)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -471,6 +493,22 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 		}
 		mounts = append(mounts, volume.BindMount(vp, v.MountPath, false))
 	}
+	fileMounts, err := e.writeFiles(dir, spec.Files)
+	if err != nil {
+		return nil, nil, fmt.Errorf("files: %w", err)
+	}
+	mounts = append(mounts, fileMounts...)
+	var hooks []runtime.Hook
+	if e.cfg.Net != nil {
+		att, err := e.cfg.Net.Attach(id, a.Box, dir)
+		if err != nil {
+			return nil, nil, fmt.Errorf("network: %w", err)
+		}
+		hooks = append(hooks, runtime.Hook{Path: att.HookArgs[0], Args: att.HookArgs})
+		mounts = append(mounts, runtime.Mount{Destination: "/etc/resolv.conf", Type: "bind", Source: att.ResolvConf,
+			Options: []string{"bind", "ro", "nosuid", "nodev", "noexec"}})
+		e.set(in, func(st *agent.ExecStatus) { st.IP = att.IP.Addr().String() })
+	}
 	res, err := limits(a)
 	if err != nil {
 		return nil, nil, err
@@ -484,6 +522,7 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 		Hostname: hostname, UID: uid, GID: gid,
 		MemoryBytes: res.mem, MilliCPU: res.cpu, PidsLimit: res.pids,
 		CgroupsPath: e.cfg.CgroupParent + "/" + id, UserNS: e.cfg.UserNS, Mounts: mounts,
+		CreateRuntime: hooks,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -506,11 +545,33 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 // non-root workload can write it); without one, it belongs to (mapped) root.
 func (e *Executor) ensureVolume(ctx context.Context, name, rootfs, mountPath string) error {
 	if e.cfg.Volumes.Exists(name) {
+		v, err := e.cfg.Volumes.Get(name)
+		if err != nil {
+			return fmt.Errorf("volume %s: %w", name, err)
+		}
+		if !v.Unprepared {
+			return nil
+		}
+		// Created ahead of time (kt volume create), before the image
+		// was known: give it the image's ownership now, on first mount.
+		if err := e.prepareVolume(name, rootfs, mountPath); err != nil {
+			return err
+		}
+		if err := e.cfg.Volumes.MarkPrepared(name); err != nil {
+			return fmt.Errorf("volume %s: %w", name, err)
+		}
 		return nil
 	}
 	if _, err := e.cfg.Volumes.Create(ctx, name, e.cfg.Node); err != nil {
 		return fmt.Errorf("create volume %s: %w", name, err)
 	}
+	return e.prepareVolume(name, rootfs, mountPath)
+}
+
+// prepareVolume gives a new, empty volume the owner and mode of the image's
+// mount path (or the container's root when the image lacks it), so an
+// image that runs as a non-root user can write to it.
+func (e *Executor) prepareVolume(name, rootfs, mountPath string) error {
 	path := e.cfg.Volumes.Path(name)
 	mode := os.FileMode(0o755)
 	uid, gid := 0, 0
@@ -538,6 +599,36 @@ func (e *Executor) ensureVolume(ctx context.Context, name, rootfs, mountPath str
 // workloads run in a user namespace: runc sets up the rootfs and bind mounts
 // as the namespace's root, an unprivileged host UID, which must be able to
 // reach them. Listing stays limited to the agent.
+// writeFiles writes the workload's configuration files under the instance
+// directory and returns their read-only bind mounts.
+func (e *Executor) writeFiles(dir string, files []manifest.File) ([]runtime.Mount, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	fdir := filepath.Join(dir, "files")
+	if err := os.RemoveAll(fdir); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(fdir, 0o711); err != nil {
+		return nil, err
+	}
+	if err := e.traversable(fdir); err != nil {
+		return nil, err
+	}
+	mounts := make([]runtime.Mount, 0, len(files))
+	for i, f := range files {
+		src := filepath.Join(fdir, strconv.Itoa(i))
+		// World-readable: the container's user maps to an unprivileged host
+		// ID, and the content is configuration, not a secret.
+		if err := os.WriteFile(src, []byte(f.Content), 0o444); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, runtime.Mount{Destination: f.Path, Type: "bind", Source: src,
+			Options: []string{"bind", "ro", "nosuid", "nodev", "noexec"}})
+	}
+	return mounts, nil
+}
+
 func (e *Executor) traversable(dirs ...string) error {
 	if e.cfg.UserNS == nil {
 		return nil

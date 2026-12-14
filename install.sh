@@ -22,7 +22,7 @@ bin_dir=${KONTINER_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}
 releases=${KONTINER_RELEASES_URL:-https://github.com/savana-id/kontiner/releases}
 releases=${releases%/}
 
-die() { echo "kontiner install: $*" >&2; exit 1; }
+die() { echo "kt install: $*" >&2; exit 1; }
 usage() {
 	cat <<'USAGE'
 Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR]
@@ -57,7 +57,7 @@ aarch64 | arm64) arch=arm64 ;;
 *) die "unsupported architecture $(uname -m) (supported: x86_64/amd64, aarch64/arm64)" ;;
 esac
 
-target=$bin_dir/kontiner
+target=$bin_dir/kt
 if [ -d "$target" ]; then
 	die "$target is a directory; remove it or choose another --bin-dir"
 fi
@@ -67,7 +67,7 @@ tmp=
 work=
 trap 'rm -f "$tmp"; [ -z "$work" ] || rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
-work=$(mktemp -d "${TMPDIR:-/tmp}/kontiner-install.XXXXXX") || die "cannot create a temporary directory"
+work=$(mktemp -d "${TMPDIR:-/tmp}/kt-install.XXXXXX") || die "cannot create a temporary directory"
 
 # Transport policy, identical for both tools: HTTPS only (redirects too),
 # TLS 1.2 or later, 3 retries. fetch URL FILE; final_url URL prints the URL
@@ -83,7 +83,7 @@ elif command -v wget >/dev/null 2>&1; then
 		shift 2
 		wget -S --https-only --secure-protocol=TLSv1_2 --tries=3 "$@" "$url" 2> "$log" || { cat "$log" >&2; return 1; }
 		if grep -Ei '^ *location: *http://' "$log" >/dev/null; then
-			echo "kontiner install: $url redirected to plain HTTP" >&2
+			echo "kt install: $url redirected to plain HTTP" >&2
 			return 1
 		fi
 	}
@@ -108,16 +108,16 @@ if [ "$version" = latest ]; then
 	url=$(final_url "$releases/latest") || die "cannot resolve the latest release at $releases/latest"
 	version=${url##*/}
 	is_tag "$version" || die "the latest release resolved to '$version', not a release tag"
-	echo "kontiner install: latest release is $version"
+	echo "kt install: latest release is $version"
 fi
 base=$releases/download/$version
 
-asset=kontiner-linux-$arch
+asset=kt-linux-$arch
 mkdir -p "$bin_dir" || die "cannot create $bin_dir"
 # Download next to the target so the final rename is atomic.
-tmp=$(mktemp "$bin_dir/.kontiner.XXXXXX") || die "cannot write to $bin_dir"
+tmp=$(mktemp "$bin_dir/.kt.XXXXXX") || die "cannot write to $bin_dir"
 
-echo "kontiner install: downloading $asset ($version) from $base"
+echo "kt install: downloading $asset ($version) from $base"
 fetch "$base/SHA256SUMS" "$work/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
 fetch "$base/$asset" "$tmp" || die "cannot download $base/$asset"
 
@@ -140,11 +140,11 @@ mv -f "$tmp" "$target"
 tmp=
 
 if [ -n "$old" ]; then
-	echo "kontiner install: upgraded $target from $old to $new"
+	echo "kt install: upgraded $target from $old to $new"
 else
-	echo "kontiner install: installed kontiner $new to $target"
+	echo "kt install: installed kt $new to $target"
 fi
 case ":$PATH:" in
 *":$bin_dir:"*) ;;
-*) echo "kontiner install: add $bin_dir to PATH, e.g. echo 'export PATH=\"$bin_dir:\$PATH\"' >> ~/.profile" ;;
+*) echo "kt install: add $bin_dir to PATH, e.g. echo 'export PATH=\"$bin_dir:\$PATH\"' >> ~/.profile" ;;
 esac

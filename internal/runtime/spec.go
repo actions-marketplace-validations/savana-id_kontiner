@@ -28,6 +28,8 @@ type Options struct {
 	CgroupsPath    string
 	UserNS         *IDMap  // non-nil adds a user namespace with this mapping
 	Mounts         []Mount // extra mounts (volumes), after the defaults
+	// CreateRuntime hooks (the instance network) run before the process.
+	CreateRuntime []Hook
 }
 
 // IDMap maps container IDs starting at 0 onto host IDs for a user namespace.
@@ -95,12 +97,17 @@ func BuildSpec(o Options) (*Spec, error) {
 		linux.GIDMappings = []IDMapping{{ContainerID: 0, HostID: o.UserNS.HostGID, Size: o.UserNS.Size}}
 	}
 
+	var hooks *Hooks
+	if len(o.CreateRuntime) > 0 {
+		hooks = &Hooks{CreateRuntime: o.CreateRuntime}
+	}
 	return &Spec{
 		Version:  "1.0.2",
 		Process:  process,
 		Root:     &Root{Path: o.RootfsPath, Readonly: o.ReadonlyRootfs},
 		Hostname: o.Hostname,
 		Mounts:   append(defaultMounts(), o.Mounts...),
+		Hooks:    hooks,
 		Linux:    linux,
 	}, nil
 }

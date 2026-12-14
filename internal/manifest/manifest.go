@@ -1,6 +1,6 @@
 // Package manifest parses and validates Box manifests (kontiner.io/v1alpha1):
 // one Box document followed by its Workload, Service, and Ingress documents.
-// Volume members refer to volumes created separately (`kontiner volume
+// Volume members refer to volumes created separately (`kt volume
 // create`), so they have no document.
 //
 // Decoding is strict: unknown fields are errors, so a typo is reported rather
@@ -23,6 +23,7 @@ import (
 
 	"github.com/savana-id/kontiner/internal/hpa"
 	"github.com/savana-id/kontiner/internal/ingress"
+	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/quantity"
 )
 
@@ -73,6 +74,18 @@ type VolumeMount struct {
 	Name      string `yaml:"name" json:"name"`
 	MountPath string `yaml:"mountPath" json:"mountPath"`
 }
+
+// File is a configuration file mounted read-only at Path.
+type File struct {
+	Path    string `yaml:"path" json:"path"`
+	Content string `yaml:"content" json:"content"`
+}
+
+// Limits on a workload's files, which travel in every assignment.
+const (
+	MaxFiles     = 64
+	MaxFileBytes = 256 << 10 // all files of one workload together
+)
 
 // SecretMount renders a Vault secret to tmpfs.
 type SecretMount struct {
@@ -132,15 +145,23 @@ const DefaultProgressDeadline = 10 * time.Minute
 
 // WorkloadSpec is a Workload.
 type WorkloadSpec struct {
-	Image     string        `yaml:"image" json:"image"`
-	Replicas  int           `yaml:"replicas" json:"replicas"`
+	Image    string `yaml:"image" json:"image"`
+	Replicas int    `yaml:"replicas" json:"replicas"`
+	// User runs the process as this user instead of the image's USER:
+	// name, uid, name:group, or uid:gid, resolved in the image. Images
+	// that start as root and switch users themselves (gosu, su-exec,
+	// setpriv) need it, since workloads run without capabilities.
+	User      string        `yaml:"user,omitempty" json:"user,omitempty"`
 	Resources Resources     `yaml:"resources" json:"resources"`
 	Volumes   []VolumeMount `yaml:"volumes,omitempty" json:"volumes,omitempty"`
 	Secrets   []SecretMount `yaml:"secrets,omitempty" json:"secrets,omitempty"`
-	Readiness *Probe        `yaml:"readiness,omitempty" json:"readiness,omitempty"`
-	Init      *Init         `yaml:"init,omitempty" json:"init,omitempty"`
-	Scaling   Scaling       `yaml:"scaling" json:"scaling"`
-	Rollout   Rollout       `yaml:"rollout,omitempty" json:"rollout,omitempty"`
+	// Files are small configuration files mounted read-only into every
+	// instance (no secrets: they are stored with the Box revision).
+	Files     []File  `yaml:"files,omitempty" json:"files,omitempty"`
+	Readiness *Probe  `yaml:"readiness,omitempty" json:"readiness,omitempty"`
+	Init      *Init   `yaml:"init,omitempty" json:"init,omitempty"`
+	Scaling   Scaling `yaml:"scaling" json:"scaling"`
+	Rollout   Rollout `yaml:"rollout,omitempty" json:"rollout,omitempty"`
 	// ProgressDeadline fails a rollout that has not converged in this long
 	// (default 10m).
 	ProgressDeadline string `yaml:"progressDeadline,omitempty" json:"progressDeadline,omitempty"`
@@ -160,7 +181,15 @@ type ServiceSpec struct {
 	Protocol   string `yaml:"protocol" json:"protocol"`
 	Port       int    `yaml:"port" json:"port"`
 	TargetPort int    `yaml:"targetPort" json:"targetPort"`
+	// Type NodePort also opens the Service on every worker's address, at
+	// NodePort (30000-32767; chosen by the master when 0). The default
+	// type reaches the Service only from instances in the cluster.
+	Type     string `yaml:"type,omitempty" json:"type,omitempty"`
+	NodePort int    `yaml:"nodePort,omitempty" json:"nodePort,omitempty"`
 }
+
+// ServiceTypeNodePort opens a Service on every worker.
+const ServiceTypeNodePort = "NodePort"
 
 // IngressSpec routes a public host/path to a Service.
 type IngressSpec struct {
@@ -298,7 +327,7 @@ func Parse(r io.Reader) (*Bundle, error) {
 				b.Ingresses = append(b.Ingresses, Named[IngressSpec]{h.Metadata.Name, s})
 			}
 		case "Volume":
-			p.add(where, "volumes are created with `kontiner volume create`; list them as Box members without a document")
+			p.add(where, "a Volume has no document: list it as a Box member and apply creates it")
 		default:
 			p.add(where, "unknown kind %q (Box, Workload, Service, Ingress)", h.Kind)
 		}
@@ -366,6 +395,7 @@ func validate(b *Bundle, p *problems) {
 			workloadPorts[w.Name] = map[int]bool{w.Spec.Readiness.Port: true}
 		}
 	}
+	nodePorts := map[int]string{}
 	for _, s := range b.Services {
 		at := fmt.Sprintf("Service %q", s.Name)
 		if !docs["Workload/"+s.Spec.Workload] {
@@ -379,6 +409,23 @@ func validate(b *Bundle, p *problems) {
 		}
 		if s.Spec.TargetPort > 0 && s.Spec.TargetPort < 1024 {
 			p.add(at, "targetPort %d is privileged; applications listen on 1024 or above and Service maps the port", s.Spec.TargetPort)
+		}
+		switch s.Spec.Type {
+		case "", "ClusterIP":
+			if s.Spec.NodePort != 0 {
+				p.add(at, "nodePort needs type: NodePort")
+			}
+		case ServiceTypeNodePort:
+			if np := s.Spec.NodePort; np != 0 && (np < podnet.NodePortMin || np > podnet.NodePortMax) {
+				p.add(at, "nodePort %d must be %d-%d (or left out to have one chosen)", np, podnet.NodePortMin, podnet.NodePortMax)
+			} else if np != 0 && nodePorts[np] != "" {
+				p.add(at, "nodePort %d is also used by Service %q", np, nodePorts[np])
+			}
+			if s.Spec.NodePort != 0 && nodePorts[s.Spec.NodePort] == "" {
+				nodePorts[s.Spec.NodePort] = s.Name
+			}
+		default:
+			p.add(at, "type must be NodePort or left out")
 		}
 	}
 	var rules []ingress.Rule
@@ -397,6 +444,8 @@ func validate(b *Bundle, p *problems) {
 	sort.Strings(b.Volumes)
 }
 
+var userRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31})?$`)
+
 func port(n int) bool { return n >= 1 && n <= 65535 }
 
 func validateWorkload(w Named[WorkloadSpec], members map[string]bool, p *problems) {
@@ -407,6 +456,9 @@ func validateWorkload(w Named[WorkloadSpec], members map[string]bool, p *problem
 	}
 	if s.Replicas < 0 {
 		p.add(at, "replicas must not be negative")
+	}
+	if s.User != "" && !userRE.MatchString(s.User) {
+		p.add(at, "user %q must be name, uid, name:group, or uid:gid", s.User)
 	}
 	reqCPU, err1 := quantity.ParseCPUMillis(s.Resources.Requests.CPU)
 	reqMem, err2 := quantity.ParseMemoryBytes(s.Resources.Requests.Memory)
@@ -450,6 +502,25 @@ func validateWorkload(w Named[WorkloadSpec], members map[string]bool, p *problem
 			p.add(at, "secret %q: mountPath must be a unique absolute path", sec.Ref)
 		}
 		mounts[sec.MountPath] = true
+	}
+	if len(s.Files) > MaxFiles {
+		p.add(at, "at most %d files", MaxFiles)
+	}
+	size := 0
+	for _, f := range s.Files {
+		size += len(f.Content)
+		if !absPath(f.Path) || mounts[f.Path] {
+			p.add(at, "file %q: path must be a unique, clean absolute path", f.Path)
+		}
+		for m := range mounts {
+			if strings.HasPrefix(f.Path, strings.TrimSuffix(m, "/")+"/") {
+				p.add(at, "file %q is inside the mount at %s", f.Path, m)
+			}
+		}
+		mounts[f.Path] = true
+	}
+	if size > MaxFileBytes {
+		p.add(at, "files total %d bytes; at most %d", size, MaxFileBytes)
 	}
 	if r := s.Readiness; r != nil {
 		if !strings.HasPrefix(r.Path, "/") || !port(r.Port) {

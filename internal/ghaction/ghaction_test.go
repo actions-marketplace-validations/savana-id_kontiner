@@ -37,7 +37,7 @@ func TestReadInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in.Timeout != 5*time.Minute || in.Kontiner != "kontiner" || in.ClientKey != keyPEM {
+	if in.Timeout != 5*time.Minute || in.Kontiner != "kt" || in.ClientKey != keyPEM {
 		t.Errorf("inputs = %+v", in)
 	}
 	bad := map[string]func(map[string]string){
@@ -192,7 +192,7 @@ func TestTimeoutKeepsOperationID(t *testing.T) {
 	if o.ExitCode != 1 || !o.TimedOut || outs["timed-out"] != "true" || outs["status"] != "Running" || outs["operation-id"] != "op-42" {
 		t.Errorf("outcome %+v outputs %v", o, outs)
 	}
-	if !strings.Contains(log, "kontiner operation wait op-42") || !strings.Contains(sum, "still running") {
+	if !strings.Contains(log, "kt operation wait op-42") || !strings.Contains(sum, "still running") {
 		t.Errorf("log %q summary %q", log, sum)
 	}
 }
