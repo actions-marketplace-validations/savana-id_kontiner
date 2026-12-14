@@ -1,0 +1,122 @@
+package store
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+)
+
+func TestCreateOnly(t *testing.T) {
+	kv := NewMemKV()
+	rev, err := kv.Put("a", []byte("1"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev != 1 {
+		t.Errorf("first rev = %d, want 1", rev)
+	}
+	// Create-only again must conflict.
+	if _, err := kv.Put("a", []byte("2"), 0); !errors.Is(err, ErrConflict) {
+		t.Errorf("create-only over existing = %v, want ErrConflict", err)
+	}
+}
+
+func TestCASUpdate(t *testing.T) {
+	kv := NewMemKV()
+	rev, _ := kv.Put("a", []byte("1"), 0)
+
+	// Correct revision succeeds and bumps the revision.
+	rev2, err := kv.Put("a", []byte("2"), rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev2 <= rev {
+		t.Errorf("revision did not advance: %d -> %d", rev, rev2)
+	}
+	// Stale revision conflicts.
+	if _, err := kv.Put("a", []byte("3"), rev); !errors.Is(err, ErrConflict) {
+		t.Errorf("stale CAS = %v, want ErrConflict", err)
+	}
+	// Upsert ignores the check.
+	if _, err := kv.Put("a", []byte("4"), -1); err != nil {
+		t.Errorf("upsert: %v", err)
+	}
+	it, _ := kv.Get("a")
+	if string(it.Value) != "4" {
+		t.Errorf("value = %q, want 4", it.Value)
+	}
+}
+
+func TestGetMissingAndDelete(t *testing.T) {
+	kv := NewMemKV()
+	if _, err := kv.Get("x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("Get missing = %v, want ErrNotFound", err)
+	}
+	rev, _ := kv.Put("x", []byte("1"), 0)
+	if err := kv.Delete("x", rev+1); !errors.Is(err, ErrConflict) {
+		t.Errorf("delete wrong rev = %v, want ErrConflict", err)
+	}
+	if err := kv.Delete("x", rev); err != nil {
+		t.Errorf("delete correct rev: %v", err)
+	}
+	if _, err := kv.Get("x"); !errors.Is(err, ErrNotFound) {
+		t.Error("key should be gone after delete")
+	}
+}
+
+func TestListPrefixAndValueCopy(t *testing.T) {
+	kv := NewMemKV()
+	kv.Put("node/a", []byte("1"), 0)
+	kv.Put("node/b", []byte("2"), 0)
+	kv.Put("wl/c", []byte("3"), 0)
+
+	nodes, err := kv.List("node/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 {
+		t.Errorf("List(node/) = %d items, want 2", len(nodes))
+	}
+	// Mutating the returned value must not affect the store.
+	nodes["node/a"].Value[0] = 'Z'
+	it, _ := kv.Get("node/a")
+	if string(it.Value) != "1" {
+		t.Error("stored value should be isolated from returned copy")
+	}
+}
+
+// TestConcurrentCAS has many goroutines increment a counter via CAS with
+// retry; the final value must equal the number of successful writers.
+func TestConcurrentCAS(t *testing.T) {
+	kv := NewMemKV()
+	kv.Put("counter", []byte("0"), 0)
+
+	const n = 50
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+			for {
+				it, _ := kv.Get("counter")
+				var v int
+				fmt.Sscanf(string(it.Value), "%d", &v)
+				_, err := kv.Put("counter", []byte(fmt.Sprintf("%d", v+1)), it.Revision)
+				if err == nil {
+					return
+				}
+				if !errors.Is(err, ErrConflict) {
+					t.Errorf("unexpected error: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	it, _ := kv.Get("counter")
+	if string(it.Value) != fmt.Sprintf("%d", n) {
+		t.Errorf("counter = %q, want %d", it.Value, n)
+	}
+}
