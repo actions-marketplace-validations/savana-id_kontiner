@@ -15,6 +15,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/savana-id/kontiner/internal/executor"
 	"github.com/savana-id/kontiner/internal/image"
+	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/runtime"
 	"github.com/savana-id/kontiner/internal/volume"
 	"github.com/savana-id/kontiner/internal/worker"
@@ -42,6 +43,9 @@ type executorOptions struct {
 	UserNS        bool
 	AllowNonBtrfs bool
 	Log           io.Writer
+	// Net gives workload instances internal IPs (bootstrap containers
+	// keep only loopback).
+	Net *podnet.Network
 }
 
 // Bootstrap containers (the registry) run in their own executor: separate
@@ -137,7 +141,11 @@ func newExecutors(ctx context.Context, o executorOptions) (*executors, error) {
 		UserNS:   idmap,
 		Log:      o.Log,
 	}
+	if o.Net != nil {
+		cfg.Net = o.Net
+	}
 	boot := cfg
+	boot.Net = nil
 	boot.Dir = bootInstances
 	boot.Runtime = runtime.Runc{Root: filepath.Join(bootDir, "runc")}
 	boot.CgroupParent = bootstrapCgroupParent

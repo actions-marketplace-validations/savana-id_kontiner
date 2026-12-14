@@ -56,6 +56,8 @@ type InstanceStatus struct {
 	// released only on this confirmation or on accepted fencing evidence.
 	VolumesUnmounted bool      `json:"volumesUnmounted,omitempty"`
 	ReportedAt       time.Time `json:"reportedAt"`
+	// IP is the instance's internal address on its worker's subnet.
+	IP string `json:"ip,omitempty"`
 }
 
 // Rejected names a reported instance the master does not accept.
@@ -505,7 +507,11 @@ func (m *Master) converge(rec BoxRecord, st *RolloutState, now time.Time) ([]dep
 	workloadsDone := true
 	for _, mb := range rec.Bundle.Members {
 		if mb.Kind == "Volume" {
-			members = append(members, deploy.Member{Kind: "Volume", Name: mb.Name, Phase: string(operation.Succeeded), Reason: "exists independently of the Box"})
+			mem, err := m.volumeMember(mb.Name, list)
+			if err != nil {
+				return nil, "", false, err
+			}
+			members = append(members, mem)
 		}
 	}
 	for _, w := range rec.Bundle.Workloads {
@@ -519,6 +525,11 @@ func (m *Master) converge(rec BoxRecord, st *RolloutState, now time.Time) ([]dep
 		}
 		members = append(members, mem)
 		workloadsDone = workloadsDone && done
+	}
+	if failure, err := m.reserveNodePorts(rec); err != nil {
+		return nil, "", false, err
+	} else if failure != "" {
+		failures = append(failures, failure)
 	}
 	// Services are ready when they have a ready endpoint of this revision.
 	servicesDone := true
@@ -704,7 +715,16 @@ func (m *Master) place(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], c
 	// Only nodes that report place new instances: a registration whose
 	// agent never ran, or a silent node, would leave them pending.
 	req.Now, req.HeartbeatGrace = now, HeartbeatGrace
-	res := scheduler.Schedule(req, n, withAllocations(list, all))
+	fit := withAllocations(list, all)
+	if wait, failure, err := m.provisionVolumes(rec, req, fit, now); err != nil {
+		return mem, "", false, err
+	} else if failure != "" {
+		return mem, failure, false, nil
+	} else if wait != "" {
+		mem.Reason += "; " + wait
+		return mem, "", false, nil
+	}
+	res := scheduler.Schedule(req, n, fit)
 	epochs := map[string]uint64{}
 	for _, nd := range list {
 		epochs[nd.Name] = nd.FenceEpoch

@@ -1,6 +1,6 @@
 # Copy to .github/workflows/deploy.yml in the application repository.
 #
-# Secrets (from `kontiner master user create github-ci --role deployer --out ci/`):
+# Secrets (from `kt master user create github-ci --role deployer --out ci/`):
 #   KONTINER_SERVER       https://kontiner.example.com:8443
 #   KONTINER_CA_CERT      contents of ci/ca.crt
 #   KONTINER_CLIENT_CERT  contents of ci/client.crt

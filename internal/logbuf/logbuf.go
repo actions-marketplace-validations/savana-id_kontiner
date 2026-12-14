@@ -1,6 +1,6 @@
 // Package logbuf is the per-instance local log buffer. Each instance's combined
 // stdout/stderr is written to a size-capped, rotating set of files on the worker
-// so `kontiner logs` always has recent output to show, even when the log
+// so `kt logs` always has recent output to show, even when the log
 // aggregation backend (Loki) is unreachable. Rotation bounds disk use (size
 // limit) and keeps a fixed number of segments (retention).
 package logbuf
@@ -346,7 +346,7 @@ func tail(all []string, max int) []string {
 
 // InstanceLog is an instance's combined stdout/stderr log. Each line is written
 // as "<RFC3339ms> <stream>: <text>" so the two streams interleave in order and
-// `kontiner logs` can show them together.
+// `kt logs` can show them together.
 type InstanceLog struct {
 	rf      *RotatingFile
 	now     func() time.Time

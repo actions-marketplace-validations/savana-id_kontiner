@@ -83,6 +83,10 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 
 // forbiddenBox rejects a deployer whose certificate is scoped to other Boxes.
 func forbiddenBox(w http.ResponseWriter, id Identity, box string) {
+	if master.SystemBox(box) {
+		writeErr(w, http.StatusForbidden, CodeForbidden, fmt.Sprintf("Box %s is a system Box: only operators may read or change it", box))
+		return
+	}
 	writeErr(w, http.StatusForbidden, CodeForbidden,
 		fmt.Sprintf("identity %s may only use Box(es) %s, not %s", id.Name, strings.Join(id.Boxes, ", "), box))
 }

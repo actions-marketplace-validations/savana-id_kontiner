@@ -303,7 +303,7 @@ type Resources struct {
 }
 
 // HeartbeatGrace is how long after its last heartbeat a node counts as
-// ready (as `kontiner get nodes` shows it).
+// ready (as `kt get nodes` shows it).
 const HeartbeatGrace = 30 * time.Second
 
 // Ready reports whether the node reported within HeartbeatGrace of now and

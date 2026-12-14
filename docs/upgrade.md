@@ -7,7 +7,7 @@ mengikuti rancangan dan menunggu API master.
 
 ## Aturan versi
 
-`kontiner version` ✅ menampilkan versi binary. Master dan worker:
+`kt version` ✅ menampilkan versi binary. Master dan worker:
 
 - harus satu versi **major**;
 - worker boleh tertinggal **paling banyak satu versi minor** dari master;
@@ -28,7 +28,7 @@ assignment baru.
 1. **Backup.** Ambil snapshot etcd dan uji restore di lingkungan terpisah
    sebelum upgrade control plane.
 2. **Master.** Upgrade master, lalu verifikasi API sehat dan
-   `kontiner get nodes` menampilkan semua worker. Worker yang tertinggal satu
+   `kt get nodes` menampilkan semua worker. Worker yang tertinggal satu
    versi minor tetap berjalan.
 3. **Worker, satu node setiap kali.** Ulangi untuk tiap worker.
 
@@ -37,18 +37,18 @@ assignment baru.
 1. **Cek kapasitas pengganti.** Pastikan worker lain dapat menampung replika
    stateless dari node ini, termasuk ruang disk. Jika tidak cukup, tambah
    kapasitas dulu. Jangan memulai drain yang tidak bisa diselesaikan.
-2. **Cordon:** `kontiner node cordon w1`. Tidak ada placement baru, dan
+2. **Cordon:** `kt node cordon w1`. Tidak ada placement baru, dan
    instance yang berjalan tetap hidup.
-3. **Drain:** `kontiner node drain w1`. Replika stateless diganti di node
+3. **Drain:** `kt node drain w1`. Replika stateless diganti di node
    lain (pengganti ready dulu, baru yang lama berhenti). Volume stateful
-   ditampilkan dan dipindahkan dengan `kontiner move` atau dibiarkan bila
+   ditampilkan dan dipindahkan dengan `kt move` atau dibiarkan bila
    downtime singkat dapat diterima.
 4. **Upgrade binary** dan restart agent. Agent melaporkan versinya saat
    tersambung ulang. Jika ditolak, perbaiki versinya dan jangan uncordon.
-5. **Verifikasi:** `kontiner version` di host, `kontiner describe node w1`,
+5. **Verifikasi:** `kt version` di host, `kt describe node w1`,
    preflight lulus, dan metrik `kontiner_agent_up` bernilai 1 di dashboard
    cluster.
-6. **Uncordon:** `kontiner node uncordon w1`. Tunggu workload stabil
+6. **Uncordon:** `kt node uncordon w1`. Tunggu workload stabil
    (dashboard Workload dan instance, tanpa probe gagal) sebelum lanjut ke
    worker berikutnya.
 

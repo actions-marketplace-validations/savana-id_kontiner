@@ -88,6 +88,9 @@ func (m *Master) beginDelete(op operation.Operation) error {
 	if err := m.KV.Delete(boxStateKey(box), -1); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	if err := m.releaseNodePorts(box, nil); err != nil {
+		return err
+	}
 	if _, err := m.Operations.RecordProgress(op.ID, "removed the desired state; routes withdrawn"); err != nil {
 		return err
 	}

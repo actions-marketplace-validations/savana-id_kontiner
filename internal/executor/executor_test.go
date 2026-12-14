@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/savana-id/kontiner/internal/podnet"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -617,5 +620,167 @@ func TestMovedVolumeGeneration(t *testing.T) {
 	_ = e.Start(context.Background(), assignment("ok-1", with("data", cur.Generation)))
 	if st := waitPhase(t, e, "ok-1", instance.PhaseReady, instance.PhaseFailed); st.Phase != instance.PhaseReady {
 		t.Errorf("current generation refused: %+v", st)
+	}
+}
+
+// A volume made ahead of time (kt volume create) takes the image's
+// mode for its mount path on first mount, like one the executor creates;
+// a volume already in use keeps what its workload made of it.
+func TestEnsureVolumePreparesPreCreated(t *testing.T) {
+	h := newHarness(t)
+	e := h.executor(&scriptImage{})
+	rootfs := filepath.Join(h.dir, "rootfs")
+	if err := os.MkdirAll(filepath.Join(rootfs, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(rootfs, "data"), 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	mode := func(name string) os.FileMode {
+		t.Helper()
+		fi, err := os.Stat(h.vols.Path(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode() & (os.ModePerm | os.ModeSticky)
+	}
+	ctx := context.Background()
+
+	if _, err := h.vols.CreateUnprepared(ctx, "pre", "w1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ensureVolume(ctx, "pre", rootfs, "/data"); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode("pre"); m != 0o777|os.ModeSticky {
+		t.Errorf("pre-created volume mode %v, want the image's %v", m, 0o777|os.ModeSticky)
+	}
+	if v, err := h.vols.Get("pre"); err != nil || v.Unprepared {
+		t.Errorf("still unprepared after first mount: %+v %v", v, err)
+	}
+
+	// Prepared once: a later mount leaves the volume as its workload left it.
+	if err := os.Chmod(h.vols.Path("pre"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ensureVolume(ctx, "pre", rootfs, "/data"); err != nil {
+		t.Fatal(err)
+	}
+	if m := mode("pre"); m != 0o700 {
+		t.Errorf("prepared volume changed on remount: %v", m)
+	}
+}
+
+// A Workload's user overrides the image's: an image that starts as root to
+// switch users itself cannot do so without capabilities.
+func TestWorkloadUserOverridesImage(t *testing.T) {
+	h := newHarness(t)
+	e := h.executor(&scriptImage{script: "exit 0\n"}) // image runs as root
+	for id, c := range map[string]struct {
+		user     string
+		uid, gid uint32
+	}{"u-none": {"", 0, 0}, "u-name": {"app", 1000, 1001}, "u-group": {"app:root", 1000, 0}, "u-num": {"4242:7", 4242, 7}} {
+		if err := e.Start(context.Background(), assignment(id, func(a *master.Assignment) { a.Spec.User = c.user })); err != nil {
+			t.Fatal(err)
+		}
+		waitPhase(t, e, id, instance.PhaseFailed) // exit 0 still ends the instance
+		if u := h.spec(id).Process.User; u.UID != c.uid || u.GID != c.gid {
+			t.Errorf("user %q: got %d:%d, want %d:%d", c.user, u.UID, u.GID, c.uid, c.gid)
+		}
+	}
+}
+
+type fakeNet struct {
+	mu       sync.Mutex
+	attached map[string]string
+	detached []string
+}
+
+func (f *fakeNet) Attach(id, box, dir string) (podnet.Attachment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.attached == nil {
+		f.attached = map[string]string{}
+	}
+	f.attached[id] = dir
+	resolv := filepath.Join(dir, "resolv.conf")
+	_ = os.WriteFile(resolv, []byte("nameserver 10.88.0.1\n"), 0o644)
+	return podnet.Attachment{IP: netip.MustParsePrefix("10.88.0.7/24"), Gateway: netip.MustParseAddr("10.88.0.1"),
+		HostVeth: "kvtest", HookArgs: []string{"/usr/local/bin/kt", "worker", "net-attach", "--veth", "kvtest"}, ResolvConf: resolv}, nil
+}
+
+func (f *fakeNet) Detach(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.detached = append(f.detached, id)
+	return nil
+}
+
+// With a network, the bundle runs the attach hook before the process,
+// resolv.conf points at the internal DNS, the status carries the address,
+// and teardown frees it.
+func TestNetworkAttachment(t *testing.T) {
+	h := newHarness(t)
+	e := h.executor(&scriptImage{script: "exit 0\n"})
+	net := &fakeNet{}
+	e.cfg.Net = net
+	if err := e.Start(context.Background(), assignment("net-1", nil)); err != nil {
+		t.Fatal(err)
+	}
+	st := waitPhase(t, e, "net-1", instance.PhaseFailed)
+	if st.IP != "10.88.0.7" {
+		t.Errorf("status IP %q", st.IP)
+	}
+	s := h.spec("net-1")
+	if s.Hooks == nil || len(s.Hooks.CreateRuntime) != 1 || s.Hooks.CreateRuntime[0].Path != "/usr/local/bin/kt" ||
+		s.Hooks.CreateRuntime[0].Args[2] != "net-attach" {
+		t.Errorf("hooks %+v", s.Hooks)
+	}
+	found := false
+	for _, m := range s.Mounts {
+		if m.Destination == "/etc/resolv.conf" && strings.HasSuffix(m.Source, "net-1/resolv.conf") && slices.Contains(m.Options, "ro") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no read-only resolv.conf mount: %+v", s.Mounts)
+	}
+	net.mu.Lock()
+	defer net.mu.Unlock()
+	if !slices.Contains(net.detached, "net-1") {
+		t.Errorf("address not released at teardown: %v", net.detached)
+	}
+}
+
+// Workload files are written under the instance and bind-mounted read-only.
+func TestWorkloadFilesMounted(t *testing.T) {
+	h := newHarness(t)
+	e := h.executor(&scriptImage{script: "exit 0\n"})
+	files := []manifest.File{{Path: "/etc/app/app.conf", Content: "a = 1\n"}, {Path: "/etc/other", Content: ""}}
+	if err := e.Start(context.Background(), assignment("f1", func(a *master.Assignment) { a.Spec.Files = files })); err != nil {
+		t.Fatal(err)
+	}
+	waitPhase(t, e, "f1", instance.PhaseFailed)
+	found := 0
+	for _, m := range h.spec("f1").Mounts {
+		for _, f := range files {
+			if m.Destination != f.Path {
+				continue
+			}
+			found++
+			if !slices.Contains(m.Options, "ro") || m.Type != "bind" {
+				t.Errorf("%s: options %v", f.Path, m.Options)
+			}
+			raw, err := os.ReadFile(m.Source)
+			if err != nil || string(raw) != f.Content {
+				t.Errorf("%s: content %q, %v", f.Path, raw, err)
+			}
+			if fi, _ := os.Stat(m.Source); fi.Mode().Perm() != 0o444 {
+				t.Errorf("%s: mode %v", f.Path, fi.Mode().Perm())
+			}
+		}
+	}
+	if found != len(files) {
+		t.Fatalf("mounted %d of %d files", found, len(files))
 	}
 }

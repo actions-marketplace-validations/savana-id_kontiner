@@ -9,7 +9,7 @@ menunggu API master (KON-2.2).
 
 | Sertifikat | Diterbitkan oleh | Masa berlaku | Lokasi |
 | --- | --- | --- | --- |
-| CA cluster | `kontiner master init` | 10 tahun | `master/pki/ca.crt`, `ca.key` |
+| CA cluster | `kt master init` | 10 tahun | `master/pki/ca.crt`, `ca.key` |
 | Identitas worker (client mTLS) | Master, dari CSR worker | 1 tahun | `pki/current/worker.crt`, `worker.key` di worker |
 | Server API | CA cluster | 1 tahun | master |
 | TLS publik ingress | Penerbit eksternal, disimpan di Vault | Sesuai penerbit | Vault, dirender ke `/run/kontiner/ingress/<host>/` |
@@ -50,9 +50,9 @@ tersambung ke master sampai sertifikatnya habis (misalnya host mati sejak
 sebelum jadwal perpanjangan hingga lewat masa berlaku) harus didaftarkan
 ulang:
 
-1. `kontiner node cordon <node>` dan drain bila masih ada instance.
+1. `kt node cordon <node>` dan drain bila masih ada instance.
 2. Hapus node dari registry, terbitkan token baru
-   (`kontiner node token create` ✅), lalu join ulang.
+   (`kt node token create` ✅), lalu join ulang.
 
 ## Rotasi sertifikat server API
 

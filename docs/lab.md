@@ -1,9 +1,9 @@
 # Deployment lab
 
 **Status** — Gabungan perintah yang sudah ada dan rancangan. Perintah bertanda
-✅ sudah tersedia di binary `kontiner`. Perintah lainnya mengikuti rancangan
+✅ sudah tersedia di binary `kt`. Perintah lainnya mengikuti rancangan
 dan menunggu API master (KON-2.2) serta reconciler Box. Cek dengan
-`kontiner help`.
+`kt help`.
 
 Panduan ini membangun cluster lab terkecil yang menjalankan semua fitur MVP:
 satu master, tiga worker Btrfs, satu ingress, dan Box observability. Topologi
@@ -26,18 +26,18 @@ lokasi backup off-node, dan dukungan floating IP.
 Di setiap host:
 
 1. Pasang binary yang sama di semua host dan catat versinya:
-   `kontiner version` ✅. Master dan worker harus satu versi major. Worker
+   `kt version` ✅. Master dan worker harus satu versi major. Worker
    boleh tertinggal paling banyak satu versi minor dan tidak boleh lebih baru
    dari master (lihat [upgrade worker](upgrade.md)).
 2. Format filesystem data worker sebagai Btrfs dan mount ke
    `/var/lib/kontiner`.
-3. Jalankan preflight dan perbaiki setiap FAIL: `kontiner worker preflight` ✅.
+3. Jalankan preflight dan perbaiki setiap FAIL: `kt worker preflight` ✅.
 
 ## 2. Bootstrap master
 
 ```sh
-kontiner master init --data-dir /var/lib/kontiner   # ✅ CA dan token store
-kontiner node token create --ttl 1h                 # ✅ token sekali pakai, satu per worker
+kt master init --data-dir /var/lib/kontiner   # ✅ CA dan token store
+kt node token create --ttl 1h                 # ✅ token sekali pakai, satu per worker
 ```
 
 `master init` membuat CA cluster (berlaku 10 tahun) di
@@ -51,8 +51,8 @@ memegang kunci ini dapat menerbitkan identitas worker. Langkah berikutnya
 Untuk tiap worker, buat satu token, lalu:
 
 ```sh
-kontiner node join --server https://kontiner.lab.example --token <TOKEN> --name w1 --label zone=lab
-kontiner get nodes
+kt node join --server https://kontiner.lab.example --token <TOKEN> --name w1 --label zone=lab
+kt get nodes
 ```
 
 Worker membuat kunci privatnya sendiri. Hanya CSR yang dikirim, dan kunci

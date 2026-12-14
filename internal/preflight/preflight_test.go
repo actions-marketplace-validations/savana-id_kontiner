@@ -2,6 +2,7 @@ package preflight
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -51,9 +52,11 @@ func healthy() fakeProber {
 			"/proc/sys/net/ipv4/ip_forward":     "1",
 		},
 		paths: map[string]string{
-			"runc":  "/usr/bin/runc",
-			"btrfs": "/usr/bin/btrfs",
-			"ip":    "/usr/sbin/ip",
+			"runc":    "/usr/bin/runc",
+			"btrfs":   "/usr/bin/btrfs",
+			"ip":      "/usr/sbin/ip",
+			"nft":     "/usr/sbin/nft",
+			"nsenter": "/usr/bin/nsenter",
 		},
 		fsTypes: map[string]int64{
 			"/var/lib/kontiner": btrfsSuperMagic,
@@ -157,6 +160,15 @@ func TestNetworkingNoIP(t *testing.T) {
 	r := find(t, Run(p, "/var/lib/kontiner"), "networking")
 	if r.Status != Fail {
 		t.Errorf("networking = %s, want FAIL", r.Status)
+	}
+}
+
+func TestNetworkingWithoutNftWarns(t *testing.T) {
+	p := healthy()
+	delete(p.paths, "nft")
+	r := find(t, Run(p, "/var/lib/kontiner"), "networking")
+	if r.Status != Warn || !strings.Contains(r.Detail, "nft") {
+		t.Errorf("networking = %s %q, want WARN naming nft", r.Status, r.Detail)
 	}
 }
 

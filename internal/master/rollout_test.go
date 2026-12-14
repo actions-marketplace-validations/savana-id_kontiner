@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +30,24 @@ type lab struct {
 	ingress bool // the ingress agent acknowledges configurations
 	// silent nodes stop reporting (their agent is down)
 	silent map[string]bool
+	ips    map[string]string // instance -> internal address, like the agent's IPAM
+}
+
+// ip leases the next address of node's subnet to instance id.
+func (l *lab) ip(node, id string) string {
+	if ip, ok := l.ips[id]; ok {
+		return ip
+	}
+	sn, err := l.m.NodeSubnet(node)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	a := netip.MustParsePrefix(sn).Addr().Next() // the gateway
+	for i := 0; i <= len(l.ips); i++ {
+		a = a.Next()
+	}
+	l.ips[id] = a.String()
+	return a.String()
 }
 
 func newLab(t *testing.T, nodes ...cluster.Node) *lab {
@@ -48,7 +68,7 @@ func newLab(t *testing.T, nodes ...cluster.Node) *lab {
 			t.Fatal(err)
 		}
 	}
-	return &lab{t: t, m: m, now: now, behave: map[string]string{}, unmount: true, ingress: true, silent: map[string]bool{}}
+	return &lab{t: t, m: m, now: now, behave: map[string]string{}, unmount: true, ingress: true, silent: map[string]bool{}, ips: map[string]string{}}
 }
 
 func node(name string, cpu int64, vols ...string) cluster.Node {
@@ -66,7 +86,17 @@ func (l *lab) workers() {
 		if l.silent[n.Name] {
 			continue
 		}
-		if _, err := l.m.ReportStatus(n.Name, cluster.Report{AgentVersion: l.m.Version, FenceEpoch: n.FenceEpoch, At: l.now}); err != nil {
+		// Like the agent: create the requested volumes, report all held.
+		vols, err := l.m.NodeVolumeRequests(n.Name)
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		for _, v := range n.Volumes {
+			if !slices.Contains(vols, v) {
+				vols = append(vols, v)
+			}
+		}
+		if _, err := l.m.ReportStatus(n.Name, cluster.Report{AgentVersion: l.m.Version, FenceEpoch: n.FenceEpoch, At: l.now, Volumes: vols}); err != nil {
 			l.t.Fatalf("heartbeat %s: %v", n.Name, err)
 		}
 		as, err := l.m.NodeAssignments(n.Name)
@@ -75,7 +105,7 @@ func (l *lab) workers() {
 		}
 		var reps []InstanceStatus
 		for _, a := range as {
-			r := InstanceStatus{InstanceID: a.InstanceID, PlacementGeneration: a.PlacementGeneration}
+			r := InstanceStatus{InstanceID: a.InstanceID, PlacementGeneration: a.PlacementGeneration, IP: l.ip(n.Name, a.InstanceID)}
 			tag := a.Image[strings.LastIndex(a.Image, ":")+1:]
 			switch {
 			case a.Stop:
@@ -587,5 +617,54 @@ func TestStatefulPlacementFollowsOwnership(t *testing.T) {
 	}
 	if g := as[0].VolumeGenerations["data"]; g != 4 {
 		t.Errorf("assignment generation = %d, want 4", g)
+	}
+}
+
+// Applying a Box creates its volumes: on the node the workload is placed
+// on, and the workload starts there once the worker reports the volume.
+func TestApplyProvisionsBoxVolumes(t *testing.T) {
+	l := newLab(t, node("a", 400), node("b", 4000)) // only b fits pg
+	op := l.applyDoc(statefulDoc("1"))
+	l.step()
+	reqs, err := l.m.volumeRequests()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := reqs["data"]; !ok || r.Node != "b" || r.CreatedBy != "box/db" {
+		t.Fatalf("volume request: %+v", reqs)
+	}
+	if as, _, _ := l.m.assignments(); len(as) != 0 {
+		t.Fatalf("placed before the volume exists: %+v", as)
+	}
+	if op := l.until(op.ID, l.single); op.Phase != operation.Succeeded {
+		t.Fatalf("apply: %s %s", op.Phase, op.Reason)
+	}
+	if as, _ := l.m.NodeAssignments("b"); len(as) != 1 {
+		t.Fatalf("not placed with its volume on b: %+v", as)
+	}
+
+	// Deleted and applied again, the Box reuses the volume where it is.
+	l2 := newLab(t, node("a", 4000), node("b", 4000, "data"))
+	if op := l2.until(l2.applyDoc(statefulDoc("1")).ID, l2.single); op.Phase != operation.Succeeded {
+		t.Fatalf("apply with existing volume: %s %s", op.Phase, op.Reason)
+	}
+	if reqs, _ := l2.m.volumeRequests(); len(reqs) != 0 {
+		t.Errorf("requested a volume that exists: %+v", reqs)
+	}
+	if as, _ := l2.m.NodeAssignments("b"); len(as) != 1 {
+		t.Errorf("not placed on the volume's node")
+	}
+}
+
+// With no node able to take the workload, apply fails with the reasons and
+// creates no volume.
+func TestApplyProvisionUnschedulable(t *testing.T) {
+	l := newLab(t, node("a", 100))
+	op := l.until(l.applyDoc(statefulDoc("1")).ID, nil)
+	if op.Phase != operation.Failed || !strings.Contains(op.Reason, "insufficient cpu") {
+		t.Fatalf("got %s %s", op.Phase, op.Reason)
+	}
+	if reqs, _ := l.m.volumeRequests(); len(reqs) != 0 {
+		t.Errorf("volume requested though nothing fits: %+v", reqs)
 	}
 }

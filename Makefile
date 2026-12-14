@@ -8,7 +8,7 @@ export TAG
 
 help:
 	@printf '%s\n' \
-		'make build              Build kontiner dan kontiner-deploy ke bin/' \
+		'make build              Build kt dan kontiner-deploy ke bin/' \
 		'make test               Jalankan tes Go' \
 		'make test-race          Jalankan tes Go dengan race detector' \
 		'make vet                Jalankan go vet' \
@@ -24,7 +24,7 @@ help:
 
 build:
 	mkdir -p bin
-	go build -o bin/ ./cmd/kontiner ./cmd/kontiner-deploy
+	go build -o bin/ ./cmd/kt ./cmd/kontiner-deploy
 
 test:
 	go test $(TEST_FLAGS) $(PKG)
@@ -66,4 +66,4 @@ dist:
 	mv -f "$$stage/artifacts/"* "$$out/"
 
 clean:
-	rm -f bin/kontiner bin/kontiner-deploy
+	rm -f bin/kt bin/kontiner-deploy

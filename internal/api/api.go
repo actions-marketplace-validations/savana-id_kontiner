@@ -21,6 +21,10 @@
 //	POST /api/v1/boxes/{name}/rollback     operator, deployer         re-apply an earlier revision
 //	GET  /api/v1/ingress/config            worker (ingress agent)     routes + generation
 //	POST /api/v1/ingress/ack               worker (ingress agent)     generation applied
+//	GET  /api/v1/logs?box=|workload=|instance= operator, deployer  recent logs, read from the workers
+//	GET  /api/v1/nodes/{name}/log-requests worker (own node)       long poll for log requests
+//	POST /api/v1/nodes/{name}/log-replies  worker (own node)       answer a log request
+//	POST /api/v1/monitoring/credentials    operator                   monitoring identity for Prometheus
 //	GET  /metrics, /api/v1/metrics/targets operator, monitoring
 //
 // Errors are JSON {"error":{"code":"...","message":"..."}} with stable codes.
@@ -40,6 +44,7 @@ import (
 
 	"github.com/savana-id/kontiner/internal/ca"
 	"github.com/savana-id/kontiner/internal/cluster"
+	"github.com/savana-id/kontiner/internal/logrelay"
 	"github.com/savana-id/kontiner/internal/master"
 	"github.com/savana-id/kontiner/internal/metrics"
 	"github.com/savana-id/kontiner/internal/operation"
@@ -69,6 +74,8 @@ type Server struct {
 	M       *master.Master
 	Targets []metrics.Target // operator-configured scrape targets
 	Now     func() time.Time
+
+	logs logrelay.Relay // log requests waiting for workers (kt logs)
 }
 
 func (s *Server) now() time.Time {
@@ -126,6 +133,9 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("POST /api/v1/operations/{id}/abort", s.requireID(s.abort, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("POST /api/v1/apply", s.requireID(s.apply, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/boxes", s.requireID(s.listBoxes, ca.RoleOperator, ca.RoleDeployer))
+	s.resourceRoutes(mux)
+	s.logRoutes(mux)
+	mux.HandleFunc("POST /api/v1/monitoring/credentials", s.require(s.monitoringCredentials, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}", s.requireID(s.getBox, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}", s.requireID(s.deleteBox, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/boxes/{name}/rollback", s.requireID(s.rollback, ca.RoleOperator, ca.RoleDeployer))
@@ -151,7 +161,11 @@ type Identity struct {
 }
 
 // MayUseBox reports whether the caller may apply, read, or roll back box.
+// A system Box (master.SystemBox) is for operators only.
 func (id Identity) MayUseBox(box string) bool {
+	if master.SystemBox(box) {
+		return id.Role == ca.RoleOperator
+	}
 	if id.Role != ca.RoleDeployer || id.Boxes == nil {
 		return true
 	}
@@ -344,6 +358,9 @@ type StatusReport struct {
 	Address       string `json:"address,omitempty"`
 	FreeDiskBytes int64  `json:"freeDiskBytes"`
 	DiskPressure  bool   `json:"diskPressure"`
+	// Volumes are the named volumes on the worker. Absent (an older agent)
+	// keeps what the master recorded; an empty list means none.
+	Volumes []string `json:"volumes"`
 }
 
 func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, id Identity) {
@@ -360,7 +377,7 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	n, err := s.M.ReportStatus(name, cluster.Report{FenceEpoch: rep.FenceEpoch, AgentVersion: rep.AgentVersion, Address: rep.Address,
-		FreeDiskBytes: rep.FreeDiskBytes, DiskPressure: rep.DiskPressure, At: s.now()})
+		FreeDiskBytes: rep.FreeDiskBytes, DiskPressure: rep.DiskPressure, At: s.now(), Volumes: rep.Volumes})
 	if err != nil {
 		fromError(w, err)
 		return

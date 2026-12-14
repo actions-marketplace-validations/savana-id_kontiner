@@ -25,7 +25,7 @@ case $(uname -m) in x86_64 | amd64) arch=amd64 ;; aarch64 | arm64) arch=arm64 ;;
 cd "$root"
 version=v0.0.0-ci
 scripts/dist.sh "$version" "$work/mirror" >/dev/null
-scripts/lab-sim.sh start "$work/lab" "$work/mirror/kontiner-linux-$arch" "$port" >/dev/null
+scripts/lab-sim.sh start "$work/lab" "$work/mirror/kt-linux-$arch" "$port" >/dev/null
 # shellcheck disable=SC1091
 source "$work/lab/lab.env"
 cp examples/github-actions/box.yaml "$work/box.yaml"
@@ -82,7 +82,7 @@ log=$work/timeout.log
 [[ $(field "$log" outputs.timed-out) == true && $(field "$log" outputs.status) == Running ]] || fail "timeout outputs: $(tail -1 "$log")"
 top=$(field "$log" outputs.operation-id)
 [[ -n $top ]] || fail "timeout without operation id"
-KONTINER_CONFIG=$work/lab/config.json "$work/mirror/kontiner-linux-$arch" operation wait "$top" --context lab --timeout 60s >/dev/null ||
+KONTINER_CONFIG=$work/lab/config.json "$work/mirror/kt-linux-$arch" operation wait "$top" --context lab --timeout 60s >/dev/null ||
 	fail "operation $top did not finish after the timeout"
 pass "timeout: status=Running, timed-out=true, operation $top kept running and succeeded"
 

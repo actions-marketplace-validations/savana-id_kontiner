@@ -1,5 +1,5 @@
 // Package deploy defines the machine-readable contract of
-// `kontiner apply -f FILE --wait --output json`, which CI integrations such as
+// `kt apply -f FILE --wait --output json`, which CI integrations such as
 // the kontiner-deploy GitHub Action consume. The API-backed apply command
 // (KON-2.2) must print Result as JSON on stdout and use these exit codes.
 package deploy
@@ -9,7 +9,7 @@ import (
 	"fmt"
 )
 
-// Exit codes of `kontiner apply --wait`.
+// Exit codes of `kt apply --wait`.
 const (
 	ExitSucceeded   = 0 // the operation reached Succeeded
 	ExitFailed      = 1 // the operation reached Failed or Aborted; Result printed
@@ -27,7 +27,7 @@ type Member struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// Result is printed by `kontiner apply --wait --output json`.
+// Result is printed by `kt apply --wait --output json`.
 type Result struct {
 	OperationID string   `json:"operationId"`
 	Box         string   `json:"box"`

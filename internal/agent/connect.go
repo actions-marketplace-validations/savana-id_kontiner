@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/savana-id/kontiner/internal/logrelay"
 	"github.com/savana-id/kontiner/internal/worker"
 	"io"
 	"net/http"
@@ -299,7 +300,7 @@ type Master struct {
 func ConnectMaster(dataDir string) (*Master, error) {
 	info, err := LoadCluster(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("this worker has not joined a cluster (run kontiner node join): %w", err)
+		return nil, fmt.Errorf("this worker has not joined a cluster (run kt node join): %w", err)
 	}
 	keyPEM, certPEM, caPEM, err := worker.LoadIdentity(dataDir)
 	if err != nil {
@@ -341,6 +342,21 @@ func (m *Master) ReportInstances(ctx context.Context, r api.InstanceReport) (api
 	var res api.InstanceReportResult
 	err := call(ctx, m.HTTP, http.MethodPost, m.nodeURL("/instances"), b, &res)
 	return res, err
+}
+
+// LogRequests long-polls the master for log requests for this node.
+func (m *Master) LogRequests(ctx context.Context) ([]logrelay.Request, error) {
+	var l struct {
+		Items []logrelay.Request `json:"items"`
+	}
+	err := call(ctx, m.HTTP, http.MethodGet, m.nodeURL("/log-requests?wait=20s"), nil, &l)
+	return l.Items, err
+}
+
+// LogReply answers a log request.
+func (m *Master) LogReply(ctx context.Context, r logrelay.Reply) error {
+	b, _ := json.Marshal(r)
+	return call(ctx, m.HTTP, http.MethodPost, m.nodeURL("/log-replies"), b, nil)
 }
 
 // APIError is an error answer from the master.

@@ -1,0 +1,317 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/savana-id/kontiner/internal/deploy"
+)
+
+// kind is one resource type of `kt get`.
+type kind struct {
+	name    string   // canonical (plural) name
+	aliases []string // also accepted: singular, short
+	path    string   // list endpoint
+	columns []column
+}
+
+type column struct {
+	header string
+	cell   func(item map[string]any) string
+}
+
+// kinds lists every resource `get` knows, in help order. nodes and boxes
+// have their own renderers.
+var kinds = []kind{
+	{name: "nodes", aliases: []string{"node", "no"}},
+	{name: "boxes", aliases: []string{"box", "bx"}},
+	{name: "workloads", aliases: []string{"workload", "wl"}, path: "/api/v1/workloads", columns: []column{
+		{"BOX", field("box")}, {"NAME", field("name")}, {"IMAGE", field("image")},
+		{"READY", func(m map[string]any) string { return fmt.Sprintf("%s/%s", field("ready")(m), field("replicas")(m)) }},
+		{"INSTANCES", field("instances")}, {"REVISION", field("revision")},
+	}},
+	{name: "services", aliases: []string{"service", "svc"}, path: "/api/v1/services", columns: []column{
+		{"BOX", field("box")}, {"NAME", field("name")}, {"WORKLOAD", field("workload")}, {"PROTOCOL", field("protocol")},
+		{"PORT", func(m map[string]any) string { return field("port")(m) + "->" + field("targetPort")(m) }},
+		{"TYPE", field("type")}, {"NODEPORT", field("nodePort")},
+		{"ENDPOINTS", field("endpoints")},
+	}},
+	{name: "ingresses", aliases: []string{"ingress", "ing"}, path: "/api/v1/ingresses", columns: []column{
+		{"BOX", field("box")}, {"NAME", field("name")}, {"HOST", field("host")}, {"PATH", field("path")},
+		{"SERVICE", field("service")}, {"TLS", field("tlsRef")}, {"BACKENDS", field("backends")},
+	}},
+	{name: "volumes", aliases: []string{"volume", "vol"}, path: "/api/v1/volumes", columns: []column{
+		{"NAME", field("name")}, {"STATUS", func(m map[string]any) string {
+			if m["status"] == "Creating" {
+				return "Creating on " + field("requestedOn")(m)
+			}
+			return field("status")(m)
+		}}, {"BOX", field("box")}, {"NODES", field("nodes")}, {"OWNER", field("owner")},
+		{"GENERATION", field("generation")}, {"USED BY", field("usedBy")},
+	}},
+	{name: "instances", aliases: []string{"instance", "inst", "ins"}, path: "/api/v1/instances", columns: []column{
+		{"ID", field("id")}, {"BOX", field("box")}, {"WORKLOAD", field("workload")}, {"REVISION", field("revision")},
+		{"NODE", field("node")}, {"IP", field("ip")}, {"PHASE", func(m map[string]any) string {
+			p := field("phase")(m)
+			if m["stopping"] == true {
+				p += " (stopping)"
+			}
+			return p
+		}}, {"READY", field("ready")}, {"AGE", age("createdAt")},
+	}},
+	{name: "operations", aliases: []string{"operation", "op", "ops"}, path: "/api/v1/operations", columns: []column{
+		{"ID", field("id")}, {"TYPE", field("type")}, {"TARGET", field("target")}, {"PHASE", field("phase")},
+		{"AGE", age("createdAt")}, {"REASON", func(m map[string]any) string { return truncate(field("reason")(m), 60) }},
+	}},
+}
+
+// resolveKind maps any accepted spelling (case-insensitive) to its kind.
+func resolveKind(s string) (kind, bool) {
+	s = strings.ToLower(s)
+	for _, k := range kinds {
+		if s == k.name {
+			return k, true
+		}
+		for _, a := range k.aliases {
+			if s == a {
+				return k, true
+			}
+		}
+	}
+	return kind{}, false
+}
+
+// isBox reports whether s names the Box kind (box, boxes, bx).
+func isBox(s string) bool {
+	k, ok := resolveKind(s)
+	return ok && k.name == "boxes"
+}
+
+func kindHelp() string {
+	var parts []string
+	for _, k := range kinds {
+		parts = append(parts, fmt.Sprintf("  %-11s %s", k.name, strings.Join(k.aliases, ", ")))
+	}
+	return "Usage: kt get KIND [--box NAME] [--workload NAME] [--output text|json]\n" +
+		"  --box/-b: workloads, instances, services, ingresses, volumes of one Box\n" +
+		"  --workload/-w: instances and services of one Workload\nKinds (and accepted short names):\n" + strings.Join(parts, "\n")
+}
+
+func runGet(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintln(stderr, kindHelp())
+		return deploy.ExitInvalid
+	}
+	k, ok := resolveKind(args[0])
+	if !ok {
+		fmt.Fprintf(stderr, "unknown kind %q\n%s\n", args[0], kindHelp())
+		return deploy.ExitInvalid
+	}
+	switch k.name {
+	case "nodes":
+		return runGetNodes(args[1:], stdout, stderr)
+	case "boxes":
+		return runGetBoxes(args[1:], stdout, stderr)
+	}
+	fs := flag.NewFlagSet("kt get "+k.name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	output := fs.String("output", "text", "text or json")
+	var box, workload string
+	if k.name != "operations" {
+		fs.StringVar(&box, "box", "", "only those of this Box")
+		fs.StringVar(&box, "b", "", "short for --box")
+	}
+	if k.name == "instances" || k.name == "services" {
+		fs.StringVar(&workload, "workload", "", "only those of this Workload")
+		fs.StringVar(&workload, "w", "", "short for --workload")
+	}
+	o := connFlags(fs)
+	if err := fs.Parse(args[1:]); err != nil {
+		return deploy.ExitInvalid
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "kt get %s: unexpected argument %q (filter with --box NAME", k.name, fs.Arg(0))
+		if workload != "" || k.name == "instances" || k.name == "services" {
+			fmt.Fprint(stderr, " or --workload NAME")
+		}
+		fmt.Fprintln(stderr, ")")
+		return deploy.ExitInvalid
+	}
+	c, code := connect(o, stderr)
+	if c == nil {
+		return code
+	}
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := c.JSON(context.Background(), "GET", k.path, nil, &list); err != nil {
+		return apiExit(err, stderr)
+	}
+	if box != "" || workload != "" {
+		kept := list.Items[:0]
+		for _, it := range list.Items {
+			if (box == "" || it["box"] == box) && (workload == "" || it["workload"] == workload) {
+				kept = append(kept, it)
+			}
+		}
+		list.Items = kept
+	}
+	if *output == "json" {
+		printJSON(stdout, list.Items)
+		return 0
+	}
+	if len(list.Items) == 0 {
+		switch {
+		case workload != "" && box != "":
+			fmt.Fprintf(stderr, "no %s of workload %s in box %s\n", k.name, workload, box)
+		case workload != "":
+			fmt.Fprintf(stderr, "no %s of workload %s\n", k.name, workload)
+		case box != "":
+			fmt.Fprintf(stderr, "no %s in box %s\n", k.name, box)
+		default:
+			fmt.Fprintf(stderr, "no %s\n", k.name)
+		}
+		return 0
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	var hdr []string
+	for _, col := range k.columns {
+		hdr = append(hdr, col.header)
+	}
+	fmt.Fprintln(tw, strings.Join(hdr, "\t"))
+	for _, it := range list.Items {
+		var row []string
+		for _, col := range k.columns {
+			v := col.cell(it)
+			if v == "" {
+				v = "-"
+			}
+			row = append(row, v)
+		}
+		fmt.Fprintln(tw, strings.Join(row, "\t"))
+	}
+	_ = tw.Flush()
+	return 0
+}
+
+// field renders a JSON value: numbers without decimals, lists joined.
+func field(key string) func(map[string]any) string {
+	return func(m map[string]any) string {
+		switch v := m[key].(type) {
+		case nil:
+			return ""
+		case float64:
+			if v == 0 && key == "generation" {
+				return ""
+			}
+			return fmt.Sprintf("%.0f", v)
+		case bool:
+			if v {
+				return "true"
+			}
+			return "false"
+		case []any:
+			var s []string
+			for _, x := range v {
+				s = append(s, fmt.Sprint(x))
+			}
+			sort.Strings(s)
+			return strings.Join(s, ",")
+		default:
+			return fmt.Sprint(v)
+		}
+	}
+}
+
+func age(key string) func(map[string]any) string {
+	return func(m map[string]any) string {
+		s, _ := m[key].(string)
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil || t.IsZero() {
+			return ""
+		}
+		return shortDuration(time.Since(t))
+	}
+}
+
+func shortDuration(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
+}
+
+func runVolume(args []string, stdout, stderr io.Writer) int {
+	usage := "Usage: kt volume create NAME --node NODE [--wait [--timeout 2m]]"
+	if len(args) < 2 || args[0] != "create" || strings.HasPrefix(args[1], "-") {
+		fmt.Fprintln(stderr, usage)
+		return deploy.ExitInvalid
+	}
+	name := args[1]
+	fs := flag.NewFlagSet("kt volume create", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	node := fs.String("node", "", "worker that holds the volume (required)")
+	wait := fs.Bool("wait", false, "wait until the worker created the volume")
+	timeout := fs.Duration("timeout", 2*time.Minute, "with --wait: stop waiting after this long")
+	o := connFlags(fs)
+	if err := fs.Parse(args[2:]); err != nil {
+		return deploy.ExitInvalid
+	}
+	if *node == "" {
+		fmt.Fprintln(stderr, "--node is required\n"+usage)
+		return deploy.ExitInvalid
+	}
+	c, code := connect(o, stderr)
+	if c == nil {
+		return code
+	}
+	ctx := context.Background()
+	if err := c.JSON(ctx, "POST", "/api/v1/volumes", map[string]string{"name": name, "node": *node}, nil); err != nil {
+		return apiExit(err, stderr)
+	}
+	fmt.Fprintf(stdout, "volume %s requested on node %s\n", name, *node)
+	if !*wait {
+		return 0
+	}
+	deadline := time.Now().Add(*timeout)
+	for {
+		var list struct {
+			Items []struct{ Name, Status string } `json:"items"`
+		}
+		if err := c.JSON(ctx, "GET", "/api/v1/volumes", nil, &list); err != nil {
+			return apiExit(err, stderr)
+		}
+		for _, v := range list.Items {
+			if v.Name == name && v.Status == "Ready" {
+				fmt.Fprintf(stdout, "volume %s ready on node %s\n", name, *node)
+				return 0
+			}
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintf(stderr, "volume %s not created yet after %s: is the worker on %s running? (kt get nodes)\n", name, *timeout, *node)
+			return deploy.ExitTimeout
+		}
+		time.Sleep(volumePoll)
+	}
+}
+
+var volumePoll = time.Second

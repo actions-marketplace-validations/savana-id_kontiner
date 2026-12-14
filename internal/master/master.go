@@ -62,7 +62,7 @@ func OpenAuthority(dataDir string) (*Master, error) {
 		return nil, err
 	}
 	if !existed {
-		return nil, fmt.Errorf("no cluster CA in %s: run `kontiner master init` first", pkiDir(dataDir))
+		return nil, fmt.Errorf("no cluster CA in %s: run `kt master init` first", pkiDir(dataDir))
 	}
 	return &Master{DataDir: dataDir, CA: authority, Tokens: enroll.NewStore(tokensPath(dataDir)), Version: version.Version}, nil
 }

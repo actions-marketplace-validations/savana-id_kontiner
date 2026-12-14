@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/savana-id/kontiner/internal/master"
+	"github.com/savana-id/kontiner/internal/podnet"
 )
 
 // AssignmentList is what a worker runs. FenceEpoch is the node's current
@@ -17,6 +18,22 @@ type AssignmentList struct {
 	FenceEpoch        uint64              `json:"fenceEpoch"`
 	ControlPlaneEpoch int64               `json:"controlPlaneEpoch"`
 	Items             []master.Assignment `json:"items"`
+	// Volumes are the named volumes this node must hold; the worker
+	// creates any it lacks (kt volume create).
+	Volumes []string `json:"volumes"`
+	// Network is this node's instance network: its subnet, the routes to
+	// other workers, internal names, and NodePorts. Absent from an older
+	// master.
+	Network *podnet.Plan `json:"network,omitempty"`
+	// Logs, when set, is where the worker ships every instance's logs.
+	Logs *LogSink `json:"logs,omitempty"`
+}
+
+// LogSink is the Loki the workers ship logs to: the monitoring Box's Loki
+// NodePort, reached on the worker itself (every worker opens every
+// NodePort).
+type LogSink struct {
+	LokiNodePort int `json:"lokiNodePort"`
 }
 
 // InstanceReport carries a worker's instance statuses.
@@ -65,7 +82,24 @@ func (s *Server) nodeAssignments(w http.ResponseWriter, r *http.Request, id Iden
 	if items == nil {
 		items = []master.Assignment{}
 	}
-	writeJSON(w, http.StatusOK, AssignmentList{FenceEpoch: epoch, ControlPlaneEpoch: s.controlPlaneEpoch(), Items: items})
+	vols, err := s.M.NodeVolumeRequests(id.Name)
+	if err != nil {
+		fromError(w, err)
+		return
+	}
+	plan, err := s.M.NetworkPlan(id.Name)
+	if err != nil {
+		fromError(w, err)
+		return
+	}
+	list := AssignmentList{FenceEpoch: epoch, ControlPlaneEpoch: s.controlPlaneEpoch(), Items: items, Volumes: vols, Network: &plan}
+	if port, err := s.M.LokiNodePort(); err != nil {
+		fromError(w, err)
+		return
+	} else if port > 0 {
+		list.Logs = &LogSink{LokiNodePort: port}
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
 func (s *Server) reportInstances(w http.ResponseWriter, r *http.Request, id Identity) {

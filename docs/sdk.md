@@ -21,7 +21,7 @@ Package `github.com/savana-id/kontiner/sdk` adalah client Go publik untuk API Ko
 
 ## Koneksi
 
-API memakai mutual TLS. CA cluster memverifikasi server, dan sertifikat client dari `kontiner master user create NAME --role operator|deployer` mengidentifikasi pemanggil.
+API memakai mutual TLS. CA cluster memverifikasi server, dan sertifikat client dari `kt master user create NAME --role operator|deployer` mengidentifikasi pemanggil.
 
 ```go
 cfg, err := sdk.ConfigFromFiles("https://203.0.113.10:6443", "ca.crt", "client.crt", "client.key")

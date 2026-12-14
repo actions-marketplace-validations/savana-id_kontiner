@@ -66,7 +66,7 @@ func memStr(b int64) string {
 	return fmt.Sprintf("%dMi", (b+mib-1)/mib)
 }
 
-// Format renders statuses as a table for `kontiner` output. "-" is unlimited.
+// Format renders statuses as a table for `kt` output. "-" is unlimited.
 func Format(statuses []Status) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%-20s %-8s %-19s %-19s %-19s %-19s %s\n", "WORKLOAD", "ACTION",

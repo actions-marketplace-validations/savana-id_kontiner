@@ -21,7 +21,7 @@ import (
 )
 
 func runMasterServe(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner master serve", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	listen := fs.String("listen", ":8443", "HTTPS listen address")
@@ -102,10 +102,10 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 // CA key) for an operator, CI pipeline, or Prometheus.
 func runMasterUser(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "create" {
-		fmt.Fprintln(stderr, "Usage: kontiner master user create NAME --role operator|deployer|monitoring --out DIR")
+		fmt.Fprintln(stderr, "Usage: kt master user create NAME --role operator|deployer|monitoring --out DIR")
 		return 2
 	}
-	fs := flag.NewFlagSet("kontiner master user create", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master user create", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	role := fs.String("role", "operator", "operator (people), deployer (CI: apply and its own operations), or monitoring (Prometheus: metrics only)")
@@ -114,7 +114,7 @@ func runMasterUser(args []string, stdout, stderr io.Writer) int {
 	var boxes stringList
 	fs.Var(&boxes, "box", "deployer only: limit the identity to this Box (repeatable; default every Box)")
 	if len(args) < 2 || strings.HasPrefix(args[1], "-") {
-		fmt.Fprintln(stderr, "Usage: kontiner master user create NAME --role operator|deployer|monitoring --out DIR")
+		fmt.Fprintln(stderr, "Usage: kt master user create NAME --role operator|deployer|monitoring --out DIR")
 		return 2
 	}
 	name := args[1]
@@ -136,6 +136,12 @@ func runMasterUser(args []string, stdout, stderr io.Writer) int {
 		*validFor = ca.MaxClientValidity
 		if r == ca.RoleDeployer {
 			*validFor = 30 * 24 * time.Hour // CI identities are short-lived: rotate the secret monthly
+		}
+	}
+	for _, b := range boxes {
+		if master.SystemBox(b) {
+			fmt.Fprintf(stderr, "Box %s is a system Box: only operators may use it, so a deployer cannot be scoped to it\n", b)
+			return 2
 		}
 	}
 	certPEM, keyPEM, err := m.CA.IssueClientFor(name, r, *validFor, boxes...)
@@ -194,12 +200,12 @@ func controllerLoop(ctx context.Context, m *master.Master, every time.Duration, 
 }
 
 func runMasterBackup(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner master backup", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master backup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	out := fs.String("out", "", "backup file to write (mode 0600)")
 	if err := fs.Parse(args); err != nil || *out == "" {
-		fmt.Fprintln(stderr, "Usage: kontiner master backup --out FILE")
+		fmt.Fprintln(stderr, "Usage: kt master backup --out FILE")
 		return 2
 	}
 	tmp := *out + ".tmp"
@@ -225,12 +231,12 @@ func runMasterBackup(args []string, stdout, stderr io.Writer) int {
 }
 
 func runMasterRestore(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner master restore", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
-	from := fs.String("from", "", "backup file written by `kontiner master backup`")
+	from := fs.String("from", "", "backup file written by `kt master backup`")
 	if err := fs.Parse(args); err != nil || *from == "" {
-		fmt.Fprintln(stderr, "Usage: kontiner master restore --from FILE   (with the master stopped)")
+		fmt.Fprintln(stderr, "Usage: kt master restore --from FILE   (with the master stopped)")
 		return 2
 	}
 	f, err := os.Open(*from)

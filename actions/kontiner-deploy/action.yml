@@ -22,7 +22,7 @@ inputs:
     description: Cluster CA certificate (PEM), from a secret.
     required: false
   client-cert:
-    description: Deployer client certificate (PEM) from `kontiner master user create NAME --role deployer`, from a secret.
+    description: Deployer client certificate (PEM) from `kt master user create NAME --role deployer`, from a secret.
     required: false
   client-key:
     description: Deployer client key (PEM), from a secret.

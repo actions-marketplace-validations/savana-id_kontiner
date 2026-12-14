@@ -62,6 +62,7 @@ func TestRejections(t *testing.T) {
 	m := "    - {kind: Workload, name: web}\n"
 	cases := []struct{ name, doc, want string }{
 		{"typo field", box(m) + workload("web", "  replica: 3\n"), "field replica not found"},
+		{"bad user", box(m) + workload("web", "  user: \"redis; rm\"\n"), "user \"redis; rm\" must be"},
 		{"typo in box", head + "kind: Box\nmetadata: {name: app}\nspec: {member: []}\n", "field member not found"},
 		{"bad version", strings.Replace(box(m)+workload("web", ""), "v1alpha1", "v9", 1), "apiVersion must be"},
 		{"bad name", box(m) + strings.Replace(workload("web", ""), "name: web", "name: Web_1", 1), "lowercase DNS label"},
@@ -70,7 +71,7 @@ func TestRejections(t *testing.T) {
 		{"box not first", workload("web", "")[4:] + "---\n" + box(m), "must be the first document"},
 		{"member without doc", box(m+"    - {kind: Service, name: web}\n") + workload("web", ""), "Service/web has no document"},
 		{"doc not member", box(m) + workload("web", "") + workload("api", ""), "Workload/api has a document but is not a member"},
-		{"volume doc", box(m) + "---\n" + head + "kind: Volume\nmetadata: {name: data}\nspec: {}\n" + workload("web", ""), "kontiner volume create"},
+		{"volume doc", box(m) + "---\n" + head + "kind: Volume\nmetadata: {name: data}\nspec: {}\n" + workload("web", ""), "apply creates it"},
 		{"unknown kind", box(m) + "---\n" + head + "kind: Deployment\nmetadata: {name: x}\nspec: {}\n" + workload("web", ""), "unknown kind"},
 		{"duplicate", box(m) + workload("web", "") + workload("web", ""), "duplicate document"},
 		{"image", box(m) + strings.Replace(workload("web", ""), "registry.lab.example/app:1", "UPPER/app", 1), "image"},
@@ -84,10 +85,21 @@ func TestRejections(t *testing.T) {
 		{"hpa fields in manual", box(m) + workload("web", "  scaling: {mode: manual, maxReplicas: 3}\n"), "apply only to scaling mode horizontal"},
 		{"bad mode", box(m) + workload("web", "  scaling: {mode: auto}\n"), "scaling.mode"},
 		{"service ref", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: other, protocol: http, port: 80, targetPort: 8080}\n", `workload "other" is not in this Box`},
+		{"nodePort range", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, type: NodePort, nodePort: 8080}\n", "nodePort 8080 must be 30000-32767"},
+		{"nodePort without type", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, nodePort: 30001}\n", "nodePort needs type: NodePort"},
+		{"service type", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, type: LoadBalancer}\n", "type must be NodePort"},
+		{"nodePort twice", box(m+"    - {kind: Service, name: web}\n    - {kind: Service, name: web2}\n") + workload("web", "") +
+			"---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, type: NodePort, nodePort: 30001}\n" +
+			"---\n" + head + "kind: Service\nmetadata: {name: web2}\nspec: {workload: web, protocol: tcp, port: 81, targetPort: 8081, type: NodePort, nodePort: 30001}\n", "nodePort 30001 is also used by Service"},
 		{"privileged port", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: http, port: 80, targetPort: 80}\n", "privileged"},
 		{"ingress host", box(m+"    - {kind: Service, name: web}\n    - {kind: Ingress, name: web}\n") + workload("web", "") +
 			"---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: http, port: 80, targetPort: 8080}\n" +
 			"---\n" + head + "kind: Ingress\nmetadata: {name: web}\nspec: {host: 'bad host', path: /, service: web, tlsRef: kv/ingress/web}\n", "Ingress"},
+		{"relative file", box(m) + workload("web", "  files: [{path: etc/app.conf, content: x}]\n"), "unique, clean absolute path"},
+		{"dotdot file", box(m) + workload("web", "  files: [{path: /etc/../x, content: x}]\n"), "unique, clean absolute path"},
+		{"duplicate file", box(m) + workload("web", "  files: [{path: /etc/a, content: x}, {path: /etc/a, content: y}]\n"), "unique, clean absolute path"},
+		{"file in volume", box(m+"    - {kind: Volume, name: data}\n") + strings.Replace(workload("web", "  volumes: [{name: data, mountPath: /data}]\n  files: [{path: /data/x.conf, content: x}]\n"), "replicas: 2", "replicas: 1", 1), "inside the mount at /data"},
+		{"files too big", box(m) + workload("web", "  files: [{path: /etc/a, content: '"+strings.Repeat("x", MaxFileBytes+1)+"'}]\n"), "files total"},
 		{"not yaml", "{{{", "document 1"},
 	}
 	for _, c := range cases {

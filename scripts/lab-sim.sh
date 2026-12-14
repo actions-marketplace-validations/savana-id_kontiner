@@ -2,7 +2,7 @@
 # A simulated Kontiner lab for end-to-end tests of apply, the CLI, and the
 # GitHub Action, on any Linux machine or GitHub runner, without root or runc.
 #
-# The control plane is real (`kontiner master serve` with its CA, mTLS API,
+# The control plane is real (`kt master serve` with its CA, mTLS API,
 # operations, and rollout controller). Two worker agents and the ingress
 # agent are simulated with curl against the real worker API: they enroll with
 # a token and CSR, report status, and report every assigned instance as Ready
