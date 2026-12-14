@@ -29,6 +29,9 @@ var (
 	ErrOwnershipConflict = errors.New("move: ownership changed during commit")
 	// ErrDestExists means the destination already has a volume of this name.
 	ErrDestExists = errors.New("move: destination already has this volume")
+	// ErrAborted means an abort was requested before the commit and the move
+	// was rolled back: the source is still the volume.
+	ErrAborted = errors.New("move: aborted before commit")
 )
 
 // Ownership is the authoritative record of which node owns a volume. It lives
@@ -69,7 +72,11 @@ type Mover struct {
 	Repl   Replicator
 	Ver    Verifier
 	Owners store.KV
-	now    func() time.Time
+	// AbortRequested, when set, is checked before every step up to the
+	// commit; true rolls the move back with ErrAborted. After the commit
+	// an abort is no longer possible and is ignored.
+	AbortRequested func() bool
+	now            func() time.Time
 }
 
 // NewMover returns a Mover using the given interfaces.
@@ -139,12 +146,27 @@ func (m *Mover) Move(ctx context.Context, name string, src, dst Store, fromNode,
 		_ = src.Release(name, moveHolder)
 	}
 
+	aborted := func() bool {
+		if m.AbortRequested != nil && m.AbortRequested() {
+			log("abort requested: rolling back")
+			abort()
+			return true
+		}
+		return false
+	}
+	if aborted() {
+		return Ownership{}, ErrAborted
+	}
+
 	log("snapshot source")
 	if err := m.Snap.Snapshot(ctx, src.Path(name), snapPath); err != nil {
 		abort()
 		return Ownership{}, fmt.Errorf("snapshot: %w", err)
 	}
 
+	if aborted() {
+		return Ownership{}, ErrAborted
+	}
 	log("replicate to destination")
 	if err := os.MkdirAll(filepath.Join(dst.root, name), 0o700); err != nil {
 		abort()
@@ -155,6 +177,9 @@ func (m *Mover) Move(ctx context.Context, name string, src, dst Store, fromNode,
 		return Ownership{}, fmt.Errorf("replicate: %w", err)
 	}
 
+	if aborted() {
+		return Ownership{}, ErrAborted
+	}
 	log("verify")
 	srcDigest, err := m.Ver.Digest(ctx, snapPath)
 	if err != nil {
@@ -171,6 +196,9 @@ func (m *Mover) Move(ctx context.Context, name string, src, dst Store, fromNode,
 		return Ownership{}, ErrVerifyMismatch
 	}
 
+	if aborted() {
+		return Ownership{}, ErrAborted
+	}
 	log("commit")
 	// Promote staging to the live destination data dir and write its metadata.
 	if err := os.Rename(staging, dst.Path(name)); err != nil {
@@ -178,7 +206,7 @@ func (m *Mover) Move(ctx context.Context, name string, src, dst Store, fromNode,
 		return Ownership{}, fmt.Errorf("promote staging: %w", err)
 	}
 	newGen := owner.Generation + 1
-	dstMeta := Volume{Name: name, ID: srcMeta.ID, OwnerNode: toNode, Generation: newGen, CreatedAt: srcMeta.CreatedAt}
+	dstMeta := Volume{Name: name, ID: srcMeta.ID, OwnerNode: toNode, Generation: newGen, CreatedAt: srcMeta.CreatedAt, PendingMove: opID}
 	if err := dst.writeMeta(dstMeta); err != nil {
 		abort()
 		return Ownership{}, err
@@ -214,6 +242,11 @@ func (m *Mover) Move(ctx context.Context, name string, src, dst Store, fromNode,
 
 	// Committed: destination owns the volume. Release the move hold, then remove
 	// the source. Source removal is idempotent, so reconciliation can finish it.
+	dstMeta.PendingMove = ""
+	if err := dst.writeMeta(dstMeta); err != nil {
+		// Committed regardless; ReconcileMoves confirms it from the record.
+		log("destination confirmation deferred: " + err.Error())
+	}
 	log("remove source")
 	_ = m.Snap.DeleteSnapshot(ctx, snapPath)
 	_ = src.Release(name, moveHolder)

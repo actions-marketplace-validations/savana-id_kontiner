@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/savana-id/kontiner/internal/cluster"
@@ -115,5 +116,20 @@ func TestScheduleVolumeLocalityPins(t *testing.T) {
 	res := Schedule(req, 1, nodes)
 	if len(res.Placements) != 1 || res.Placements[0] != "b" {
 		t.Errorf("stateful replica should pin to node b: %v", res.Placements)
+	}
+}
+
+// A moved volume's ownership record overrides the copies nodes report: a
+// stale copy left on another node must not attract the replica.
+func TestFitVolumeOwnerPins(t *testing.T) {
+	a, b := node("a", 4000, 8<<30), node("b", 4000, 8<<30)
+	a.Volumes, b.Volumes = []string{"data"}, []string{"data"}
+	req := Request{Resources: cluster.Resources{CPUMillis: 100}, RequiredVolumes: []string{"data"},
+		VolumeOwners: map[string]string{"data": "b"}}
+	if ok, why := Fit(a, req); ok || !strings.Contains(why, "owned by b") {
+		t.Errorf("stale copy on a accepted: %v %q", ok, why)
+	}
+	if ok, why := Fit(b, req); !ok {
+		t.Errorf("owner refused: %q", why)
 	}
 }

@@ -108,6 +108,55 @@ func (r *NodeRegistry) Heartbeat(name string, t time.Time) (Node, error) {
 	return r.update(name, func(n *Node) error { n.LastHeartbeat = t.UTC(); return nil })
 }
 
+// SetAgentVersion records the version the worker agent reports.
+func (r *NodeRegistry) SetAgentVersion(name, v string) (Node, error) {
+	return r.update(name, func(n *Node) error { n.AgentVersion = v; return nil })
+}
+
+// Report is one periodic worker status report.
+type Report struct {
+	FenceEpoch    uint64 // the fencing token the agent holds
+	AgentVersion  string
+	Address       string
+	FreeDiskBytes int64
+	DiskPressure  bool
+	At            time.Time
+	// Incompatible cordons the node in the same write (version skew).
+	Incompatible bool
+}
+
+// ErrFenced means the node is fenced or presented a stale fence epoch.
+var ErrFenced = errors.New("cluster: node is fenced or its fence epoch is stale")
+
+// ApplyReport validates the fencing token and records version, disk state,
+// and heartbeat in a single compare-and-swap, so a report can never land
+// after the node was fenced.
+func (r *NodeRegistry) ApplyReport(name string, rep Report) (Node, error) {
+	return r.update(name, func(n *Node) error {
+		if !n.ValidToken(rep.FenceEpoch) {
+			return ErrFenced
+		}
+		n.AgentVersion = rep.AgentVersion
+		if rep.Address != "" {
+			n.Address = rep.Address
+		}
+		n.FreeDiskBytes, n.DiskPressure = rep.FreeDiskBytes, rep.DiskPressure
+		n.LastHeartbeat = rep.At.UTC()
+		if rep.Incompatible {
+			n.Cordoned = true
+		}
+		return nil
+	})
+}
+
+// ReportDisk records the worker's free disk and disk-pressure state.
+func (r *NodeRegistry) ReportDisk(name string, freeBytes int64, pressure bool) (Node, error) {
+	return r.update(name, func(n *Node) error {
+		n.FreeDiskBytes, n.DiskPressure = freeBytes, pressure
+		return nil
+	})
+}
+
 // Fence isolates a suspected-failed node: it bumps the fence epoch (invalidating
 // the node's token) and marks it fenced and unschedulable, and records the
 // instances and volumes that must be proven stopped before any takeover. It is
@@ -153,6 +202,8 @@ func (r *NodeRegistry) Unfence(name string, ev StopEvidence) (Node, error) {
 		}
 		n.Fenced = false
 		n.FenceInfo = nil
+		n.StopProof = &StopProof{Epoch: fi.Epoch, Method: ev.Method,
+			Instances: ev.StoppedInstances, Volumes: ev.UnmountedVolumes}
 		// Cordon is intentionally left set; reconciliation uncordons.
 		return nil
 	})

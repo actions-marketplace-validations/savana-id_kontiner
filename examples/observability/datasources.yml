@@ -1,0 +1,17 @@
+apiVersion: 1
+datasources:
+  - name: Kontiner Prometheus
+    uid: kontiner-prometheus
+    type: prometheus
+    access: proxy
+    url: $KONTINER_PROMETHEUS_URL
+    isDefault: true
+    editable: false
+    version: 1
+  - name: Kontiner Loki
+    uid: kontiner-loki
+    type: loki
+    access: proxy
+    url: $KONTINER_LOKI_URL
+    editable: false
+    version: 1

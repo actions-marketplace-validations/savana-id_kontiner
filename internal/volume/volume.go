@@ -32,6 +32,10 @@ type Volume struct {
 	OwnerNode  string    `json:"ownerNode"`
 	Generation uint64    `json:"generation"`
 	CreatedAt  time.Time `json:"createdAt"`
+	// PendingMove names the move that received this copy while its
+	// ownership commit is not yet confirmed. Such a copy was never the
+	// volume: if the commit did not apply it is removed.
+	PendingMove string `json:"pendingMove,omitempty"`
 }
 
 // nameRE allows DNS-label-like names so a volume name is safe as a path element.
@@ -168,4 +172,26 @@ func (s Store) writeMeta(v Volume) error {
 		return err
 	}
 	return os.WriteFile(s.metaPath(v.Name), append(b, '\n'), 0o600)
+}
+
+// ValidName reports whether name is a valid volume name.
+func ValidName(name string) bool { return nameRE.MatchString(name) }
+
+// Names lists the volume directories in the store, including incomplete
+// ones (a destination mid-move), sorted.
+func (s Store) Names() ([]string, error) {
+	entries, err := os.ReadDir(s.root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() && nameRE.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
 }

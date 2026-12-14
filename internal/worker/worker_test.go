@@ -112,3 +112,27 @@ func TestAgentRunStopsOnContextCancel(t *testing.T) {
 		t.Errorf("expected ready and stopping logs, got:\n%s", log.String())
 	}
 }
+
+// ext4Prober is compliant except that the data dir is on ext4.
+type ext4Prober struct{ okProber }
+
+func (ext4Prober) FSType(string) (int64, error) { return 0xEF53, nil }
+
+func TestAllowNonBtrfsOnlyDowngradesBtrfs(t *testing.T) {
+	if _, _, err := Bootstrap(ext4Prober{}, Config{DataDir: t.TempDir()}); err == nil {
+		t.Fatal("ext4 data dir accepted without AllowNonBtrfs")
+	}
+	_, results, err := Bootstrap(ext4Prober{}, Config{DataDir: t.TempDir(), AllowNonBtrfs: true})
+	if err != nil {
+		t.Fatalf("AllowNonBtrfs: %v", err)
+	}
+	for _, r := range results {
+		if r.Name == "btrfs" && (r.Status != preflight.Warn || !strings.Contains(r.Detail, "allow-non-btrfs")) {
+			t.Errorf("btrfs result = %+v", r)
+		}
+	}
+	// Other failures still abort.
+	if _, _, err := Bootstrap(noRuncProber{}, Config{DataDir: t.TempDir(), AllowNonBtrfs: true}); err == nil {
+		t.Error("missing runc accepted with AllowNonBtrfs")
+	}
+}
