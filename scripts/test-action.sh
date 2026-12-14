@@ -29,6 +29,8 @@ scripts/lab-sim.sh start "$work/lab" "$work/mirror/kontiner-linux-$arch" "$port"
 # shellcheck disable=SC1091
 source "$work/lab/lab.env"
 cp examples/github-actions/box.yaml "$work/box.yaml"
+grep -q 'image: registry.lab.example/hello:1.0$' "$work/box.yaml" ||
+	fail "examples/github-actions/box.yaml was modified (expected image hello:1.0): restore it before running this suite"
 unset GH_TOKEN GITHUB_TOKEN KONTINER_CONFIG 2>/dev/null || true
 export KONTINER_TRUSTED_FILE_MIRROR=true
 # No run may leave binaries behind in RUNNER_TEMP.
