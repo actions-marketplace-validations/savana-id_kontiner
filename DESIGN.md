@@ -40,7 +40,9 @@ flowchart LR
 | etcd | Menyimpan desired state, revisi, penempatan, kepemilikan volume, status operasi, dan versi rute. Observasi yang berubah cepat diringkas agar tidak membebani etcd. |
 | Worker | Menjalankan runtime, mengatur cgroup dan jaringan, menarik image, memasang volume, menjalankan init, dan melaporkan status, metrik, serta endpoint. |
 | Worker ingress | Mengelola konfigurasi NGINX, TLS, dan trafik langsung ke worker aplikasi. Peran ingress dapat digabung dengan worker aplikasi pada cluster awal. |
-| Vault, registry, dan penyimpanan backup | Layanan infrastruktur dengan data dan prosedur startup mandiri agar cluster dapat dipulihkan dari kondisi kosong. |
+| Vault, registry, penyimpanan backup, dan stack observability | Layanan infrastruktur dengan data dan prosedur startup mandiri agar cluster dapat dipulihkan dari kondisi kosong. Prometheus menyimpan metrik, Grafana Loki menyimpan log, dan Grafana menyajikan dashboard bawaan, masing-masing dengan retensi mandiri. Semua layanan ini dijalankan sebagai container OCI, bukan paket pada host. |
+
+Semua dependensi dijalankan sebagai container OCI, bukan paket pada host. Dependensi fondasi — etcd, API master, registry, dan Vault — dimulai sebagai container bootstrap yang dikelola langsung oleh agent dari image cache lokal sebelum control plane tersedia, memakai volume Btrfs bernama untuk datanya. Setelah control plane berjalan, layanan lain — Prometheus, Loki, Grafana, dan NGINX ingress — dideploy dan dikelola sebagai Box Kontiner biasa. Setiap layanan infrastruktur menyimpan state pada volume bernama dengan prosedur startup mandiri agar cluster dapat dipulihkan dari kondisi kosong, dan di-pin ke worker yang sesuai memakai label dan penempatan.
 
 Worker membuka koneksi mTLS ke API dan hanya membaca assignment serta mengirim status miliknya. Assignment membawa ID workload dan instance, revisi, generasi penempatan, image digest, resource, dan referensi volume serta Vault. Controller mengabaikan status dari generasi lama. Gunakan transaksi compare-and-swap etcd untuk mutasi yang berkonflik, dan simpan kemajuan operasi sebelum berpindah fase. Setelah koneksi terputus, worker mengambil snapshot assignment terbaru lalu kembali mengikuti perubahan. [API etcd](https://etcd.io/docs/v3.6/learning/api/)
 
@@ -50,6 +52,7 @@ Scheduler mempertimbangkan resource request, arsitektur CPU, label, status drain
 
 | Objek | Identitas dan kegunaan |
 | --- | --- |
+| Box | Bundel bernama ber-ID stabil yang mengelompokkan beberapa objek (Volume, Workload, Service, Ingress) sebagai satu unit deploy. Revisi box mencatat daftar anggota beserta revisi masing-masing sehingga bundel dapat di-apply, di-rollback, dan dihapus bersama. |
 | Workload | Nama dan ID stabil, jumlah replika, strategi rollout, referensi volume, serta konfigurasi scaling. |
 | Revision | Snapshot konfigurasi deployment, termasuk image digest dan profil init yang telah di-resolve. |
 | Instance | Satu eksekusi workload dengan ID unik, worker, generasi, root filesystem, namespace, cgroup, dan endpoint. |
@@ -62,6 +65,7 @@ Scheduler mempertimbangkan resource request, arsitektur CPU, label, status drain
 - **Restart.** Keluarkan endpoint dari NGINX dan lakukan drain. Hentikan proses, konfirmasi cgroup kosong, lepas mount, lalu hapus instance. Buat instance dengan ID baru dari revisi yang sama, pasang kembali volume, ambil konfigurasi Vault, jalankan init, lalu publikasikan endpoint ketika ready.
 - **Stop dan start.** Stop menyimpan desired state berhenti dan menghapus instance. Start membangun instance baru dari spec yang tersimpan.
 - **Delete.** Hapus workload dan rute. Volume memiliki siklus hidup sendiri dan penghapusannya menggunakan perintah eksplisit.
+- **Box.** Apply box membuat revisi box yang mencatat anggota dan revisi tiap objek, lalu menjalankan rollout dalam urutan Volume, Workload, Service, Ingress dan menunggu readiness anggota sebelum lanjut. Rollback box mengembalikan seluruh anggota ke revisi box sebelumnya sebagai satu operasi, mengikuti aturan rollout per objek. Delete box menghapus Workload, Service, dan Ingress anggota, sedangkan Volume tetap mengikuti siklus hidupnya sendiri dan dilepas dari box tanpa terhapus. Setiap objek tetap dapat dilihat dan dipantau sendiri, tetapi box menjadi satuan apply; mutasi langsung pada anggota milik box ditolak kecuali melalui apply atau rollback box agar revisi box dan revisi anggota tetap selaras.
 - **Probe.** Startup probe memberi waktu untuk inisialisasi. Readiness mengatur keikutsertaan dalam Service. Liveness yang gagal berulang memicu penggantian instance dengan backoff. Daftar workload membedakan replika desired, running, dan ready.
 
 ## Runtime, image hub, dan batas akses
@@ -120,6 +124,17 @@ Rekomendasi vertikal mempertimbangkan penggunaan berkelanjutan, puncak memori, t
 
 ```yaml
 apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: notes
+spec:
+  members:
+    - { kind: Volume, name: notes-data }
+    - { kind: Workload, name: notes }
+    - { kind: Service, name: notes }
+    - { kind: Ingress, name: notes }
+---
+apiVersion: kontiner.io/v1alpha1
 kind: Workload
 metadata:
   name: notes
@@ -167,6 +182,8 @@ kontiner login --context lab
 kontiner volume create notes-data --node worker-a
 kontiner apply -f notes.yaml --dry-run
 kontiner apply -f notes.yaml --wait
+kontiner get boxes
+kontiner describe box notes
 kontiner get workloads
 kontiner describe workload notes
 kontiner logs notes --phase init
@@ -174,9 +191,11 @@ kontiner restart notes --wait
 kontiner move notes --to worker-b --wait
 kontiner recommend resources notes
 kontiner volume backup notes-data --wait
+kontiner rollback box notes --wait
+kontiner delete box notes
 ```
 
-Mutasi mengembalikan ID operasi. `--wait` menunggu hasil, dan timeout CLI tidak membatalkan operasi. Gunakan `kontiner operation wait OP_ID` untuk melanjutkan pemantauan. Rekomendasi resource diterapkan dengan `kontiner resize notes --recommendation REC_ID --wait`. `get` dan `describe` menyediakan keluaran `-o json`. API memakai kunci idempotensi untuk retry mutasi dan mengembalikan konflik jika operasi pada workload atau volume sedang berlangsung.
+Apply dan rollback box mengembalikan satu ID operasi yang mengagregasi operasi tiap anggota; status box melaporkan kemajuan dan alasan gagal per anggota. Mutasi mengembalikan ID operasi. `--wait` menunggu hasil, dan timeout CLI tidak membatalkan operasi. Gunakan `kontiner operation wait OP_ID` untuk melanjutkan pemantauan. Rekomendasi resource diterapkan dengan `kontiner resize notes --recommendation REC_ID --wait`. `get` dan `describe` menyediakan keluaran `-o json`. API memakai kunci idempotensi untuk retry mutasi dan mengembalikan konflik jika operasi pada workload atau volume sedang berlangsung.
 
 ## Kegagalan, observabilitas, dan upgrade
 
@@ -188,7 +207,7 @@ Mutasi mengembalikan ID operasi. `--wait` menunggu hasil, dan timeout CLI tidak 
 | Ingress gagal | Workload tetap berjalan. Pada topologi satu ingress, alamat layanan menunggu pemulihan proxy. |
 | Disk menipis | Hentikan placement dan staging baru, laporkan tekanan disk, dan bersihkan cache yang tidak direferensikan. Volume aktif dan backup yang masih dalam retensi dilindungi. |
 
-Expose metrik node, penempatan tertunda, probe gagal, restart, disk, volume move, dan generasi ingress. Kaitkan event dan log dengan workload ID, instance ID, serta operation ID. Sediakan pemeriksaan kompatibilitas master/worker dan versi skema manifest. Uji restore backup sebelum upgrade control plane. Upgrade worker melalui cordon dan drain, satu node setiap kali, dengan pengecekan kapasitas untuk pengganti.
+Expose metrik node, penempatan tertunda, probe gagal, restart, disk, volume move, dan generasi ingress. Prometheus sebagai layanan infrastruktur men-scrape endpoint metrik master, worker, agent, dan NGINX melalui discovery target dari API. Metrik domain diekspos oleh exporter Kontiner bawaan pada master dan agent dalam format Prometheus, melengkapi metrik node dan container standar, dengan label domain (workload, instance, volume, box, revisi, operation, dan worker) agar selaras dengan dashboard bawaan dan korelasi log. Grafana menyatukan metrik Prometheus dan log Loki, dengan dashboard bawaan yang di-provision saat startup untuk cluster dan node, workload dan instance, volume serta move, Service/Ingress dan NGINX, scaling/HPA, dan control plane (etcd dan API). Kaitkan event dan log dengan workload ID, instance ID, serta operation ID. Kirim log ke Grafana Loki sebagai layanan infrastruktur dengan label workload, instance, worker, box, revisi, dan operation ID; stdout/stderr lokal tetap tersedia lewat `kontiner logs` saat Loki tidak terjangkau, dan nilai secret tidak boleh masuk log. Sediakan pemeriksaan kompatibilitas master/worker dan versi skema manifest. Uji restore backup sebelum upgrade control plane. Upgrade worker melalui cordon dan drain, satu node setiap kali, dengan pengecekan kapasitas untuk pengganti.
 
 ## Tahapan implementasi dan kriteria penerimaan
 

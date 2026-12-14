@@ -1,6 +1,6 @@
 # Kontiner
 
-Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md) dan [daftar tugas](tasks.md).
+Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md), [panduan operator](docs/README.md), dan [daftar tugas](tasks.md).
 
 ## Mulai pengembangan
 
