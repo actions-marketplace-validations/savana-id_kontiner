@@ -9,7 +9,12 @@
 //	GET  /api/v1/nodes/{name}              operator
 //	POST /api/v1/nodes/{name}/cordon       operator
 //	POST /api/v1/nodes/{name}/uncordon     operator
-//	POST /api/v1/nodes/{name}/drain        operator
+//	POST /api/v1/nodes/{name}/drain        operator                   cordon, move stateless instances away
+//	GET  /api/v1/nodes/{name}/drain        operator                   what is left on the node
+//	POST /api/v1/nodes/{name}/fence        operator                   isolate a suspected-failed node
+//	POST /api/v1/nodes/{name}/unfence      operator                   with stop evidence (stays cordoned)
+//	GET  /api/v1/restore-hold              operator                   hold after a control-plane restore
+//	POST /api/v1/restore-hold/release      operator                   lift it (force: despite conflicts)
 //	POST /api/v1/enrollment-tokens         operator                   issue a join token
 //	GET  /api/v1/operations/{id}           operator
 //	GET  /api/v1/nodes/{name}/assignments  worker (own node, unfenced) what to run
@@ -122,9 +127,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/nodes/{name}", s.require(s.getNode, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/cordon", s.require(s.nodeAction(s.M.Nodes.Cordon), ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/uncordon", s.require(s.nodeAction(s.M.Nodes.Uncordon), ca.RoleOperator))
-	mux.HandleFunc("POST /api/v1/nodes/{name}/drain", s.require(s.nodeAction(func(n string) (cluster.Node, error) {
-		return s.M.Nodes.SetDrain(n, true)
-	}), ca.RoleOperator))
+	s.nodeOpRoutes(mux)
 	mux.HandleFunc("POST /api/v1/enrollment-tokens", s.require(s.createToken, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/operations/{id}", s.requireID(s.getOperation, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/nodes/{name}/assignments", s.requireID(s.nodeAssignments, ca.RoleWorker))
@@ -364,6 +367,9 @@ type StatusReport struct {
 	// Volumes are the named volumes on the worker. Absent (an older agent)
 	// keeps what the master recorded; an empty list means none.
 	Volumes []string `json:"volumes"`
+	// Features are the protocol features the agent supports (see
+	// cluster.FeatureRestoreHold).
+	Features []string `json:"features,omitempty"`
 }
 
 func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, id Identity) {
@@ -380,7 +386,7 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	n, err := s.M.ReportStatus(name, cluster.Report{FenceEpoch: rep.FenceEpoch, AgentVersion: rep.AgentVersion, Address: rep.Address,
-		FreeDiskBytes: rep.FreeDiskBytes, DiskPressure: rep.DiskPressure, At: s.now(), Volumes: rep.Volumes})
+		FreeDiskBytes: rep.FreeDiskBytes, DiskPressure: rep.DiskPressure, At: s.now(), Volumes: rep.Volumes, Features: rep.Features})
 	if err != nil {
 		fromError(w, err)
 		return

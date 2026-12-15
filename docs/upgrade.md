@@ -46,13 +46,14 @@ diperlukan untuk worker yang belum join. [Instal master](../README.md#instal-mas
    kapasitas dulu. Jangan memulai drain yang tidak bisa diselesaikan.
 2. **Cordon:** `kt node cordon w1`. Tidak ada placement baru, dan
    instance yang berjalan tetap hidup.
-3. **Drain:** `kt node drain w1`. Replika stateless diganti di node
-   lain (pengganti ready dulu, baru yang lama berhenti). Volume stateful
-   ditampilkan dan dipindahkan dengan `kt move` atau dibiarkan bila
-   downtime singkat dapat diterima.
+3. **Drain:** `kt node drain w1 --wait`. Replika stateless diganti di
+   node lain (pengganti ready dulu, baru yang lama berhenti). Instance
+   bervolume tetap di node ini bersama datanya dan ditampilkan sebagai
+   *blocked*: biarkan bila downtime singkat saat restart agent dapat
+   diterima. Pemindahan volume lewat CLI menyusul di KON-2.5.
 4. **Upgrade binary** dan restart agent. Agent melaporkan versinya saat
    tersambung ulang. Jika ditolak, perbaiki versinya dan jangan uncordon.
-5. **Verifikasi:** `kt version` di host, `kt describe node w1`,
+5. **Verifikasi:** `kt version` di host, `kt get nodes`,
    preflight lulus, dan metrik `kontiner_agent_up` bernilai 1 di dashboard
    cluster.
 6. **Uncordon:** `kt node uncordon w1`. Tunggu workload stabil

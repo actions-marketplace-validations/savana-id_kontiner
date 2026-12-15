@@ -243,9 +243,10 @@ func runMasterRestore(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	from := fs.String("from", "", "backup file written by `kt master backup`")
+	force := fs.Bool("force", false, "restore even if the backup records workers that cannot honour the restore hold")
 	storeOpts := etcdFlags(fs)
 	if err := fs.Parse(args); err != nil || *from == "" {
-		fmt.Fprintln(stderr, "Usage: kt master restore --from FILE   (with the master stopped)")
+		fmt.Fprintln(stderr, "Usage: kt master restore --from FILE [--force]   (with the master stopped)")
 		return 2
 	}
 	so, err := storeOpts()
@@ -259,12 +260,13 @@ func runMasterRestore(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer f.Close()
-	epoch, err := master.RestoreWith(*dataDir, so, f)
+	epoch, err := master.RestoreChecked(*dataDir, so, f, master.RestoreOptions{Force: *force})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "state restored; control-plane epoch is now %d. Workers must re-sync before new placements.\n", epoch)
+	fmt.Fprintf(stdout, "state restored; control-plane epoch is now %d.\n", epoch)
+	fmt.Fprintln(stdout, "Restore hold: workloads with volumes stay stopped and no volume copy is deleted until every worker has resynced and reported its copies. Start the master, then follow it with `kt restore status`.")
 	return 0
 }
 
