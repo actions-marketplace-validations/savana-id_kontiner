@@ -35,6 +35,7 @@ spec:
 
 func TestApplyBoxRevisionsAndLock(t *testing.T) {
 	m, _ := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	r1, err := m.ApplyBox(bundle(t, "registry.lab.example/web:1"), "k1", "ops/alice")
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +78,7 @@ func TestApplyBoxRevisionsAndLock(t *testing.T) {
 	// Survives a restart.
 	m.Close()
 	m2, _ := Bootstrap(m.DataDir)
+	t.Cleanup(func() { m2.Close() })
 	if rec, err := m2.GetBox("web"); err != nil || rec.Revision != 2 || rec.Bundle.Workloads[0].Spec.Image != "registry.lab.example/web:2" {
 		t.Errorf("after restart: %+v %v", rec, err)
 	}
@@ -84,6 +86,7 @@ func TestApplyBoxRevisionsAndLock(t *testing.T) {
 
 func TestApplyIdempotencyBoundToPayloadAndCaller(t *testing.T) {
 	m, _ := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	r1, err := m.ApplyBox(bundle(t, "registry.lab.example/web:1"), "k", "deployers/ci")
 	if err != nil {
 		t.Fatal(err)
@@ -102,6 +105,7 @@ func TestApplyIdempotencyBoundToPayloadAndCaller(t *testing.T) {
 
 func TestApplyBindsRevisionToOperation(t *testing.T) {
 	m, _ := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	r1, _ := m.ApplyBox(bundle(t, "registry.lab.example/web:1"), "", "c")
 	m.AbortOperation(r1.Operation.ID, "x")
 	m.ApplyBox(bundle(t, "registry.lab.example/web:2"), "", "c")
@@ -114,6 +118,7 @@ func TestApplyBindsRevisionToOperation(t *testing.T) {
 
 func TestApplyRecoversFromPartialWrites(t *testing.T) {
 	m, _ := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	// Crash after the history write of revision 1, before the Box record.
 	m.KV.Put(boxRevKey("web", 1), []byte(`{"name":"web","revision":1,"digest":"orphan"}`), 0)
 	r, err := m.ApplyBox(bundle(t, "registry.lab.example/web:1"), "", "c")
@@ -148,6 +153,7 @@ func TestApplyRecoversFromPartialWrites(t *testing.T) {
 func TestOfflineCommandsWhileServing(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -52,6 +52,7 @@ func (l *lab) ip(node, id string) string {
 
 func newLab(t *testing.T, nodes ...cluster.Node) *lab {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,6 +42,7 @@ func TestMigrateFileStateIntoEtcd(t *testing.T) {
 	dir := t.TempDir()
 	writeFileState(t, dir)
 	m, err := Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +61,7 @@ func TestMigrateFileStateIntoEtcd(t *testing.T) {
 	}
 	// Starting again does not touch etcd's state.
 	m, err = Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +89,7 @@ func TestMigrateResumesAfterCrash(t *testing.T) {
 	os.WriteFile(statePath(dir)+".migrating", nil, 0o600)
 
 	m, err := Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

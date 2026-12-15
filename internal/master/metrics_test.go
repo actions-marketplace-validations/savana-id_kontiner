@@ -16,6 +16,7 @@ import (
 
 func TestMetricsHandlerReportsStoreStateAndTargets(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +62,7 @@ func TestMetricsHandlerReportsStoreStateAndTargets(t *testing.T) {
 
 func TestMetricsHandlerReportsHPAStatus(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +99,7 @@ func TestMetricsHandlerReportsHPAStatus(t *testing.T) {
 
 func TestMetricsHandlerReportsVerticalRecommendations(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

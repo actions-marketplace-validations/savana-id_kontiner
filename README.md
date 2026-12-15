@@ -172,22 +172,132 @@ Setiap merge ke `main` yang mengubah kode menjadi rilis setelah CI lulus (`.gith
 
 ## Deploy dari GitHub Actions
 
-Salin [contoh workflow](examples/github-actions/deploy.yml) ke `.github/workflows/deploy.yml` di repo aplikasi dan simpan manifest Box di `deploy/box.yaml`. Workflow deploy saat ada push ke `main`. Image di manifest harus sudah tersedia di registry yang dapat diakses node Kontiner.
+Action **Kontiner Deploy** menjalankan `kt apply -f <manifest> --wait` dari
+workflow GitHub: mengunduh `kt` dari rilis yang dipilih, memverifikasinya
+dengan `SHA256SUMS`, apply manifest Box, menunggu rollout, lalu mengisi
+output dan ringkasan job.
 
-```yaml
-- uses: savana-id/kontiner/actions/kontiner-deploy@v0.1.0
-  with:
-    kontiner-version: v0.1.0
-    manifest: deploy/box.yaml
-    server: ${{ secrets.KONTINER_SERVER }}
-    ca-cert: ${{ secrets.KONTINER_CA_CERT }}
-    client-cert: ${{ secrets.KONTINER_CLIENT_CERT }}
-    client-key: ${{ secrets.KONTINER_CLIENT_KEY }}
+### 1. Yang perlu disiapkan
+
+| Yang dibutuhkan | Dari mana |
+| --- | --- |
+| API Kontiner yang bisa dijangkau runner lewat HTTPS | Runner GitHub (`ubuntu-latest`) butuh alamat publik. Untuk API privat, pakai runner self-hosted di jaringan cluster. |
+| Manifest Box di repo aplikasi, misalnya `deploy/box.yaml` | [docs/deploy-box.md](docs/deploy-box.md) |
+| Image yang sudah di-push ke registry yang bisa diakses worker | Build dan push di job sebelumnya |
+| Identitas deployer (sertifikat klien) | Diterbitkan di host master, lihat langkah 2 |
+
+### 2. Terbitkan identitas deployer
+
+Jalankan di host master. Ganti `hello` dengan nama Box.
+
+```sh
+sudo /usr/local/bin/kt master user create github-ci-hello \
+  --role deployer --box hello --valid-for 720h \
+  --data-dir /var/lib/kontiner-master --out ci/
 ```
 
-Runner harus dapat menjangkau API Kontiner melalui HTTPS. Simpan URL dan sertifikat deployer yang dibatasi ke Box tujuan sebagai secret di environment GitHub Actions. Untuk API internal, gunakan runner self-hosted di jaringan cluster. [Panduan deploy dari CI](docs/deploy-box.md#deploy-dari-ci)
+Perintah ini menulis `ci/ca.crt`, `ci/client.crt`, dan `ci/client.key`.
+`--box` membatasi identitas ke Box itu saja. Peran deployer bisa apply,
+rollback, mengubah workload (scale/env), melihat Box, serta melihat dan
+membatalkan operasinya sendiri; tidak bisa mengelola node, secret, atau
+identitas.
 
-Setelah tag `v1` dipromosikan ke rilis yang memuat action di root, workflow dapat memakai `uses: savana-id/kontiner@v1`. `kontiner-version` tetap memilih versi binary secara eksplisit. [Panduan publikasi ke Marketplace](docs/deploy-box.md#merilis-action-ke-marketplace)
+### 3. Simpan sebagai secret GitHub
+
+Di repo aplikasi: **Settings → Environments → New environment** (misalnya
+`production`), lalu tambahkan empat secret ini:
+
+| Secret | Isi |
+| --- | --- |
+| `KONTINER_SERVER` | URL API, misalnya `https://kontiner.example.com:8443` atau `https://203.0.113.10:9443` |
+| `KONTINER_CA_CERT` | isi `ci/ca.crt` |
+| `KONTINER_CLIENT_CERT` | isi `ci/client.crt` |
+| `KONTINER_CLIENT_KEY` | isi `ci/client.key` |
+
+Atau dengan `gh` CLI:
+
+```sh
+gh secret set KONTINER_SERVER --env production --body https://kontiner.example.com:8443
+gh secret set KONTINER_CA_CERT --env production < ci/ca.crt
+gh secret set KONTINER_CLIENT_CERT --env production < ci/client.crt
+gh secret set KONTINER_CLIENT_KEY --env production < ci/client.key
+rm -rf ci/   # jangan simpan kunci di disk lebih lama dari perlu
+```
+
+Host di `KONTINER_SERVER` harus tercantum di sertifikat server API: nama atau
+IP dari `--advertise` master. Sertifikat deployer kedaluwarsa sesuai
+`--valid-for`. Terbitkan ulang lalu perbarui `KONTINER_CLIENT_CERT` dan
+`KONTINER_CLIENT_KEY` sebelum tanggal itu.
+
+### 4. Workflow
+
+Simpan sebagai `.github/workflows/deploy.yml` di repo aplikasi
+(juga ada di [examples/github-actions/deploy.yml](examples/github-actions/deploy.yml)):
+
+```yaml
+name: Deploy
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:            # satu deploy per Box; push berikutnya menunggu
+  group: deploy-hello
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+      - id: deploy
+        uses: savana-id/kontiner@v0.1.2
+        with:
+          kontiner-version: v0.1.2
+          manifest: deploy/box.yaml
+          server: ${{ secrets.KONTINER_SERVER }}
+          ca-cert: ${{ secrets.KONTINER_CA_CERT }}
+          client-cert: ${{ secrets.KONTINER_CLIENT_CERT }}
+          client-key: ${{ secrets.KONTINER_CLIENT_KEY }}
+          timeout: 10m
+      - if: always()
+        run: echo "Box ${{ steps.deploy.outputs.box }}: ${{ steps.deploy.outputs.status }} (${{ steps.deploy.outputs.operation-id }})"
+```
+
+`savana-id/kontiner@v0.1.2` adalah action di root repo, sama seperti di
+Marketplace; rilis sebelum `v0.1.2` hanya punya path
+`savana-id/kontiner/actions/kontiner-deploy@<tag>`. Tag `@v1` baru bisa
+dipakai setelah dipromosikan (`promote-action.yml`). Untuk versi action yang
+benar-benar tetap, pin ke SHA commit: `savana-id/kontiner@<sha40> # v0.1.2`.
+
+### Input
+
+| Input | Wajib | Default | Keterangan |
+| --- | --- | --- | --- |
+| `manifest` | ya | | Path manifest Box, relatif ke workspace |
+| `kontiner-version` | ya | | Rilis `kt` yang dijalankan, misalnya `v0.1.2`. `latest` ditolak agar deploy bisa direproduksi. Harus kompatibel dengan versi master. |
+| `server` | ya, kecuali pakai `context` | | URL `https://` API Kontiner |
+| `ca-cert` | bersama `server` | | PEM CA cluster |
+| `client-cert` | bersama `server` | | PEM sertifikat deployer |
+| `client-key` | bersama `server` | | PEM kunci deployer |
+| `context` | tidak | | Nama context `kt` yang sudah dikonfigurasi di runner self-hosted, pengganti empat input koneksi |
+| `timeout` | tidak | `15m` | Lama menunggu rollout. Timeout tidak membatalkan operasi. |
+| `download-url` | tidak | rilis GitHub | Mirror `https://` aset rilis; tetap diverifikasi dengan `SHA256SUMS` |
+
+### Output
+
+| Output | Isi |
+| --- | --- |
+| `operation-id` | ID operasi apply (juga terisi saat timeout) |
+| `box` | Nama Box |
+| `status` | `Succeeded`, `Failed`, `Aborted`, `Running` (timeout), atau `Error` |
+| `timed-out` | `"true"` bila waktu tunggu habis dan operasi masih berjalan |
+
+Step gagal bila status bukan `Succeeded`. Saat timeout, lanjutkan dengan
+`kt operation wait <operation-id>`. Error "operasi lain sedang berjalan"
+berarti deploy lain untuk Box yang sama belum selesai; `concurrency` di atas
+mencegahnya. Panduan lengkap, kontrak kode keluar, dan cara kerja action ada
+di [docs/deploy-box.md](docs/deploy-box.md#deploy-dari-ci).
 
 ## Mulai pengembangan
 
