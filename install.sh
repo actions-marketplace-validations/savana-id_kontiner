@@ -6,6 +6,9 @@
 # Options (or environment variables):
 #   --version vX.Y.Z   KONTINER_VERSION       release to install (default: latest)
 #   --bin-dir DIR      KONTINER_INSTALL_DIR   install directory (default: ~/.local/bin)
+#   --btrfs-image SIZE (master/worker)    if the worker data directory is not on
+#                      Btrfs, create a sparse Btrfs image of SIZE (e.g. 30G) at
+#                      DIR.img, add it to /etc/fstab, and mount it at DIR
 #   KONTINER_RELEASES_URL  a mirror laid out like GitHub Releases
 #                          (default https://github.com/savana-id/kontiner/releases)
 #
@@ -21,18 +24,22 @@ bin_dir=${KONTINER_INSTALL_DIR:-}
 releases=${KONTINER_RELEASES_URL:-https://github.com/savana-id/kontiner/releases}
 releases=${releases%/}
 mode=cli
-address= server= fingerprint= node_name= worker_dir=
+address= server= fingerprint= node_name= worker_dir= btrfs_image=
 config_dir=/etc/kontiner
 unit_dir=/etc/systemd/system
+fstab=/etc/fstab
 
 die() { echo "kt install: $*" >&2; exit 1; }
 usage() {
 	cat <<'USAGE'
 Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR]
-       install.sh master --address IPv4 [--version vX.Y.Z] [--worker-data-dir DIR]
-       install.sh worker --server URL --ca-sha256 SHA256 [--name NODE] [--version vX.Y.Z] [--worker-data-dir DIR]
+       install.sh master --address IPv4 [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE]
+       install.sh worker --server URL --ca-sha256 SHA256 [--name NODE] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE]
   --version  release to install (default: latest; env KONTINER_VERSION)
   --bin-dir  CLI install directory (default: ~/.local/bin; env KONTINER_INSTALL_DIR)
+  --btrfs-image  when the worker data directory is not on Btrfs, create a sparse
+             Btrfs image of SIZE (e.g. 30G) at DIR.img, add it to /etc/fstab,
+             and mount it at DIR (for hosts without a spare disk)
   first worker setup reads the token from the terminal or KONTINER_JOIN_TOKEN
 USAGE
 }
@@ -45,6 +52,8 @@ while [ $# -gt 0 ]; do
 	--ca-sha256) [ $# -ge 2 ] || die "--ca-sha256 needs a value"; fingerprint=$2; shift 2 ;;
 	--name) [ $# -ge 2 ] || die "--name needs a value"; node_name=$2; shift 2 ;;
 	--worker-data-dir) [ $# -ge 2 ] || die "--worker-data-dir needs a value"; worker_dir=$2; shift 2 ;;
+	--btrfs-image) [ $# -ge 2 ] || die "--btrfs-image needs a size"; btrfs_image=$2; shift 2 ;;
+	--btrfs-image=*) btrfs_image=${1#*=}; shift ;;
 	--version) [ $# -ge 2 ] || die "--version needs a value"; version=$2; shift 2 ;;
 	--version=*) version=${1#*=}; shift ;;
 	--bin-dir) [ $# -ge 2 ] || die "--bin-dir needs a value"; bin_dir=$2; shift 2 ;;
@@ -56,7 +65,7 @@ done
 
 case $mode in
 cli)
-	[ -z "$address$server$fingerprint$node_name$worker_dir" ] || die "choose master or worker for service options"
+	[ -z "$address$server$fingerprint$node_name$worker_dir$btrfs_image" ] || die "choose master or worker for service options"
 	bin_dir=${bin_dir:-${HOME:?HOME is not set}/.local/bin}
 	;;
 master | worker)
@@ -92,6 +101,37 @@ setting() {
 		}' "$1"
 }
 
+on_btrfs() { [ "$(stat -f -c %T "$1" 2>/dev/null)" = btrfs ]; }
+
+# Back the worker data directory with a loop-mounted Btrfs image file. Safe to
+# rerun: an existing image or fstab entry for the directory is reused, and a
+# directory that already holds data is never mounted over.
+provision_btrfs_image() {
+	image=$worker_dir.img
+	for tool in stat truncate mkfs.btrfs mount; do
+		command -v "$tool" >/dev/null 2>&1 || die "$tool is required for --btrfs-image (install btrfs-progs)"
+	done
+	[ -z "$(ls -A "$worker_dir")" ] || die "$worker_dir is not on Btrfs and is not empty; move its contents away before using --btrfs-image"
+	existing=$(awk -v dir="$worker_dir" '$1 !~ /^#/ && $2 == dir { print $1 }' "$fstab" 2>/dev/null)
+	[ -z "$existing" ] || [ "$existing" = "$image" ] || die "$fstab already mounts $existing at $worker_dir; mount it or remove that entry"
+	if [ -e "$image" ]; then
+		echo "kt install: reusing the Btrfs image $image"
+	else
+		echo "kt install: creating a $btrfs_image Btrfs image at $image"
+		truncate -s "$btrfs_image" "$image" || { rm -f "$image"; die "cannot create $image"; }
+		chmod 0600 "$image"
+		mkfs.btrfs -q "$image" || { rm -f "$image"; die "mkfs.btrfs failed for $image"; }
+	fi
+	if [ -z "$existing" ]; then
+		printf '%s %s btrfs loop,nofail 0 0\n' "$image" "$worker_dir" >> "$fstab" || die "cannot update $fstab"
+		echo "kt install: added $worker_dir to $fstab"
+	fi
+	systemctl daemon-reload
+	mount "$worker_dir" || die "cannot mount $image at $worker_dir"
+	on_btrfs "$worker_dir" || die "$worker_dir is still not on Btrfs after mounting $image"
+	echo "kt install: mounted Btrfs at $worker_dir"
+}
+
 safe_dir() {
 	case $1 in
 	/ | *[!A-Za-z0-9_./-]* | *//* | */./* | */. | */../* | */..) return 1 ;;
@@ -120,9 +160,16 @@ if [ "$mode" = master ]; then
 	master_dir=$(setting "$config_dir/master.env" KONTINER_MASTER_DATA_DIR)
 	master_dir=${master_dir:-/var/lib/kontiner-master}
 	safe_dir "$master_dir" || die "unsupported master data directory in $config_dir/master.env"
-	existing_listen=$(setting "$config_dir/master.env" KONTINER_MASTER_LISTEN)
-	[ ! -e "$config_dir/master.env" ] || [ "$existing_listen" = "$address:8443" ] ||
-		die "existing master listen setting differs; keep its address or update $config_dir/master.env first"
+	# New installs listen on 9433; an existing master keeps the port it has.
+	port=9433
+	if [ -e "$config_dir/master.env" ]; then
+		existing_listen=$(setting "$config_dir/master.env" KONTINER_MASTER_LISTEN)
+		case $existing_listen in
+		"$address":[0-9]*) port=${existing_listen#"$address":} ;;
+		*) die "existing master listen setting differs; keep its address or update $config_dir/master.env first" ;;
+		esac
+		case $port in *[!0-9]*) die "unsupported master listen port in $config_dir/master.env" ;; esac
+	fi
 	worker_env=$config_dir/master-worker.env
 	worker_key=KONTINER_SYSTEM_WORKER_DATA_DIR
 	default_worker_dir=/var/lib/kontiner-system-worker
@@ -148,6 +195,9 @@ if [ "$mode" != cli ]; then
 	safe_dir "$worker_dir" || die "use an absolute worker data directory without spaces or special characters"
 	if [ "$mode" = master ] && [ "${worker_dir%/}" = "${master_dir%/}" ]; then
 		die "master and system worker must use separate data directories"
+	fi
+	if [ -n "$btrfs_image" ]; then
+		printf '%s\n' "$btrfs_image" | grep -Eq '^[1-9][0-9]*[MGT]$' || die "--btrfs-image needs a size such as 512M, 30G, or 1T"
 	fi
 	if systemctl is-active --quiet "$opposite" || systemctl is-enabled --quiet "$opposite"; then
 		die "$opposite already manages a worker on this host"
@@ -251,7 +301,11 @@ new=$("$tmp" version 2>/dev/null) || die "the downloaded binary does not run on 
 if [ "$mode" != cli ]; then
 	for unit in $units; do fetch_verified "$unit" "$work/$unit"; done
 	mkdir -p "$worker_dir"
-	"$tmp" worker preflight --data-dir "$worker_dir" || die "worker preflight failed; resolve the findings before installing services"
+	if [ -n "$btrfs_image" ] && ! on_btrfs "$worker_dir"; then provision_btrfs_image; fi
+	if ! "$tmp" worker preflight --data-dir "$worker_dir"; then
+		on_btrfs "$worker_dir" || echo "kt install: without a spare disk, rerun with --btrfs-image 30G to back $worker_dir with a Btrfs image file" >&2
+		die "worker preflight failed; resolve the findings before installing services"
+	fi
 	if [ "$mode" = worker ]; then
 		if [ -s "$worker_dir/cluster.json" ]; then
 			echo 'kt install: using the existing worker identity and master URL'
@@ -294,12 +348,12 @@ if [ "$mode" != cli ]; then
 		worker_unit=kontiner-master-worker.service
 		getent passwd kontiner-master >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kontiner-master
 		if [ ! -e "$config_dir/master.env" ]; then
-			printf 'KONTINER_MASTER_LISTEN=%s:8443\nKONTINER_MASTER_ADVERTISE=%s\n' "$address" "$address" > "$work/master.env"
+			printf 'KONTINER_MASTER_LISTEN=%s:%s\nKONTINER_MASTER_ADVERTISE=%s\n' "$address" "$port" "$address" > "$work/master.env"
 			install -m 0644 "$work/master.env" "$config_dir/master.env"
 		fi
 		if [ ! -e "$worker_env" ]; then
-			printf '%s=%s\nKONTINER_SYSTEM_WORKER_SERVER=https://%s:8443\nKONTINER_SYSTEM_WORKER_ADVERTISE=%s\n' \
-				"$worker_key" "$worker_dir" "$address" "$address" > "$work/worker.env"
+			printf '%s=%s\nKONTINER_SYSTEM_WORKER_SERVER=https://%s:%s\nKONTINER_SYSTEM_WORKER_ADVERTISE=%s\n' \
+				"$worker_key" "$worker_dir" "$address" "$port" "$address" > "$work/worker.env"
 			install -m 0644 "$work/worker.env" "$worker_env"
 		fi
 	else
@@ -327,7 +381,7 @@ if [ "$mode" != cli ]; then
 			"$target" master user create admin --role operator --data-dir "$master_dir" --out "$admin_dir"
 		fi
 		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" context add master \
-			--server "https://$address:8443" --credentials "$admin_dir" --use >/dev/null
+			--server "https://$address:$port" --credentials "$admin_dir" --use >/dev/null
 		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" get nodes >/dev/null
 		echo "kt install: to check nodes, run sudo env KONTINER_CONFIG=$config_dir/admin-context.json $target get nodes"
 		join=$(runuser -u kontiner-master -- "$target" node token create --ttl 1h --data-dir "$master_dir")

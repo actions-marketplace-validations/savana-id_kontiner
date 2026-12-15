@@ -16,7 +16,7 @@ inputs:
       before they run. "latest" is not accepted.
     required: true
   server:
-    description: API URL, e.g. https://kontiner.example.com:8443. Requires ca-cert, client-cert, and client-key.
+    description: API URL, e.g. https://kontiner.example.com:9433. Requires ca-cert, client-cert, and client-key.
     required: false
   ca-cert:
     description: Cluster CA certificate (PEM), from a secret.

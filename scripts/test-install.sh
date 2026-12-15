@@ -177,7 +177,7 @@ version) echo 0.6.0; exit 0 ;;
 esac
 printf '%s\n' "$*" >> "$HOST_LOG"
 case "$1 $2" in
-'worker preflight') ;;
+'worker preflight') [ -z "${FAIL_PREFLIGHT:-}" ] ;;
 'node join')
 	[ -n "${KONTINER_JOIN_TOKEN:-}" ]
 	[ "$3" = --data-dir ]
@@ -220,11 +220,28 @@ daemon-reload|enable*|restart*) ;;
 *) exit 1 ;;
 esac
 SYSTEMCTL
+# Btrfs stand-ins: a directory counts as Btrfs once the fake mount marks it.
+cat > "$work/host-tools/stat" <<'STAT'
+#!/bin/sh
+for dir; do :; done
+if [ -e "$dir/.fake-btrfs" ]; then echo btrfs; else echo ext2/ext3; fi
+STAT
+cat > "$work/host-tools/mkfs.btrfs" <<'MKFS'
+#!/bin/sh
+for image; do :; done
+printf 'mkfs.btrfs %s\n' "$image" >> "$HOST_LOG"
+printf 'btrfs\n' > "$image"
+MKFS
+cat > "$work/host-tools/mount" <<'MOUNT'
+#!/bin/sh
+printf 'mount %s\n' "$*" >> "$HOST_LOG"
+: > "$1/.fake-btrfs"
+MOUNT
 chmod 0755 "$work/host-tools/"*
 
 setup_host() {
 	# Relocate paths in the test copy only; service mode installs to fixed paths.
-	sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|/usr/local/bin|$host_dir/bin|g" \
+	sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|^fstab=/etc/fstab$|fstab=$host_dir/fstab|; s|/usr/local/bin|$host_dir/bin|g" \
 		"$root/install.sh" > "$host_dir/install.sh"
 	env PATH="$work/host-tools:$PATH" HOST_LOG="$host_dir/calls" CURL_CA_BUNDLE="$work/ca.pem" \
 		KONTINER_RELEASES_URL="$releases" "$sh_bin" "$host_dir/install.sh" --version v0.6.0 "$@"
@@ -233,8 +250,8 @@ setup_host() {
 host_dir=$work/host-master
 mkdir -p "$host_dir"
 out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$host_dir/data" 2>&1) || fail "master setup: $out"
-grep -q 'KONTINER_MASTER_LISTEN=10.0.0.5:8443' "$host_dir/config/master.env" || fail "master bind address"
-grep -q 'KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:8443' "$host_dir/config/master-worker.env" || fail "system worker server URL"
+grep -q 'KONTINER_MASTER_LISTEN=10.0.0.5:9433' "$host_dir/config/master.env" || fail "master bind address"
+grep -q 'KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:9433' "$host_dir/config/master-worker.env" || fail "system worker server URL"
 grep -q '^restart kontiner-control-plane.target$' "$host_dir/calls" || fail "master target not started"
 [ -f "$host_dir/units/kontiner-control-plane.target" ] && [ -f "$host_dir/config/admin-context.json" ] || fail "incomplete master install"
 echo "$out" | grep -q '^cluster CA: test-fingerprint$' || fail "master did not print join information"
@@ -242,7 +259,7 @@ pass 'master setup configured the target, admin context, and worker enrollment'
 
 host_dir=$work/host-worker
 mkdir -p "$host_dir"
-out=$(KONTINER_JOIN_TOKEN=test-secret setup_host worker --server https://10.0.0.5:8443 \
+out=$(KONTINER_JOIN_TOKEN=test-secret setup_host worker --server https://10.0.0.5:9433 \
 	--ca-sha256 sha256:test-fingerprint --name worker-a --worker-data-dir "$host_dir/data" 2>&1) || fail "worker setup: $out"
 grep -q '^restart kontiner-worker.service$' "$host_dir/calls" || fail "worker service not started"
 grep -q "^RequiresMountsFor=$host_dir/data$" "$host_dir/units/kontiner-worker.service.d/20-kontiner-data-dir.conf" || fail "missing worker mount dependency"
@@ -257,5 +274,29 @@ echo "$out" | grep -q 'checksum mismatch for kontiner-worker.service' || fail "t
 [ "$(grep -E '^(daemon-reload|enable |restart )' "$host_dir/calls")" = "$before" ] || fail "tampered unit changed services"
 [ "$(sha256sum "$host_dir/bin/kt" "$host_dir/units/kontiner-worker.service")" = "$before_files" ] || fail "tampered unit replaced installed files"
 pass 'worker setup reused enrollment, preserved its mount, and refused a tampered unit'
+
+host_dir=$work/host-btrfs
+mkdir -p "$host_dir"
+data=$host_dir/data
+if out=$(FAIL_PREFLIGHT=1 setup_host master --address 10.0.0.5 --worker-data-dir "$data" 2>&1); then fail 'preflight failure ignored'; fi
+echo "$out" | grep -q -- "rerun with --btrfs-image 30G" || fail "no --btrfs-image hint: $out"
+if out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 30 2>&1); then fail 'accepted a size without unit'; fi
+echo "$out" | grep -q 'needs a size such as' || fail "bad size message: $out"
+: > "$data/keep"
+if out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1); then fail 'mounted over a non-empty directory'; fi
+echo "$out" | grep -q 'is not empty' || fail "non-empty message: $out"
+[ ! -e "$data.img" ] && [ ! -e "$host_dir/fstab" ] || fail 'non-empty directory still created an image'
+rm "$data/keep"
+printf '# keep me\n' > "$host_dir/fstab"
+out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1) || fail "btrfs image setup: $out"
+[ "$(stat -c %s "$data.img")" -gt 0 ] && grep -q "^mkfs.btrfs $data.img$" "$host_dir/calls" || fail 'image not formatted'
+grep -qx "$data.img $data btrfs loop,nofail 0 0" "$host_dir/fstab" && grep -qx '# keep me' "$host_dir/fstab" || fail "fstab: $(cat "$host_dir/fstab")"
+grep -q "^mount $data$" "$host_dir/calls" && grep -q '^restart kontiner-control-plane.target$' "$host_dir/calls" || fail 'not mounted or not started'
+out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1) || fail "btrfs image rerun: $out"
+[ "$(grep -c "^mount " "$host_dir/calls")" = 1 ] && [ "$(grep -c "$data.img" "$host_dir/fstab")" = 1 ] || fail 'rerun mounted or added fstab again'
+rm "$data/.fake-btrfs"
+out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1) || fail "btrfs remount: $out"
+[ "$(grep -c '^mkfs.btrfs ' "$host_dir/calls")" = 1 ] && [ "$(grep -c "$data.img" "$host_dir/fstab")" = 1 ] || fail 'remount reformatted or duplicated fstab'
+pass '--btrfs-image formats once, adds one fstab entry, mounts, and refuses non-empty directories'
 
 echo "install.sh: all checks passed with $sh_bin"

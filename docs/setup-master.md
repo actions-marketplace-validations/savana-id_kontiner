@@ -29,6 +29,10 @@ menjalankan `master-worker-node` pada host master untuk monitoring, operator Vau
 dan Box sistem lainnya. Worker sistem menyimpan datanya di
 `/var/lib/kontiner-system-worker` secara default. Jika Btrfs
 dipasang di tempat lain, tambahkan `--worker-data-dir /mnt/btrfs/kontiner-system-worker`.
+Tanpa disk atau partisi Btrfs terpisah, tambahkan `--btrfs-image 30G`: installer
+membuat image Btrfs sparse di `DIR.img`, menambahkannya ke `/etc/fstab`, lalu
+me-mount-nya di direktori data. Direktori itu harus kosong. Cocok untuk lab
+dan host tunggal; untuk produksi, pakai disk Btrfs sungguhan.
 
 Installer juga mencetak satu token enrollment serta fingerprint CA untuk
 [worker node](setup-worker.md#instal-worker-node).
@@ -57,7 +61,7 @@ sudo install -d -m 0755 /etc/kontiner
 Unit secara default mendengarkan di loopback. Agar worker di host lain dan operator di dalam Box bisa terhubung, tulis IP lokal yang akan dipakai master dan nama DNS atau IP yang dipakai klien ke `/etc/kontiner/master.env`. Ganti alamat contoh berikut sesuai host. `KONTINER_MASTER_ADVERTISE` adalah daftar nama untuk sertifikat TLS API, sedangkan `KONTINER_MASTER_LISTEN` menentukan alamat bind.
 
 ```ini
-KONTINER_MASTER_LISTEN=10.0.0.5:8443
+KONTINER_MASTER_LISTEN=10.0.0.5:9433
 KONTINER_MASTER_ADVERTISE=kontiner.lab.example,10.0.0.5
 ```
 
@@ -67,7 +71,7 @@ Service ini bergabung otomatis sebagai `master-worker-node` dengan CA lokal, tan
 Direktori worker sistem default adalah `/var/lib/kontiner-system-worker` dan harus berada di Btrfs. Jika master bind ke IP selain loopback atau direktori worker berada di mount lain, sesuaikan `/etc/kontiner/master-worker.env`, misalnya:
 
 ```ini
-KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:8443
+KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:9433
 KONTINER_SYSTEM_WORKER_ADVERTISE=10.0.0.5
 KONTINER_SYSTEM_WORKER_DATA_DIR=/mnt/btrfs/kontiner-system-worker
 ```
@@ -127,7 +131,7 @@ Token bersifat sekali pakai untuk [setup worker](setup-worker.md). Untuk CI, bua
 ## Verifikasi
 
 ```sh
-kt context add lab --server https://kontiner.lab.example:8443 --credentials ~/.kontiner/alice
+kt context add lab --server https://kontiner.lab.example:9433 --credentials ~/.kontiner/alice
 kt get nodes          # master-worker-node muncul sebagai Ready setelah heartbeat
 ```
 
@@ -184,8 +188,8 @@ nft add rule inet kontiner input tcp dport 9443 drop
 Dengan ufw: `ufw allow from 198.51.100.0/24 to any port 9443 proto tcp` dan
 pastikan tidak ada aturan `allow 9443` lain. Di cloud, pakai security group
 dengan sumber yang sama. Jika master di belakang NAT, forward hanya port
-publik (`9443`) ke master. Jangan forward port privat `8443`, port metrics,
-atau port etcd. Port privat `8443` tetap hanya untuk jaringan worker. Port publik di
+publik (`9443`) ke master. Jangan forward port privat `9433`, port metrics,
+atau port etcd. Port privat `9433` tetap hanya untuk jaringan worker. Port publik di
 NAT boleh berbeda dari port listener (misalnya publik `8443` → master
 `9443`); klien memakai port yang terlihat dari luar.
 

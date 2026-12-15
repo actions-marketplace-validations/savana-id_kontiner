@@ -15,7 +15,7 @@ StateDirectoryMode=0700
 UMask=0077
 NoNewPrivileges=yes
 Environment=KONTINER_MASTER_DATA_DIR=/var/lib/kontiner-master
-Environment=KONTINER_MASTER_LISTEN=127.0.0.1:8443
+Environment=KONTINER_MASTER_LISTEN=127.0.0.1:9433
 Environment=KONTINER_MASTER_ADVERTISE=localhost,127.0.0.1
 # Extra flags, e.g. the public listener (docs/setup-master.md):
 # KONTINER_MASTER_EXTRA_ARGS=--public-listen :9443 --public-address 203.0.113.10

@@ -35,7 +35,7 @@ di `/var/lib/kontiner-master/master/pki`.
 ## 3. Join worker
 
 Jalankan [installer worker node](setup-worker.md#instal-worker-node)
-di `w1`, `w2`, dan `w3` dengan alamat `https://10.0.0.5:8443` dan nama node
+di `w1`, `w2`, dan `w3` dengan alamat `https://10.0.0.5:9433` dan nama node
 yang berbeda. Pakai token dari pemasangan master untuk satu worker, lalu buat
 token baru di master untuk setiap worker berikutnya:
 

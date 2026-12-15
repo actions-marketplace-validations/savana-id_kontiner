@@ -14,7 +14,7 @@ StateDirectory=kontiner-system-worker
 StateDirectoryMode=0700
 Environment=KONTINER_MASTER_DATA_DIR=/var/lib/kontiner-master
 Environment=KONTINER_SYSTEM_WORKER_DATA_DIR=/var/lib/kontiner-system-worker
-Environment=KONTINER_SYSTEM_WORKER_SERVER=https://127.0.0.1:8443
+Environment=KONTINER_SYSTEM_WORKER_SERVER=https://127.0.0.1:9433
 Environment=KONTINER_SYSTEM_WORKER_ADVERTISE=
 EnvironmentFile=-/etc/kontiner/master.env
 EnvironmentFile=-/etc/kontiner/master-worker.env

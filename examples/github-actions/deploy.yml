@@ -5,7 +5,7 @@
 # Create a deployer scoped to your Box. Replace hello with the Box name.
 #   kt master user create github-ci --role deployer --box hello --out ci/
 # Set these secrets in the production environment:
-#   KONTINER_SERVER       https://kontiner.example.com:8443
+#   KONTINER_SERVER       https://kontiner.example.com:9433
 #   KONTINER_CA_CERT      contents of ci/ca.crt
 #   KONTINER_CLIENT_CERT  contents of ci/client.crt
 #   KONTINER_CLIENT_KEY   contents of ci/client.key
