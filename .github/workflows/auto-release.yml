@@ -1,0 +1,87 @@
+name: Auto release
+
+# Tags every merge to main as a release once CI has passed on it, then
+# publishes it with release.yml. The tag is the last release with the patch
+# bumped; a merged pull request labelled release:minor bumps the minor
+# version instead, and release:skip makes no release. Commits that change
+# only documentation (docs/, *.md) make no release. See scripts/next-tag.sh.
+#
+# Moving the action's v1 tag stays a deliberate step (promote-action.yml).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One tagging at a time, in merge order: two quick merges must not compute
+# the same tag.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    # Only a green CI run for a push to main in this repository (not a fork's
+    # pull request that happens to be on a branch named main).
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the tag
+      pull-requests: read # read the merged pull request's labels
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Pick the bump from the merged pull request's labels
+        id: bump
+        run: |
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '[.[].labels[].name] | join(",")' || true)
+          bump=patch
+          case ",$labels," in
+          *,release:skip,*) bump=skip ;;
+          *,release:minor,*) bump=minor ;;
+          esac
+          echo "labels: ${labels:-none}; bump: $bump"
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+      - name: Decide the tag
+        id: next
+        run: |
+          tag=$(scripts/next-tag.sh "$SHA" "${{ steps.bump.outputs.bump }}")
+          if [ -z "$tag" ]; then
+            echo "No release for $SHA (already tagged, documentation only, or release:skip)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Push the tag
+        if: steps.next.outputs.tag != ''
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "Kontiner $TAG" "$SHA"
+          git push origin "refs/tags/$TAG"
+          echo "Tagged $SHA as $TAG." >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    permissions:
+      contents: write # create the release and upload assets
+      id-token: write # sign build provenance
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

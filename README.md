@@ -7,14 +7,14 @@ Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md)
 ### Instal master
 
 Siapkan Linux dengan systemd, cgroup v2, `runc`, tooling jaringan, dan direktori
-worker di Btrfs. Perintah di bawah memakai rilis terbaru, `v0.1.0`
-([semua rilis](https://github.com/savana-id/kontiner/releases)). Ganti `10.0.0.5` dengan IPv4 master yang bisa dijangkau worker.
+worker di Btrfs. Perintah di bawah memasang [rilis](https://github.com/savana-id/kontiner/releases)
+terbaru. Ganti `10.0.0.5` dengan IPv4 master yang bisa dijangkau worker.
 
 Instalasi master otomatis menjalankan `master-worker-node` di host yang sama.
 Node ini menangani Box sistem seperti monitoring dan operator Vault.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/v0.1.0/install.sh | sudo sh -s -- master --version v0.1.0 --address 10.0.0.5
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master --address 10.0.0.5
 ```
 
 Installer mengaktifkan `kontiner-control-plane.target`, membuat context admin,
@@ -25,10 +25,12 @@ default adalah `/var/lib/kontiner-system-worker`. [Panduan master](docs/setup-ma
 
 Tambahkan worker node di host terpisah untuk menjalankan workload aplikasi.
 Ganti `sha256:CA_FINGERPRINT` dengan fingerprint dari master dan tempel token
-saat diminta:
+saat diminta. Worker tidak boleh lebih baru dari master: bila sudah ada rilis
+yang lebih baru dari master, pasang versi master dengan installer dari
+`releases/download/vX.Y.Z/install.sh` dan `--version vX.Y.Z`.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/v0.1.0/install.sh | sudo sh -s -- worker --version v0.1.0 --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
 ```
 
 Direktori data worker node default adalah `/var/lib/kontiner`. Gunakan
@@ -133,12 +135,17 @@ Contoh: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt del
 
 ## Instal binary CLI saja
 
-Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Contoh memakai
-rilis `v0.1.0`; ganti dengan tag [rilis](https://github.com/savana-id/kontiner/releases) lain bila perlu.
+Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Memasang rilis terbaru:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/savana-id/kontiner/v0.1.0/install.sh | sh -s -- --version v0.1.0
+curl -fsSL https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sh
 kt version
+```
+
+Versi tertentu (untuk skrip dan CI), dengan installer dari rilis yang sama:
+
+```sh
+curl -fsSL https://github.com/savana-id/kontiner/releases/download/v0.1.1/install.sh | sh -s -- --version v0.1.1
 ```
 
 - Binary dipasang ke `~/.local/bin` secara default. Ubah dengan `--bin-dir DIR`.
@@ -147,21 +154,21 @@ kt version
 - Installer memilih binary sesuai arsitektur, lalu memverifikasi SHA-256 terhadap `SHA256SUMS` rilis.
 - `latest` di-resolve sekali menjadi satu tag. Binary dan `SHA256SUMS` selalu diambil dari tag itu.
 - Unduhan hanya lewat HTTPS (TLS 1.2+, tanpa redirect ke HTTP), baik memakai curl maupun wget.
-- Di CI, pin tag yang sama untuk `install.sh` dan `--version`.
+- Di CI, pin tag yang sama untuk `install.sh` dan `--version`. Rilis sebelum `v0.1.1` belum memuat `install.sh` sebagai aset; untuk rilis itu ambil installer dari `https://raw.githubusercontent.com/savana-id/kontiner/TAG/install.sh`.
 - Installer juga memastikan binary bisa dijalankan dan versinya sesuai sebelum mengganti binary lama secara atomik. Bila ada kegagalan, binary lama tetap utuh.
 
 Verifikasi manual tanpa installer:
 
 ```sh
-curl -fsSLO https://github.com/savana-id/kontiner/releases/download/v0.1.0/kt-linux-amd64
-curl -fsSLO https://github.com/savana-id/kontiner/releases/download/v0.1.0/SHA256SUMS
+curl -fsSLO https://github.com/savana-id/kontiner/releases/latest/download/kt-linux-amd64
+curl -fsSLO https://github.com/savana-id/kontiner/releases/latest/download/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify kt-linux-amd64 --repo savana-id/kontiner   # asal build (provenance)
 ```
 
 Checksum hanya menjamin unduhan utuh. Asal artefak dibuktikan oleh attestasi build provenance GitHub, yang bisa diverifikasi dengan `gh attestation verify`.
 
-Rilis dibuat otomatis saat tag `vX.Y.Z` di-push (`.github/workflows/release.yml`). Artefak dibangun dengan `scripts/dist.sh`, dan `scripts/test-install.sh` menguji installer secara offline.
+Setiap merge ke `main` yang mengubah kode menjadi rilis setelah CI lulus (`.github/workflows/auto-release.yml`): versi patch naik (`v0.1.0` → `v0.1.1`). Label pull request `release:minor` menaikkan versi minor, `release:skip` tidak membuat rilis, dan merge yang hanya mengubah dokumentasi (`docs/`, `*.md`) tidak dirilis. Tag `vX.Y.Z` yang di-push manual juga dirilis (`.github/workflows/release.yml`). Tag `v1` untuk action tetap dipindahkan secara sengaja (`promote-action.yml`). Artefak dibangun dengan `scripts/dist.sh`, dan `scripts/test-install.sh` menguji installer secara offline.
 
 ## Deploy dari GitHub Actions
 

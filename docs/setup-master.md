@@ -13,11 +13,13 @@ Secara default, etcd berjalan di proses master dan menyimpan data di `<data-dir>
 
 ## Instal master
 
-Ganti `vX.Y.Z` dengan tag rilis yang menyediakan installer layanan dan
-`10.0.0.5` dengan alamat IPv4 host master yang bisa dijangkau worker.
+Perintah ini memasang rilis terbaru. Ganti `10.0.0.5` dengan alamat IPv4 host
+master yang bisa dijangkau worker. Untuk versi tertentu, pakai
+`https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh`
+dengan `--version vX.Y.Z`.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- master --version vX.Y.Z --address 10.0.0.5
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master --address 10.0.0.5
 ```
 
 Installer memverifikasi binary dan unit systemd dari tag yang sama, menjalankan
