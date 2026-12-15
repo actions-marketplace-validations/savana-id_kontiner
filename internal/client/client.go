@@ -171,13 +171,36 @@ func New(o Options) (*Client, error) {
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, fmt.Errorf("%s: no certificate", o.CAFile)
 	}
+	if err := privateKeyFile(o.KeyFile); err != nil {
+		return nil, err
+	}
 	pair, err := tls.LoadX509KeyPair(o.CertFile, o.KeyFile)
 	if err != nil {
 		return nil, err
 	}
+	// The server is verified against the cluster CA only (never the
+	// system roots), and its certificate must name the host in the URL:
+	// for https://203.0.113.10:8443 an IP SAN of 203.0.113.10. There is no
+	// option to skip verification, no proxy, and no redirect is followed.
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
-		TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
-	return &Client{base: u.Scheme + "://" + u.Host, http: &http.Client{Transport: tr}}, nil
+		Proxy: nil, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
+	hc := &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+		return fmt.Errorf("the API redirected to %s: refused (the client never follows redirects)", req.URL.Redacted())
+	}}
+	return &Client{base: u.Scheme + "://" + u.Host, http: hc}, nil
+}
+
+// privateKeyFile refuses a client key that others can read: it must be
+// mode 0600 (or stricter) as `kt master user create` writes it.
+func privateKeyFile(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s is readable by others (mode %04o): run chmod 600 %s", path, fi.Mode().Perm(), path)
+	}
+	return nil
 }
 
 // APIError is a typed API error response.

@@ -58,6 +58,8 @@ type Master struct {
 	sched sync.Mutex
 	// kick, when a Controller runs, queues a Box whose state changed.
 	kick atomic.Pointer[func(box string)]
+	// revocations caches the revoked client identities for the API.
+	revocations revocationCache
 }
 
 // notify tells the running Controller, if any, that box needs work.
@@ -117,20 +119,22 @@ func Backup(dataDir string, w io.Writer) error { return BackupWith(dataDir, Stor
 // BackupWith is Backup for the store o selects. A running master's
 // embedded etcd is read through its private socket.
 func BackupWith(dataDir string, o StoreOptions, w io.Writer) error {
-	if len(o.EtcdEndpoints) == 0 && store.EmbeddedRunning(etcdDir(dataDir)) {
-		kv, err := store.DialEmbedded(etcdDir(dataDir), "")
-		if err != nil {
-			return err
-		}
-		defer kv.Close()
-		return kv.Backup(w)
-	}
-	kv, err := openState(dataDir, o)
+	kv, err := OpenAdminState(dataDir, o)
 	if err != nil {
 		return err
 	}
 	defer kv.Close()
 	return kv.Backup(w)
+}
+
+// OpenAdminState opens the control-plane state for an administrative
+// command on the master host, whether or not the master runs: a running
+// master's embedded etcd is reached through its private socket.
+func OpenAdminState(dataDir string, o StoreOptions) (*store.EtcdKV, error) {
+	if len(o.EtcdEndpoints) == 0 && store.EmbeddedRunning(etcdDir(dataDir)) {
+		return store.DialEmbedded(etcdDir(dataDir), "")
+	}
+	return openState(dataDir, o)
 }
 
 // Restore replaces the control-plane state from a backup while the master is

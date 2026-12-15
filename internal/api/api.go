@@ -200,10 +200,13 @@ func identity(r *http.Request) (Identity, bool) {
 
 // authorize returns the caller if it has one of roles, writing the error
 // response otherwise.
-func authorize(w http.ResponseWriter, r *http.Request, roles []string) (Identity, bool) {
+func (s *Server) authorize(w http.ResponseWriter, r *http.Request, roles []string) (Identity, bool) {
 	id, ok := identity(r)
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, CodeUnauthenticated, "a client certificate from the cluster CA with a Kontiner role is required")
+		return Identity{}, false
+	}
+	if !s.notRevoked(w, id) {
 		return Identity{}, false
 	}
 	for _, role := range roles {
@@ -218,7 +221,7 @@ func authorize(w http.ResponseWriter, r *http.Request, roles []string) (Identity
 // require guards a handler that does not need the caller's identity.
 func (s *Server) require(h http.HandlerFunc, roles ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := authorize(w, r, roles); ok {
+		if _, ok := s.authorize(w, r, roles); ok {
 			h(w, r)
 		}
 	}
@@ -227,7 +230,7 @@ func (s *Server) require(h http.HandlerFunc, roles ...string) http.HandlerFunc {
 // requireID guards a handler that needs the caller's identity.
 func (s *Server) requireID(h func(http.ResponseWriter, *http.Request, Identity), roles ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if id, ok := authorize(w, r, roles); ok {
+		if id, ok := s.authorize(w, r, roles); ok {
 			h(w, r, id)
 		}
 	}
