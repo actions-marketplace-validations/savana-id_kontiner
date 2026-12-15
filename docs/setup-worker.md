@@ -4,7 +4,8 @@
 - ✅ `worker preflight`, `node join`, `worker run` mode terhubung (heartbeat, menerima assignment, melapor status instance, fencing), dan mode standalone (Box dari `<data-dir>/boxes`).
 - ✅ Eksekutor container (runc): tarik image berdasarkan digest, rootfs sementara, volume bernama, user namespace, readiness, log, stop bertahap, dan pembersihan setelah agent restart. Uji smoke runc/Btrfs nyata belum dijalankan (lihat di bawah).
 - Belum: pemasangan Secret Kontiner dan profil init. Workload yang memakainya dilaporkan `Failed` dengan alasan yang jelas. Sinkronisasi dari Vault direncanakan melalui plugin terpisah.
-- Belum: `describe node`, `cordon`, `drain`, `label`.
+- ✅ `kt node cordon|uncordon|drain|fence|unfence` (lihat [Operasi node](#operasi-node)).
+- Belum: `describe node`, `label`, dan pemindahan volume lewat API/CLI (KON-2.5).
 
 Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace dan cgroup, memasang volume, menjalankan init, dan melaporkan status ke master. Peran NGINX ingress dapat digabung dengan worker node pada cluster awal.
 
@@ -109,7 +110,7 @@ sudo kt node join \
   3. Di worker: pastikan tidak ada `cluster.json`, lalu terbitkan token baru dan join dengan **nama baru**. Sertifikat lama tidak bisa dipakai siapa pun karena kuncinya hilang.
   4. Registrasi lama tetap tercatat sebagai `NotReady`. Perintah admin untuk menghapusnya (`reset-join`/hapus node) menyusul setelah prosedur fencing dan pemulihan teruji.
 - **Nama node huruf kecil (lab).** Worker yang join sebelum validasi nama dengan nama berhuruf besar tetap berjalan, tetapi join ulang dengan nama itu ditolak. Re-enrollment dengan nama huruf kecil:
-  - **Hanya untuk node tanpa assignment.** Periksa `kt describe box` untuk setiap Box. Selama fencing dan drain (KON-2.6) belum ada, master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Node dengan assignment jangan di-re-enroll: tunggu KON-2.6, atau bangun ulang cluster lab dari kosong.
+  - **Hanya untuk node tanpa assignment.** Periksa `kt describe box` untuk setiap Box. Master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Kosongkan dulu node itu dengan `kt node drain` (instance bervolume tetap tinggal sampai pemindahan volume tersedia di KON-2.5); node yang masih punya instance bervolume jangan di-re-enroll.
   - Langkah: hentikan `worker run` di node lama; pindahkan `<data-dir>/cluster.json` dan `<data-dir>/pki` ke cadangan; terbitkan token baru; `node join --name <nama-huruf-kecil>`; jalankan `worker run`. Saat start, agent membersihkan container sisa. Registrasi lama tetap `NotReady` dan tidak menerima instance.
 - **Token** sekali pakai. Bisa juga lewat env `KONTINER_JOIN_TOKEN`, agar tidak tampil di daftar proses.
 
@@ -236,10 +237,16 @@ Node harus tampil `Ready`: node itu melapor dalam 30 detik terakhir dan tidak di
 
 ## Operasi node
 
+Semua perintah memakai identitas operator.
+
 | Perintah | Efek |
 | --- | --- |
 | `kt node cordon worker-a` | Hentikan penempatan baru; instance yang berjalan tetap hidup. |
-| `kt node drain worker-a` | Pindahkan workload stateless; tampilkan volume stateful yang masih perlu `kt move`. |
-| `kt node label worker-a key=value` | Perbarui label untuk penjadwalan. |
+| `kt node drain worker-a [--wait]` | Cordon, lalu jalankan operasi converge untuk setiap Box yang punya instance di node itu. Replika stateless diganti di node lain (pengganti ready dulu, sesuai `maxSurge`/`maxUnavailable`), baru yang lama dihentikan. Instance bervolume tetap di node itu bersama datanya dan ditampilkan sebagai *blocked* sampai pemindahan volume tersedia (KON-2.5). `--wait` menunggu sampai hanya instance blocked yang tersisa. |
+| `kt node uncordon worker-a` | Kembalikan ke pool: hapus cordon dan drain. Node fenced tetap tidak dijadwalkan sampai di-unfence. |
+| `kt node fence worker-a` | Isolasi node yang diduga gagal: fence epoch naik sehingga laporan dan permintaan node itu ditolak, dan agent menghentikan semua instance begitu tersambung lagi. Instance dan volume yang dipegang node dicatat. Replika stateless langsung diganti di node lain; instance bervolume **tidak**, karena node yang terpartisi mungkin masih menulis. |
+| `kt node unfence worker-a --method stop\|power\|storage --all` | Cabut fence dengan bukti bahwa semua instance yang dicatat sudah berhenti dan semua volumenya sudah di-unmount (`stop`: dihentikan agent/operator, `power`: host dimatikan, `storage`: storage dilepas). `--all` menyatakan bukti mencakup seluruh daftar saat fence; atau sebutkan `--instances` dan `--volumes`. Bukti yang kurang ditolak. Node tetap cordon; uncordon setelah node dipastikan sehat. Bukti yang diterima melepas volume untuk instance pengganti. |
+
+Fence tidak otomatis: heartbeat yang hilang hanya menghentikan penempatan baru ke node itu (node tidak lagi dianggap live). Operator memutuskan fence, lalu menyediakan bukti stop sebelum takeover workload bervolume. Setiap drain, fence, dan unfence dicatat di log master dengan identitas pemanggil (`audit: ...`).
 
 Upgrade worker dilakukan satu node setiap kali: cordon, drain, upgrade, lalu kembalikan ke pool setelah kapasitas pengganti dipastikan. Lihat [upgrade bertahap](upgrade.md).

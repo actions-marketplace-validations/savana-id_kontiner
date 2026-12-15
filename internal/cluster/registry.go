@@ -92,9 +92,10 @@ func (r *NodeRegistry) Cordon(name string) (Node, error) {
 	return r.update(name, func(n *Node) error { n.Cordoned = true; return nil })
 }
 
-// Uncordon makes a node schedulable again.
+// Uncordon makes a node schedulable again: it clears both cordon and
+// drain. A fenced node stays unschedulable until it is unfenced.
 func (r *NodeRegistry) Uncordon(name string) (Node, error) {
-	return r.update(name, func(n *Node) error { n.Cordoned = false; return nil })
+	return r.update(name, func(n *Node) error { n.Cordoned, n.Draining = false, false; return nil })
 }
 
 // SetDrain marks a node draining (also unschedulable). The controller evicts
@@ -126,6 +127,8 @@ type Report struct {
 	// Volumes are the named volumes the worker holds; nil (an agent that
 	// does not report them) keeps the recorded list.
 	Volumes []string
+	// Features are the protocol features the agent supports.
+	Features []string
 }
 
 // ErrFenced means the node is fenced or presented a stale fence epoch.
@@ -149,6 +152,8 @@ func (r *NodeRegistry) ApplyReport(name string, rep Report) (Node, error) {
 			n.Volumes = append([]string{}, rep.Volumes...)
 			sort.Strings(n.Volumes)
 		}
+		n.Features = append([]string(nil), rep.Features...)
+		sort.Strings(n.Features)
 		if rep.Incompatible {
 			n.Cordoned = true
 		}

@@ -164,4 +164,21 @@ func TestWorkerResyncsAfterRestore(t *testing.T) {
 	if err != nil || n.LastHeartbeat.Before(time.Now().Add(-time.Minute)) {
 		t.Errorf("heartbeat after resync: %+v %v", n.LastHeartbeat, err)
 	}
+
+	// The restore started a hold; the worker's in-step report confirms it
+	// (nothing unlisted runs, no volume copies), and the controller lifts
+	// it.
+	hs, err := m2.RestoreHoldStatus()
+	if err != nil || !hs.Active || hs.Hold.Epoch != newEpoch {
+		t.Fatalf("hold after restore: %+v %v", hs, err)
+	}
+	if _, ok := hs.Hold.Confirmed["w1"]; !ok {
+		t.Errorf("w1 did not confirm: %+v", hs)
+	}
+	if err := m2.Reconcile(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := m2.RestoreHoldActive(); held {
+		t.Error("the hold did not lift once every worker confirmed")
+	}
 }

@@ -41,6 +41,8 @@ Usage:
   kt master restore     Restore the state from a backup (master stopped)
   kt node token create  Issue a worker enrollment token
   kt node join          Enroll this worker with a master (then: kt worker run)
+  kt node drain NAME    Cordon and move instances away (also: cordon, uncordon, fence, unfence)
+  kt restore status     The hold after a control-plane restore (also: release [--force])
   kt context add NAME   Save an API server and identity (also: use, remove, list)
   kt apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
   kt operation wait ID  Follow an operation (also: get, abort)
@@ -101,6 +103,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runMaster(args[1:], stdout, stderr)
 	case "node":
 		return runNode(args[1:], stdout, stderr)
+	case "restore":
+		return runRestoreHold(args[1:], stdout, stderr)
 	case "setup":
 		return runSetup(args[1:], stdout, stderr)
 	case "secret":
@@ -170,11 +174,14 @@ func runMasterInit(args []string, stdout, stderr io.Writer) int {
 }
 
 func runNode(args []string, stdout, stderr io.Writer) int {
+	if code, ok := runNodeOp(args, stdout, stderr); ok {
+		return code
+	}
 	if len(args) > 0 && args[0] == "join" {
 		return runNodeJoin(args[1:], stdout, stderr)
 	}
 	if len(args) < 2 || args[0] != "token" || args[1] != "create" {
-		fmt.Fprintln(stderr, "Usage: kt node token create | kt node join")
+		fmt.Fprintln(stderr, "Usage: kt node token create | kt node join | kt node cordon|uncordon|drain|fence|unfence NAME")
 		return 2
 	}
 	fs := flag.NewFlagSet("kt node token create", flag.ContinueOnError)

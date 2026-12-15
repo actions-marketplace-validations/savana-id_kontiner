@@ -5,6 +5,7 @@
 package master
 
 import (
+	"bytes"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -140,12 +142,81 @@ func Restore(dataDir string, r io.Reader) (int64, error) {
 // RestoreWith is Restore for the store o selects. With an external etcd
 // cluster, every master must be stopped first: that cannot be checked here.
 func RestoreWith(dataDir string, o StoreOptions, r io.Reader) (int64, error) {
+	return RestoreChecked(dataDir, o, r, RestoreOptions{})
+}
+
+// RestoreOptions tune a restore.
+type RestoreOptions struct {
+	// Force restores even when CheckRestore finds agents that cannot take
+	// part safely (the operator has upgraded or stopped them).
+	Force bool
+}
+
+// RestoreChecked validates the backup and the agents it records
+// (CheckRestore), replaces the state, and starts the restore hold: workloads
+// with volumes stay inactive and no volume copy is deleted until every
+// worker has resynced and reported its copies (see RestoreHold).
+func RestoreChecked(dataDir string, o StoreOptions, r io.Reader, ro RestoreOptions) (int64, error) {
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return 0, err
+	}
+	if problems, err := CheckRestore(bytes.NewReader(raw)); err != nil {
+		return 0, err
+	} else if len(problems) > 0 && !ro.Force {
+		return 0, fmt.Errorf("%w:\n  %s\nupgrade (or stop and fence) these workers, or pass --force", ErrRestoreUnsafe, strings.Join(problems, "\n  "))
+	}
 	kv, err := openState(dataDir, o)
 	if err != nil {
 		return 0, err
 	}
 	defer kv.Close()
-	return kv.Import(r, false)
+	epoch, err := kv.Import(bytes.NewReader(raw), false)
+	if err != nil {
+		return 0, err
+	}
+	if err := beginRestoreHold(kv, epoch, time.Now()); err != nil {
+		return epoch, fmt.Errorf("restored, but the restore hold was not recorded: %w", err)
+	}
+	return epoch, nil
+}
+
+// ErrRestoreUnsafe means the backup records workers that cannot take part in
+// a restore safely.
+var ErrRestoreUnsafe = errors.New("master: restore would be unsafe")
+
+// CheckRestore verifies a backup (format and checksum) and lists the workers
+// it records that could act on the restored state unsafely: any unfenced
+// node whose agent has run must be compatible with this master and honour
+// the restore hold (cluster.FeatureRestoreHold); otherwise it could start a
+// workload with volumes on a stale copy before ownership is reconciled.
+func CheckRestore(r io.Reader) ([]string, error) {
+	snap := store.NewMemKV()
+	if err := snap.Restore(r); err != nil {
+		return nil, err
+	}
+	nodes, err := cluster.NewNodeRegistry(snap).List()
+	if err != nil {
+		return nil, err
+	}
+	var problems []string
+	for _, n := range nodes {
+		if n.Fenced || n.LastHeartbeat.IsZero() {
+			continue
+		}
+		if n.AgentVersion == "" {
+			problems = append(problems, fmt.Sprintf("%s: agent version unknown", n.Name))
+			continue
+		}
+		if err := version.CheckSkew(version.Version, n.AgentVersion); err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", n.Name, err))
+			continue
+		}
+		if !n.HasFeature(cluster.FeatureRestoreHold) {
+			problems = append(problems, fmt.Sprintf("%s: agent %s does not support the restore hold", n.Name, n.AgentVersion))
+		}
+	}
+	return problems, nil
 }
 
 // openState opens the control-plane store, moving the state of a master
