@@ -267,6 +267,7 @@ func TestRestoreHoldSendsNoVolumeWorkToOldAgents(t *testing.T) {
 func TestRestoreRefusesAgentsThatCannotHold(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,6 +299,7 @@ func TestRestoreRefusesAgentsThatCannotHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err = Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

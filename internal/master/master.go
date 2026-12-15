@@ -90,6 +90,9 @@ func OpenAuthority(dataDir string) (*Master, error) {
 
 // Close releases the control-plane state (and its single-writer lock).
 func (m *Master) Close() error {
+	if m == nil {
+		return nil // a failed Bootstrap in a test cleanup
+	}
 	if c, ok := m.KV.(interface{ Close() error }); ok {
 		return c.Close()
 	}

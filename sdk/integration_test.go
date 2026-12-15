@@ -85,6 +85,7 @@ type cluster_ struct {
 func startCluster(t *testing.T) *cluster_ {
 	t.Helper()
 	m, err := master.Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

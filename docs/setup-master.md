@@ -258,6 +258,10 @@ rutin: terbitkan ulang sebelum `--valid-for` habis, misalnya mingguan.
 
 State control plane (node, operasi, revisi Box, assignment) tersimpan di etcd. Satu proses master dapat membuka direktori etcd embedded pada satu waktu. Gunakan direktori data dan akun layanan yang sesuai dengan unit.
 
+- **Migrasi otomatis.** Master versi sebelumnya menyimpan state di `master/state.json`. Saat start pertama dengan versi ini, isi file itu dipindahkan ke etcd dengan epoch control plane yang sama, jadi worker tetap berjalan tanpa sinkron ulang. Setelah itu file diganti nama menjadi `state.json.moved-to-etcd`. Bila migrasi terputus, start berikutnya mengulanginya. Migrasi ditolak selama master versi lama masih berjalan pada direktori yang sama.
+- **Akses etcd embedded.** etcd tidak membuka port TCP. Ia hanya mendengarkan pada socket Unix `master/etcd.sock` (mode 0600, di direktori 0700), sehingga hanya akun master dan root yang bisa terhubung. `kt master backup` memakai socket itu saat master berjalan. Log etcd ada di `master/etcd.log`.
+- **Format backup** tetap sama (snapshot JSON dengan checksum). `kt master restore` hanya berjalan saat master berhenti, dan selalu menaikkan epoch. Untuk etcd eksternal, berikan flag `--etcd-*` yang sama ke `backup` dan `restore`, dan hentikan semua master sebelum restore.
+
 ```sh
 sudo install -d -m 0700 -o kontiner-master -g kontiner-master /var/backups/kontiner-master
 backup=/var/backups/kontiner-master/state-$(date +%F).json
