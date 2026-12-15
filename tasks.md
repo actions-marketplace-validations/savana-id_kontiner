@@ -14,11 +14,11 @@ Referensi arsitektur: [DESIGN.md](DESIGN.md). Centang pekerjaan setelah kriteria
 
 - [x] **KON-1.1** Buat preflight Linux untuk systemd, cgroup v2, runc, Btrfs, dan jaringan.
 - [x] **KON-1.2** Sediakan provisioning worker: pasang dependensi (runc, Btrfs, systemd), jalankan preflight, dan start agent untuk menjalankan workload secara standalone (tanpa master).
-- [x] **KON-1.3** Jalankan registry privat sebagai container OCI dengan hak push CI dan hak pull worker; sediakan image cache lokal untuk bootstrap dependensi fondasi tanpa registry.
+- [ ] **KON-1.3** Jalankan registry privat sebagai container OCI dengan hak push CI dan hak pull worker; sediakan image cache lokal untuk bootstrap dependensi fondasi tanpa registry.
 - [x] **KON-1.4** Tarik image OCI berdasarkan digest dan siapkan rootfs yang dapat dibuang.
-- [x] **KON-1.5** Jalankan proses dengan namespace, pembatas resource, dan konfigurasi keamanan default.
+- [ ] **KON-1.5** Jalankan proses dengan namespace, pembatas resource, dan konfigurasi keamanan default.
 - [x] **KON-1.6** Buat volume bernama, mount ke workload, dan pertahankan data saat restart membuat instance baru.
-- [x] **KON-1.7** Laporkan readiness, exit status, event, dan log. Uji cleanup setelah agent atau proses gagal.
+- [ ] **KON-1.7** Laporkan readiness, exit status, event, dan log. Uji cleanup setelah agent atau proses gagal.
 
 ## KON-2 · Master, worker, dan pemindahan volume
 
@@ -69,7 +69,7 @@ Referensi arsitektur: [DESIGN.md](DESIGN.md). Centang pekerjaan setelah kriteria
 
 ## KON-5 · GitHub Action untuk deploy
 
-- [ ] **KON-5.1** Bangun GitHub Action `kontiner-deploy` yang menjalankan `kt apply -f <box>.yaml --wait` dengan context, server, dan kredensial dari secret, lalu meneruskan ID operasi serta status box ke output step dan ringkasan job.
+- [x] **KON-5.1** Bangun GitHub Action `kontiner-deploy` yang menjalankan `kt apply -f <box>.yaml --wait` dengan context, server, dan kredensial dari secret, lalu meneruskan ID operasi serta status box ke output step dan ringkasan job.
 - [ ] **KON-5.2** Kemas action (metadata `action.yml`, composite atau container image bertag, dan rilis bertag `v1`) dengan input path manifest, context, dan timeout, serta uji di workflow contoh yang men-deploy sebuah Box.
 - [ ] **KON-5.3** Publikasikan action ke GitHub Marketplace dengan README penggunaan, ikon/kategori, dan contoh workflow deploy Box end-to-end.
 
@@ -81,13 +81,15 @@ Referensi arsitektur: [DESIGN.md](DESIGN.md). Centang pekerjaan setelah kriteria
 
 - **KON-0.1–0.3, KON-1.1.** Desain dan backlog ada di riwayat `main`. Repositori `savana-id/kontiner` kini publik. Build, bantuan CLI, dan preflight lulus. Preflight memberi peringatan Btrfs karena direktori data default belum dibuat pada host uji.
 - **KON-0.4.** Run CI GitHub 49293678507 (commit a8f06c6) lulus: gofmt, vet, test, build, serta uji installer amd64 dan arm64. Tindak lanjut: cakupan gofmt belum mencakup `sdk`.
-- **KON-1.2–1.7.** Uji smoke runc nyata di data dir Btrfs (root, runc 1.5.3, cgroup v2) lulus 14 Desember 2026, diulang setelah perbaikan pull bersamaan: `TestRuncSmoke`, `TestStandaloneSmoke`, `TestRegistrySmoke`, `TestLifecycleSmoke`. Mencakup workload tanpa master, registry bootstrap dengan push/pull terpisah, pull berdasarkan digest dengan staging dan commit atomik, isolasi dan limit, volume tetap ada setelah instance diganti, readiness, exit status, log, dan cleanup setelah kegagalan maupun restart agent.
+- **KON-1.2, KON-1.4, KON-1.6.** Uji smoke runc nyata di data dir Btrfs (root, runc 1.5.3, cgroup v2) lulus 14 Desember 2026, diulang setelah perbaikan pull bersamaan (`TestRuncSmoke`, `TestStandaloneSmoke`, `TestRegistrySmoke`, `TestLifecycleSmoke`): workload tanpa master, pull berdasarkan digest dengan staging dan commit atomik, rootfs yang dapat dibuang, dan volume tetap ada setelah instance diganti.
+- **KON-5.1.** Action `kontiner-deploy` lulus di runner GitHub (run 49294693873, serta Action e2e pada `main` dan tag `v0.1.0` 15 Desember 2026): deploy sukses dengan ID operasi dan status di output, revisi rusak menggagalkan step.
 - **KON-4.3.** Uji lokal dengan Loki dan Grafana dalam kontainer terisolasi mengonfirmasi query historis `kt logs` dengan filter instance, dashboard log yang diprovision dengan datasource Loki, serta pembacaan log lokal melalui `--local-dir` setelah Loki dihentikan. Retensi dan kebijakan secret tercantum di [panduan observability](docs/observability.md).
 
 | Tiket terbuka | Bukti yang masih kurang atau pengujian yang gagal |
 | --- | --- |
-| KON-0.5 | Installer ada; uji installer lokal dan di runner CI lulus. GitHub belum memiliki run Actions atau rilis publik untuk menguji instalasi dari GitHub Raw pada amd64 dan arm64. |
-| KON-2.1–2.3 | API mTLS dan join teruji dengan state berbasis file. Bootstrap dan backend etcd belum tersedia. Join belum menangani nama node yang valid tetapi membuat nama file pending melebihi batas filesystem, dan join bersamaan pada data dir yang sama belum diserialisasi. |
+| KON-0.5 | Rilis `v0.1.0` terbit 15 Desember 2026 dan job `verify` memasangnya dari GitHub Raw tanpa login di amd64 dan arm64. Masih terbuka: tindak lanjut reviewer agar rename akhir `install.sh` memakai `mv -fT` (saat ini `mv -f`), beserta uji direktori yang muncul setelah pemeriksaan. |
+| KON-1.3, 1.5, 1.7 | Smoke runc nyata lulus, tetapi syarat reviewer belum dipenuhi. KON-1.3: verifikasi satu push/pull dengan image Distribution yang dipin digest (uji memakai pengganti go-containerregistry). KON-1.5: image tanpa `USER` masih berjalan sebagai UID 0 di dalam namespace; desain menetapkan non-root sebagai default. KON-1.7: `instance.Reporter` (event berkorelasi workload/instance/operasi) belum dipakai runtime, hanya di tes. |
+| KON-2.1–2.3 | Master kini memakai etcd tertanam (`internal/store/etcdkv.go`) dan installer satu perintah. KON-2.1 masih berbeda dari kriteria: etcd dan API berjalan di proses master lewat systemd, bukan sebagai container bootstrap dari image cache pada volume Btrfs. KON-2.2 masih perlu verifikasi tindak lanjut reviewer terhadap etcd. KON-2.3: tindak lanjut join (serialisasi, nama pending 253 karakter) sudah lulus review; menunggu uji join pada master etcd. |
 | KON-2.4 | Tes yang ada mencakup operasi asinkron, progress, dan retry biasa. Balapan retry dengan request lain yang memakai key sama untuk Box berbeda (ID operasi yang kemudian hilang) sudah diperbaiki dan diuji deterministik; menunggu review. Reservasi multi-target untuk move dan fase Aborting/Aborted ada di KON-2.5. |
 | KON-2.5 | Tahap 1 selesai dan diuji: rekonsiliasi move terputus, penempatan dan mount hanya pada pemilik dan generasi terkini, reservasi workload + semua volume dengan pemulihan reservasi parsial, serta abort sebelum commit (Aborting/Aborted). Belum: replikasi Btrfs nyata antar-host, commit multi-volume dalam satu transaksi, API/CLI move, rekonsiliasi dari agent, dan uji dua worker. |
 | KON-2.6–2.7 | Restore etcd nyata belum terbukti. Akses CLI lewat listener publik terpisah, pembatasan rute, pencabutan sertifikat, dan firewall belum lulus uji dari luar jaringan master. |
@@ -97,5 +99,5 @@ Referensi arsitektur: [DESIGN.md](DESIGN.md). Centang pekerjaan setelah kriteria
 | KON-4.11 | `kt setup monitoring`, field `files:` workload, pengiriman log otomatis dari agent, dan identitas monitoring tersedia dan teruji di tingkat paket dan CLI. Kriteria penerimaan di demo nyata (image ditarik, Grafana terbuka, log Redis tampil di Grafana, panel terisi) belum dijalankan. |
 | KON-4.1–4.2, KON-4.4–4.6 | Fallback log dan query Loki terverifikasi. Capture dan ship otomatis dari workload runc, deployment dan pemulihan Box observability, serta pengisian panel utama dari scrape Prometheus terhadap worker, master, dan etcd masih perlu dibuktikan. |
 | KON-4.7–4.10 | Algoritma scaling dan skenario offline teruji. Integrasi scaling dengan workload nyata, uji kegagalan di lab, serta verifikasi langkah deployment, rotasi sertifikat, dan upgrade bertahap masih terbuka. |
-| KON-5.1–5.3 | Uji composite lokal terhadap master lab lulus untuk deploy, gagal, timeout, dan keluaran action. Workflow di runner GitHub, rilis action `v1`, dan publikasi Marketplace belum terverifikasi. |
-| KON-6.1 | SDK Go publik `github.com/savana-id/kontiner/sdk` tersedia (hanya library standar), dengan uji client, uji integrasi terhadap API v1 nyata, dan uji impor dari modul lain; menunggu review. CLI masih memakai `internal/client`. |
+| KON-5.2–5.3 | Action e2e lulus pada tag `v0.1.0` dan aset rilis tersedia. Tag `v1` belum dipromosikan (workflow `promote-action.yml`, perlu persetujuan environment `action-release`). Publikasi Marketplace belum. |
+| KON-6.1 | SDK Go publik `github.com/savana-id/kontiner/sdk` lulus review dasar. Tindak lanjut reviewer belum: `Config.TLSConfig` dari pemanggil dipakai apa adanya, tanpa memaksa TLS 1.3 minimum dan verifikasi identitas server, dan belum ada tesnya. CLI masih memakai `internal/client`. |
