@@ -280,6 +280,7 @@ func TestGetKindsAndAliases(t *testing.T) {
 		{"nodes", "node", "no", "NODE"}, {"boxes", "box", "bx"}, {"workloads", "workload", "wl"},
 		{"services", "service", "svc"}, {"ingresses", "ingress", "ing"}, {"volumes", "volume", "vol"},
 		{"instances", "instance", "inst", "ins"}, {"operations", "operation", "op", "ops"},
+		{"cronjobs", "cronjob", "cj", "cron"},
 	} {
 		_, want, wantErr := run("get", spellings[0])
 		for _, s := range spellings[1:] {
@@ -432,7 +433,7 @@ func TestLogsFromWorker(t *testing.T) {
 	}
 }
 
-// kt setup-monitoring installs the monitoring Box once; a re-run keeps the
+// kt setup monitoring installs the monitoring Box once; a re-run keeps the
 // password and identity, so nothing changes.
 func TestSetupMonitoring(t *testing.T) {
 	e := startAPI(t)
@@ -441,7 +442,7 @@ func TestSetupMonitoring(t *testing.T) {
 	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
 		t.Fatal(stderr)
 	}
-	if code, out, stderr := run("setup-monitoring", "--print", "--master-url", "https://10.0.0.5:9443"); code != 0 || !strings.Contains(out, "kind: Box") {
+	if code, out, stderr := run("setup", "monitoring", "--print", "--master-url", "https://10.0.0.5:9443"); code != 0 || !strings.Contains(out, "kind: Box") {
 		t.Fatalf("print: %d %s %s", code, out, stderr)
 	}
 	if _, err := e.m.BoxState("monitoring"); err != nil {
@@ -452,7 +453,7 @@ func TestSetupMonitoring(t *testing.T) {
 	}
 	joinWorker(t, e, "w1")
 	// Nothing reports instances ready: the wait times out, the Box is recorded.
-	code, out, stderr := run("setup-monitoring", "--master-url", "https://10.0.0.5:9443", "--timeout", "50ms")
+	code, out, stderr := run("setup", "monitoring", "--master-url", "https://10.0.0.5:9443", "--timeout", "50ms")
 	if code != deploy.ExitTimeout || !strings.Contains(out, "revision 1 recorded") {
 		t.Fatalf("first run: %d %s %s", code, out, stderr)
 	}
@@ -470,7 +471,7 @@ func TestSetupMonitoring(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		e.m.Reconcile(time.Now())
 	}
-	code, out, stderr = run("setup-monitoring", "--master-url", "https://10.0.0.5:9443", "--timeout", "50ms")
+	code, out, stderr = run("setup", "monitoring", "--master-url", "https://10.0.0.5:9443", "--timeout", "50ms")
 	if !strings.Contains(out, "no changes") {
 		t.Fatalf("re-run changed the Box: %d %s %s", code, out, stderr)
 	}
@@ -494,4 +495,81 @@ func joinWorker(t *testing.T, e *cliEnv, name string) (*agent.Master, string) {
 		t.Fatal(err)
 	}
 	return w, data
+}
+
+// kt get cronjobs shows a Box's CronJob with its schedule and next run.
+func TestGetCronJobs(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	doc := `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: shop}
+spec: {members: [{kind: CronJob, name: backup}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: CronJob
+metadata: {name: backup}
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Asia/Jakarta
+  job:
+    image: registry.lab.example/backup:1
+    command: [/bin/sh, -c, "echo backup"]
+    resources: {requests: {cpu: 100m, memory: 32Mi}}
+`
+	path := filepath.Join(t.TempDir(), "shop.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run("apply", "-f", path); code != 0 {
+		t.Fatal(stderr)
+	}
+	e.m.Reconcile(time.Now())
+	code, out, stderr := run("get", "cj")
+	if code != 0 || !strings.HasPrefix(out, "BOX") || !strings.Contains(out, "backup") ||
+		!strings.Contains(out, "0 2 * * * (Asia/Jakarta)") || !strings.Contains(out, " in ") {
+		t.Fatalf("get cj = %d %q %q", code, out, stderr)
+	}
+}
+
+func TestGetExternalSecretsAndSecrets(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	doc := `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: notes}
+spec: {members: [{kind: ExternalSecret, name: app-config}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: ExternalSecret
+metadata: {name: app-config}
+spec: {}
+`
+	path := filepath.Join(e.dir, "external-secret.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run("apply", "-f", path); code != 0 {
+		t.Fatal(stderr)
+	}
+	for _, alias := range []string{"externalsecret", "external-secret", "external-secrets", "es"} {
+		if code, out, stderr := run("get", alias, "-b", "notes", "--output", "json"); code != 0 || !strings.Contains(out, `"vaultPath": "app-config"`) {
+			t.Fatalf("get %s = %d %q %q", alias, code, out, stderr)
+		}
+	}
+	if code, out, stderr := run("get", "secret", "-b", "notes"); code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("a declaration should not appear as a stored Secret: %d %q %q", code, out, stderr)
+	}
+	if code, _, stderr := run("secret", "set", "notes", "app-config", "--from-literal", "TOKEN=private-value"); code != 0 {
+		t.Fatal(stderr)
+	}
+	for _, args := range [][]string{{"get", "secret"}, {"get", "secrets", "--box", "notes"}, {"get", "secret", "-b", "notes", "--output", "text"}} {
+		if code, out, stderr := run(args...); code != 0 || !strings.Contains(out, "app-config") || !strings.Contains(out, "TOKEN") || strings.Contains(out, "private-value") {
+			t.Fatalf("%v = %d %q %q", args, code, out, stderr)
+		}
+	}
 }

@@ -12,7 +12,7 @@ menunggu API master (KON-2.2).
 | CA cluster | `kt master init` | 10 tahun | `master/pki/ca.crt`, `ca.key` |
 | Identitas worker (client mTLS) | Master, dari CSR worker | 1 tahun | `pki/current/worker.crt`, `worker.key` di worker |
 | Server API | CA cluster | 1 tahun | master |
-| TLS publik ingress | Penerbit eksternal, disimpan di Vault | Sesuai penerbit | Vault, dirender ke `/run/kontiner/ingress/<host>/` |
+| TLS publik ingress | Penerbit eksternal | Sesuai penerbit | Secret Kontiner, dirender ke `/run/kontiner/ingress/<host>/` |
 
 ## Rotasi identitas worker (otomatis)
 
@@ -80,8 +80,8 @@ ulang semua worker.
 
 ## TLS publik ingress
 
-Sertifikat publik disimpan di Vault. Agent ingress mengambilnya dengan policy
-terpisah dan memantau masa berlakunya. Rotasi dilakukan dengan menulis versi
-baru ke Vault. Ingress memvalidasi konfigurasi baru (`nginx -t`) sebelum
-reload. Jika validasi gagal, konfigurasi lama tetap aktif. Lihat
-[jaringan](networking.md).
+Agent ingress memantau sertifikat dari Secret Kontiner. Untuk sumber Vault,
+tulis pasangan sertifikat dan kunci sebagai satu versi baru, lalu tunggu
+plugin menyinkronkannya. Ingress memvalidasi pasangan dan menjalankan
+`nginx -t` sebelum reload. Jika validasi gagal, konfigurasi lama tetap aktif.
+Lihat [jaringan](networking.md).

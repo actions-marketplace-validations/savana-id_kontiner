@@ -7,7 +7,7 @@ import (
 )
 
 // MonitoringCredentials is a monitoring identity for the Prometheus that kt
-// setup-monitoring installs: it may only read /metrics and the scrape
+// setup monitoring installs: it may only read /metrics and the scrape
 // targets.
 type MonitoringCredentials struct {
 	CA          string `json:"ca"`

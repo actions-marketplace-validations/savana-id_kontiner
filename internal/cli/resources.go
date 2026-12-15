@@ -5,12 +5,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/savana-id/kontiner/internal/deploy"
+	"github.com/savana-id/kontiner/internal/manifest"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 // kind is one resource type of `kt get`.
@@ -31,6 +34,12 @@ type column struct {
 var kinds = []kind{
 	{name: "nodes", aliases: []string{"node", "no"}},
 	{name: "boxes", aliases: []string{"box", "bx"}},
+	{name: "external-secrets", aliases: []string{"external-secret", "externalsecret", "externalsecrets", "es"}, path: "/api/v1/external-secrets", columns: []column{
+		{"BOX", field("box")}, {"NAME", field("name")}, {"VAULT PATH", field("vaultPath")},
+	}},
+	{name: "secrets", aliases: []string{"secret"}, path: "/api/v1/secrets", columns: []column{
+		{"BOX", field("box")}, {"NAME", field("name")}, {"KEYS", field("keys")}, {"SOURCE VERSION", field("sourceVersion")}, {"AGE", age("updatedAt")},
+	}},
 	{name: "workloads", aliases: []string{"workload", "wl"}, path: "/api/v1/workloads", columns: []column{
 		{"BOX", field("box")}, {"NAME", field("name")}, {"IMAGE", field("image")},
 		{"READY", func(m map[string]any) string { return fmt.Sprintf("%s/%s", field("ready")(m), field("replicas")(m)) }},
@@ -54,6 +63,20 @@ var kinds = []kind{
 			return field("status")(m)
 		}}, {"BOX", field("box")}, {"NODES", field("nodes")}, {"OWNER", field("owner")},
 		{"GENERATION", field("generation")}, {"USED BY", field("usedBy")},
+	}},
+	{name: "cronjobs", aliases: []string{"cronjob", "cj", "cron"}, path: "/api/v1/cronjobs", columns: []column{
+		{"BOX", field("box")}, {"NAME", field("name")}, {"SCHEDULE", func(m map[string]any) string {
+			if z := field("timeZone")(m); z != "" {
+				return field("schedule")(m) + " (" + z + ")"
+			}
+			return field("schedule")(m)
+		}}, {"SUSPEND", field("suspend")}, {"ACTIVE", field("active")}, {"LAST", lastRun},
+		{"NEXT", func(m map[string]any) string {
+			if w := field("waiting")(m); w != "" {
+				return "waiting: " + truncate(w, 50)
+			}
+			return until(field("nextSchedule")(m))
+		}},
 	}},
 	{name: "instances", aliases: []string{"instance", "inst", "ins"}, path: "/api/v1/instances", columns: []column{
 		{"ID", field("id")}, {"BOX", field("box")}, {"WORKLOAD", field("workload")}, {"REVISION", field("revision")},
@@ -99,7 +122,7 @@ func kindHelp() string {
 		parts = append(parts, fmt.Sprintf("  %-11s %s", k.name, strings.Join(k.aliases, ", ")))
 	}
 	return "Usage: kt get KIND [--box NAME] [--workload NAME] [--output text|json]\n" +
-		"  --box/-b: workloads, instances, services, ingresses, volumes of one Box\n" +
+		"  --box/-b: workloads, instances, services, ingresses, volumes, cronjobs, external-secrets, secrets of one Box\n" +
 		"  --workload/-w: instances and services of one Workload\nKinds (and accepted short names):\n" + strings.Join(parts, "\n")
 }
 
@@ -121,7 +144,7 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := flag.NewFlagSet("kt get "+k.name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	output := fs.String("output", "text", "text or json")
+	output := fs.String("output", "", "text or json (default: text, or json for secrets scoped to a Box)")
 	var box, workload string
 	if k.name != "operations" {
 		fs.StringVar(&box, "box", "", "only those of this Box")
@@ -133,6 +156,9 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 	}
 	o := connFlags(fs)
 	if err := fs.Parse(args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
 		return deploy.ExitInvalid
 	}
 	if fs.NArg() != 0 {
@@ -143,17 +169,40 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, ")")
 		return deploy.ExitInvalid
 	}
+	path := k.path
+	scopedSecrets := k.name == "secrets" && box != ""
+	if scopedSecrets {
+		if !manifest.ValidName(box) {
+			fmt.Fprintln(stderr, "invalid Box name")
+			return deploy.ExitInvalid
+		}
+		path = "/api/v1/boxes/" + url.PathEscape(box) + "/secrets"
+	}
+	if *output != "" && *output != "text" && *output != "json" {
+		fmt.Fprintln(stderr, "--output must be text or json")
+		return deploy.ExitInvalid
+	}
 	c, code := connect(o, stderr)
 	if c == nil {
 		return code
 	}
+	if scopedSecrets && *output != "text" {
+		var list struct {
+			Items []sdk.SecretMetadata `json:"items"`
+		}
+		if err := c.JSON(context.Background(), "GET", path, nil, &list); err != nil {
+			return apiExit(err, stderr)
+		}
+		printJSON(stdout, list.Items)
+		return 0
+	}
 	var list struct {
 		Items []map[string]any `json:"items"`
 	}
-	if err := c.JSON(context.Background(), "GET", k.path, nil, &list); err != nil {
+	if err := c.JSON(context.Background(), "GET", path, nil, &list); err != nil {
 		return apiExit(err, stderr)
 	}
-	if box != "" || workload != "" {
+	if !scopedSecrets && (box != "" || workload != "") {
 		kept := list.Items[:0]
 		for _, it := range list.Items {
 			if (box == "" || it["box"] == box) && (workload == "" || it["workload"] == workload) {
@@ -186,6 +235,9 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(tw, strings.Join(hdr, "\t"))
 	for _, it := range list.Items {
+		if scopedSecrets {
+			it["box"] = box
+		}
 		var row []string
 		for _, col := range k.columns {
 			v := col.cell(it)
@@ -238,6 +290,25 @@ func age(key string) func(map[string]any) string {
 		}
 		return shortDuration(time.Since(t))
 	}
+}
+
+// lastRun is the latest run's phase and how long ago it was scheduled.
+func lastRun(m map[string]any) string {
+	runs, _ := m["runs"].([]any)
+	if len(runs) == 0 {
+		return ""
+	}
+	r, _ := runs[len(runs)-1].(map[string]any)
+	return field("phase")(r) + " " + age("scheduled")(r) + " ago"
+}
+
+// until renders a future RFC 3339 time as "in 4m".
+func until(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil || t.IsZero() {
+		return ""
+	}
+	return "in " + shortDuration(time.Until(t))
 }
 
 func shortDuration(d time.Duration) string {

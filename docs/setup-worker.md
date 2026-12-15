@@ -3,7 +3,7 @@
 **Status**
 - ✅ `worker preflight`, `node join`, `worker run` mode terhubung (heartbeat, menerima assignment, melapor status instance, fencing), dan mode standalone (Box dari `<data-dir>/boxes`).
 - ✅ Eksekutor container (runc): tarik image berdasarkan digest, rootfs sementara, volume bernama, user namespace, readiness, log, stop bertahap, dan pembersihan setelah agent restart. Uji smoke runc/Btrfs nyata belum dijalankan (lihat di bawah).
-- Belum: secret (Vault) dan profil init. Workload yang memakainya dilaporkan `Failed` dengan alasan yang jelas.
+- Belum: pemasangan Secret Kontiner dan profil init. Workload yang memakainya dilaporkan `Failed` dengan alasan yang jelas. Sinkronisasi dari Vault direncanakan melalui plugin terpisah.
 - Belum: `describe node`, `cordon`, `drain`, `label`.
 
 Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace dan cgroup, memasang volume, menjalankan init, dan melaporkan status ke master. Peran NGINX ingress dapat digabung dengan worker aplikasi pada cluster awal.
@@ -14,14 +14,14 @@ Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace
 - `runc` dan tooling OCI.
 - Btrfs untuk subvolume volume dan snapshot.
 - Rentang UID/GID yang konsisten antar-worker agar volume dapat dipindah.
-- Konektivitas ke API master, registry, dan Vault.
+- Konektivitas ke API master dan registry.
 
 ## 1. Provisioning host
 
 Pasang dependensi, lalu jalankan preflight untuk memverifikasi systemd, cgroup v2, runc, Btrfs, dan jaringan.
 
 ```sh
-kt worker preflight
+sudo kt worker preflight --data-dir /var/lib/kontiner
 ```
 
 Perbaiki setiap temuan sebelum melanjutkan. Worker yang gagal preflight akan terlihat oleh master dengan alasan penolakan.
@@ -52,16 +52,18 @@ Di master, terbitkan token. Keluarannya memuat fingerprint CA cluster dan perint
 kt node token create --ttl 1h
 ```
 
-Di worker:
+Jika master dijalankan sebagai layanan systemd, gunakan perintah penerbitan token dengan akun dan direktori data master dari [panduan master](setup-master.md#terbitkan-identitas-dan-token-worker).
+
+Di worker, jalankan join sebagai root. Pada contoh ini direktori volume Btrfs dipasang di `/var/lib/kontiner`.
 
 ```sh
-kt node join \
+sudo kt node join \
+  --data-dir /var/lib/kontiner \
   --server https://kontiner.lab.example:8443 \
   --token <TOKEN_ENROLLMENT> \
   --ca-sha256 sha256:<FINGERPRINT_CA> \
   --name worker-a \
   --label zone=lab
-kt worker run          # mode terhubung otomatis setelah join
 ```
 
 - **Kepercayaan ke master.** Worker hanya memercayai master lewat CA yang di-pin: `--ca-sha256` (fingerprint dari `node token create`) atau `--ca-file` (salinan `ca.crt`). Salah satunya wajib. Ambil fingerprint atau file CA dari kanal operator tepercaya, bukan dari server yang akan di-join. Bila server tidak menunjukkan CA itu, join ditolak sebelum token terkirim.
@@ -85,6 +87,37 @@ kt worker run          # mode terhubung otomatis setelah join
   - **Hanya untuk node tanpa assignment.** Periksa `kt describe box` untuk setiap Box. Selama fencing dan drain (KON-2.6) belum ada, master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Node dengan assignment jangan di-re-enroll: tunggu KON-2.6, atau bangun ulang cluster lab dari kosong.
   - Langkah: hentikan `worker run` di node lama; pindahkan `<data-dir>/cluster.json` dan `<data-dir>/pki` ke cadangan; terbitkan token baru; `node join --name <nama-huruf-kecil>`; jalankan `worker run`. Saat start, agent membersihkan container sisa. Registrasi lama tetap `NotReady` dan tidak menerima instance.
 - **Token** sekali pakai. Bisa juga lewat env `KONTINER_JOIN_TOKEN`, agar tidak tampil di daftar proses.
+
+## Jalankan worker sebagai layanan systemd
+
+Pasang binary di `/usr/local/bin/kt` dan salin [unit worker](../examples/systemd/kontiner-worker.service) dari root repositori. Unit membutuhkan hasil `kt node join` di direktori data, lalu menjalankan agent sebagai root untuk mengelola namespace, mount, dan jaringan host. `Delegate=yes` memberi worker akses ke cgroup yang didelegasikan systemd.
+
+Unit menjalankan `kt worker run --systemd` dengan `Type=notify`. systemd
+menerima sinyal siap setelah worker selesai inisialisasi lokal dan membuka
+endpoint metrik jika dikonfigurasi. Untuk memeriksa koneksi ke control plane,
+lihat status node di `kt get nodes`.
+
+```sh
+sudo install -m 0644 examples/systemd/kontiner-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kontiner-worker
+sudo systemctl status kontiner-worker
+sudo journalctl -u kontiner-worker -n 50 --no-pager
+```
+
+Untuk direktori atau alamat khusus, isi `/etc/kontiner/worker.env` sebelum menyalakan unit. Sesuaikan contoh dengan host:
+
+```ini
+KONTINER_WORKER_DATA_DIR=/mnt/btrfs/kontiner-worker
+KONTINER_WORKER_ADVERTISE=10.0.0.12
+KONTINER_WORKER_METRICS_LISTEN=10.0.0.12:9108
+```
+
+Pakai direktori yang sama saat preflight, join, dan menjalankan layanan. Untuk data pada mount lain, tambahkan `RequiresMountsFor=/mnt/btrfs/kontiner-worker` pada bagian `[Unit]` lewat `sudo systemctl edit kontiner-worker`. Alamat advertise ditentukan otomatis bila dikosongkan. Endpoint metrik opsional dan sebaiknya di-bind ke alamat privat.
+
+Untuk memindahkan worker yang sudah berjalan, hentikan proses `kt worker run` lama sebelum menyalakan unit dengan direktori data yang sama. Gunakan `sudo systemctl restart kontiner-worker` untuk memuat binary atau konfigurasi baru. Saat start kembali, worker membersihkan instance runtime yang tertinggal dan merekonsiliasi workload; rencanakan jeda layanan jika workload hanya punya satu replika. Untuk mode standalone manual, lihat [Mode standalone](#mode-standalone-tanpa-master).
+
+## Perilaku worker terhubung
 
 `worker run` dalam mode terhubung:
 - **Sinkronisasi.** Setiap `--sync-interval` (default 2s), agent mengirim heartbeat (versi, alamat, disk), mengambil assignment, menjalankannya, dan melaporkan status instance.

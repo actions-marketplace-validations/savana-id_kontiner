@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -267,5 +269,64 @@ func TestAgainstAPI(t *testing.T) {
 	}
 	if fin, err := op.WaitOperation(ctx, res2.OperationID, sdk.WaitOptions{PollInterval: 20 * time.Millisecond}); err != nil || fin.Phase != sdk.PhaseSucceeded {
 		t.Errorf("second rollout: %+v %v", fin, err)
+	}
+}
+
+// TestPatchWorkload changes a workload through the SDK: env replaces the
+// instances, replicas keeps them, a stale revision is refused.
+func TestPatchWorkload(t *testing.T) {
+	cl := startCluster(t)
+	op := cl.client(t, "alice", ca.RoleOperator)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	wait := func(r *sdk.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done, err := op.WaitOperation(ctx, r.OperationID, sdk.WaitOptions{PollInterval: 20 * time.Millisecond}); err != nil || done.Phase != sdk.PhaseSucceeded {
+			t.Fatalf("wait %+v %v", done, err)
+		}
+	}
+	ids := func() []string {
+		t.Helper()
+		wl, err := op.GetWorkload(ctx, "shop", "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, in := range wl.Instances {
+			if !in.Stopping {
+				out = append(out, in.ID)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	wait(op.Apply(ctx, []byte(strings.Replace(shop, "TAG", "1.0", 1)), sdk.ApplyOptions{}))
+	first := ids()
+
+	wait(op.SetEnv(ctx, "shop", "web", map[string]string{"MODE": "fast", "LOG": "info"}, sdk.PatchOptions{}))
+	withEnv := ids()
+	wl, _ := op.GetWorkload(ctx, "shop", "web")
+	if len(wl.Env) != 2 || wl.Env[0].Name != "LOG" || len(withEnv) != 2 || slices.Contains(withEnv, first[0]) || slices.Contains(withEnv, first[1]) {
+		t.Fatalf("after SetEnv: env %+v instances %v (were %v)", wl.Env, withEnv, first)
+	}
+
+	wait(op.Scale(ctx, "shop", "web", 3, sdk.PatchOptions{}))
+	scaled := ids()
+	if len(scaled) != 3 || !slices.Contains(scaled, withEnv[0]) || !slices.Contains(scaled, withEnv[1]) {
+		t.Fatalf("scale restarted instances: %v -> %v", withEnv, scaled)
+	}
+
+	if _, err := op.Scale(ctx, "shop", "web", 1, sdk.PatchOptions{IfRevision: 1}); !errors.Is(err, sdk.ErrPrecondition) || !errors.Is(err, sdk.ErrConflict) {
+		t.Errorf("stale revision: %v", err)
+	}
+	wait(op.UnsetEnv(ctx, "shop", "web", []string{"MODE"}, sdk.PatchOptions{}))
+	if wl, _ := op.GetWorkload(ctx, "shop", "web"); len(wl.Env) != 1 || wl.Env[0].Name != "LOG" {
+		t.Errorf("after UnsetEnv: %+v", wl.Env)
+	}
+	if _, err := op.PatchWorkload(ctx, "shop", "web", map[string]any{"replicas": -1}, sdk.PatchOptions{}); !errors.Is(err, sdk.ErrInvalid) {
+		t.Errorf("invalid patch: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/savana-id/kontiner/internal/cluster"
+	"github.com/savana-id/kontiner/internal/cron"
 	"github.com/savana-id/kontiner/internal/deploy"
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/manifest"
@@ -35,7 +36,14 @@ type Assignment struct {
 	RevisionNum int64                 `json:"revisionNum"`
 	Image       string                `json:"image"`
 	Spec        manifest.WorkloadSpec `json:"spec"`
+	APIAccess   bool                  `json:"apiAccess,omitempty"`
 	Stop        bool                  `json:"stop,omitempty"`
+	// Job names the CronJob this instance is a run of (Workload then holds
+	// the same name); empty for a Workload's instance.
+	Job string `json:"job,omitempty"`
+	// Keep holds a finished run's record (and so its logs) for the
+	// CronJob's history: collect does not delete it while set.
+	Keep bool `json:"keep,omitempty"`
 	// PlacedEpoch is the node's fence epoch when the instance was placed.
 	PlacedEpoch uint64          `json:"placedEpoch"`
 	CreatedAt   time.Time       `json:"createdAt"`
@@ -127,10 +135,14 @@ func ready(a Assignment, nodes map[string]cluster.Node) bool {
 	return s != nil && s.Ready && s.Phase == instance.PhaseReady
 }
 
-// specDigest identifies a workload spec. An instance whose spec equals the
+// specDigest identifies what an instance runs: image, user, env, files,
+// resources, volumes, probes, and init. An instance whose digest equals the
 // target's is current whatever revision created it, so an apply that changes
 // only other members, or a rollback to what is running, restarts nothing.
+// Replicas, scaling, rollout, and the progress deadline shape the workload,
+// not its instances: changing them adds or stops instances and replaces none.
 func specDigest(spec manifest.WorkloadSpec) string {
+	spec.Replicas, spec.Scaling, spec.Rollout, spec.ProgressDeadline = 0, manifest.Scaling{}, manifest.Rollout{}, ""
 	raw, _ := json.Marshal(spec)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:8])
@@ -220,13 +232,23 @@ func (m *Master) recordStatus(node string, r InstanceStatus) (string, error) {
 		case !cluster.AcceptStatus(a.PlacementGeneration, r.PlacementGeneration):
 			return fmt.Sprintf("stale placement generation %d (current %d)", r.PlacementGeneration, a.PlacementGeneration), nil
 		}
+		changed := statusChanged(a.Status, &r)
 		a.Status = &r
 		err = m.putAssignment(a, it.Revision)
 		if errors.Is(err, store.ErrConflict) {
 			continue // the controller changed the assignment: check again
 		}
+		if err == nil && changed {
+			m.notify(a.Box) // a rollout may be waiting for this
+		}
 		return "", err
 	}
+}
+
+// statusChanged reports a change a rollout acts on (not a mere heartbeat).
+func statusChanged(old, cur *InstanceStatus) bool {
+	return old == nil || old.Phase != cur.Phase || old.Ready != cur.Ready || old.IP != cur.IP ||
+		old.VolumesUnmounted != cur.VolumesUnmounted || old.Reason != cur.Reason
 }
 
 func (m *Master) putAssignment(a Assignment, rev int64) error {
@@ -280,23 +302,89 @@ func (m *Master) Reconcile(now time.Time) error {
 		if op.Phase.Terminal() {
 			continue
 		}
-		var err error
-		switch op.Type {
-		case OpApplyBox:
-			err = m.reconcileApply(op, now)
-		case OpDeleteBox:
-			err = m.reconcileDelete(op)
-		default:
-			continue
-		}
-		if err != nil && !errors.Is(err, operation.ErrPhaseChanged) && !errors.Is(err, store.ErrConflict) {
+		if err := m.reconcileOp(op, now); err != nil && !transient(err) {
 			errs = append(errs, fmt.Errorf("operation %s: %w", op.ID, err))
 		}
+	}
+	if err := m.reconcileCluster(now); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// Reconcile runs everything in one pass, one Box after another: tests and
+// tools use it. A running master uses a Controller, which works on Boxes in
+// parallel and on the cluster-wide tasks separately.
+
+// reconcileOp advances one Box operation.
+func (m *Master) reconcileOp(op operation.Operation, now time.Time) error {
+	switch op.Type {
+	case OpApplyBox:
+		return m.reconcileApply(op, now)
+	case OpDeleteBox:
+		return m.reconcileDelete(op)
+	}
+	return nil
+}
+
+// transient errors mean another writer moved first: retry soon.
+func transient(err error) bool {
+	return errors.Is(err, operation.ErrPhaseChanged) || errors.Is(err, store.ErrConflict)
+}
+
+// reconcileCluster runs the tasks that are not about one Box operation:
+// cron jobs and forgetting stopped instances.
+func (m *Master) reconcileCluster(now time.Time) error {
+	var errs []error
+	if err := m.reconcileCronJobs(now); err != nil {
+		errs = append(errs, fmt.Errorf("cronjobs: %w", err))
 	}
 	if err := m.collect(); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// ReconcileBox advances the operation in progress for box, if any. more
+// reports that it is still in progress, so it should be looked at again.
+func (m *Master) ReconcileBox(box string, now time.Time) (more bool, err error) {
+	op, ok, err := m.Operations.Active(boxTarget(box))
+	if err != nil {
+		return true, err
+	}
+	if !ok || op.Phase.Terminal() || (op.Type != OpApplyBox && op.Type != OpDeleteBox) {
+		return false, nil
+	}
+	if err := m.reconcileOp(op, now); err != nil {
+		if transient(err) {
+			return true, nil
+		}
+		return true, fmt.Errorf("operation %s: %w", op.ID, err)
+	}
+	if op, err = m.Operations.Get(op.ID); err != nil {
+		return true, err
+	}
+	return !op.Phase.Terminal(), nil
+}
+
+// OpenBoxes lists the Boxes with an operation in progress.
+func (m *Master) OpenBoxes() ([]string, error) {
+	ops, err := m.Operations.List()
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(ops, func(i, j int) bool { return ops[i].CreatedAt.Before(ops[j].CreatedAt) })
+	seen := map[string]bool{}
+	var boxes []string
+	for _, op := range ops {
+		box, isBox := strings.CutPrefix(op.Target, "box/")
+		if op.Phase.Terminal() || !isBox || seen[box] || (op.Type != OpApplyBox && op.Type != OpDeleteBox) {
+			continue
+		}
+		seen[box] = true
+		boxes = append(boxes, box)
+	}
+	return boxes, nil
 }
 
 // collect deletes stopped assignments once it is safe to forget them.
@@ -319,7 +407,7 @@ func (m *Master) collect() error {
 		return err
 	}
 	for id, a := range all {
-		if !a.Stop {
+		if !a.Stop || a.Keep {
 			continue
 		}
 		n, known := nodes[a.Node]
@@ -391,6 +479,12 @@ func (m *Master) reconcileApply(op operation.Operation, now time.Time) error {
 			st.Members = members
 			if why == "" && !done && now.Sub(op.CreatedAt) > deadline(rec) {
 				why = fmt.Sprintf("progress deadline %s exceeded", deadline(rec))
+				for _, member := range members {
+					if _, wait, ok := strings.Cut(member.Reason, "; waiting for "); ok {
+						why += "; " + wait
+						break
+					}
+				}
 			}
 			if done {
 				if err := m.saveRollout(op.ID, st); err != nil {
@@ -496,7 +590,7 @@ func (m *Master) converge(rec BoxRecord, st *RolloutState, now time.Time) ([]dep
 		wanted[w.Name] = true
 	}
 	for id, a := range all {
-		if a.Box == rec.Name && !wanted[a.Workload] {
+		if a.Box == rec.Name && a.Job == "" && !wanted[a.Workload] {
 			if err := m.stop(a, revs[id]); err != nil {
 				return nil, "", false, err
 			}
@@ -525,6 +619,18 @@ func (m *Master) converge(rec BoxRecord, st *RolloutState, now time.Time) ([]dep
 		}
 		members = append(members, mem)
 		workloadsDone = workloadsDone && done
+	}
+	for _, c := range rec.Bundle.CronJobs {
+		mem := deploy.Member{Kind: "CronJob", Name: c.Name, Phase: string(operation.Succeeded), Reason: "scheduled"}
+		if sched, err := cron.Parse(c.Spec.Schedule); err == nil {
+			if next := sched.Next(now.In(c.Spec.Location())); !next.IsZero() && !c.Spec.Suspend {
+				mem.Reason = "next run " + next.Format(time.RFC3339)
+			}
+		}
+		if c.Spec.Suspend {
+			mem.Reason = "suspended"
+		}
+		members = append(members, mem)
 	}
 	if failure, err := m.reserveNodePorts(rec); err != nil {
 		return nil, "", false, err
@@ -578,16 +684,18 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 
 	mem := deploy.Member{Kind: "Workload", Name: w.Name, Phase: string(operation.Running)}
 	want := w.Spec.Replicas
+	systemOnly := systemPlacement(rec.Name, list)
 	var cur, old []Assignment
 	stopping := 0
 	for _, a := range all {
-		if a.Box != rec.Name || a.Workload != w.Name {
+		if a.Box != rec.Name || a.Workload != w.Name || a.Job != "" {
 			continue
 		}
 		switch {
 		case a.Stop:
 			stopping++
-		case currentFor(a, w):
+		case currentFor(a, w) && a.APIAccess == (rec.Bundle.APIAccess != nil) &&
+			(len(a.Volumes) != 0 || nodes[a.Node].SystemWorker == systemOnly):
 			cur = append(cur, a)
 		default:
 			old = append(old, a)
@@ -614,6 +722,12 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 		}
 	}
 	mem.Reason = fmt.Sprintf("%d/%d ready", readyCur, want)
+	for _, a := range cur {
+		if s := trusted(a, nodes); s != nil && s.Phase == instance.PhaseStarting && s.Reason != "" {
+			mem.Reason += "; waiting for " + s.Reason
+			break
+		}
+	}
 	stop := func(a Assignment) error { stopping++; return m.stop(a, revs[a.InstanceID]) }
 
 	// Surplus of this revision: stop the not-ready ones first.
@@ -715,7 +829,17 @@ func (m *Master) place(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], c
 	// Only nodes that report place new instances: a registration whose
 	// agent never ran, or a silent node, would leave them pending.
 	req.Now, req.HeartbeatGrace = now, HeartbeatGrace
-	fit := withAllocations(list, all)
+	req.SystemOnly = systemPlacement(rec.Name, list)
+	// Capacity is shared by every Box: reserve it under the placement lock,
+	// from the assignments as they are now, not as this pass first read
+	// them (another Box may have been placed since).
+	m.sched.Lock()
+	defer m.sched.Unlock()
+	fresh, _, err := m.assignments()
+	if err != nil {
+		return mem, "", false, err
+	}
+	fit := withAllocations(list, fresh)
 	if wait, failure, err := m.provisionVolumes(rec, req, fit, now); err != nil {
 		return mem, "", false, err
 	} else if failure != "" {
@@ -725,6 +849,9 @@ func (m *Master) place(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], c
 		return mem, "", false, nil
 	}
 	res := scheduler.Schedule(req, n, fit)
+	if placeHook != nil {
+		placeHook() // tests: widen the gap between choosing nodes and recording it
+	}
 	epochs := map[string]uint64{}
 	for _, nd := range list {
 		epochs[nd.Name] = nd.FenceEpoch
@@ -739,6 +866,10 @@ func (m *Master) place(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], c
 	}
 	return mem, "", false, nil
 }
+
+// placeHook, when set by a test, runs between choosing nodes and recording
+// the placement.
+var placeHook func()
 
 func request(s manifest.WorkloadSpec) (scheduler.Request, error) {
 	cpu, err := quantity.ParseCPUMillis(s.Resources.Requests.CPU)
@@ -802,7 +933,7 @@ func (m *Master) create(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], 
 		Assignment: cluster.Assignment{WorkloadID: rec.Name + "/" + w.Name, InstanceID: id,
 			Revision: strconv.FormatInt(rec.Revision, 10), PlacementGeneration: gen, Node: node,
 			Resources: res, Volumes: vols, VolumeGenerations: gens},
-		Box: rec.Name, Workload: w.Name, RevisionNum: rec.Revision, Image: w.Spec.Image, Spec: w.Spec,
+		Box: rec.Name, Workload: w.Name, RevisionNum: rec.Revision, Image: w.Spec.Image, Spec: w.Spec, APIAccess: rec.Bundle.APIAccess != nil,
 		PlacedEpoch: epoch, CreatedAt: time.Now().UTC(),
 	}
 	return m.putAssignment(a, 0)
@@ -853,9 +984,14 @@ func (m *Master) nextGeneration() (uint64, error) {
 // current reports whether a is a current instance of one of rec's workloads.
 func (rec BoxRecord) current(a Assignment) bool {
 	for _, w := range rec.Bundle.Workloads {
-		if currentFor(a, w) {
+		if currentFor(a, w) && a.APIAccess == (rec.Bundle.APIAccess != nil) {
 			return true
 		}
 	}
 	return false
+}
+
+// CurrentPluginAssignment limits Box credentials to the current plugin workload.
+func (rec BoxRecord) CurrentPluginAssignment(a Assignment) bool {
+	return rec.Name == a.Box && PluginBox(a.Box) && a.APIAccess && rec.Bundle.APIAccess != nil && rec.current(a)
 }

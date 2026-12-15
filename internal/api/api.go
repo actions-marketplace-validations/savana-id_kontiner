@@ -19,6 +19,7 @@
 //	POST /api/v1/apply[?dryRun=true]       operator                   YAML Box manifest; Idempotency-Key header
 //	GET  /api/v1/boxes/{name}              operator, deployer         desired, last successful, actual
 //	POST /api/v1/boxes/{name}/rollback     operator, deployer         re-apply an earlier revision
+//	PATCH /api/v1/boxes/{name}/workloads/{workload} operator, deployer  merge-patch a workload spec (new revision)
 //	GET  /api/v1/ingress/config            worker (ingress agent)     routes + generation
 //	POST /api/v1/ingress/ack               worker (ingress agent)     generation applied
 //	GET  /api/v1/logs?box=|workload=|instance= operator, deployer  recent logs, read from the workers
@@ -134,11 +135,13 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("POST /api/v1/apply", s.requireID(s.apply, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/boxes", s.requireID(s.listBoxes, ca.RoleOperator, ca.RoleDeployer))
 	s.resourceRoutes(mux)
+	s.secretRoutes(mux)
 	s.logRoutes(mux)
 	mux.HandleFunc("POST /api/v1/monitoring/credentials", s.require(s.monitoringCredentials, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}", s.requireID(s.getBox, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}", s.requireID(s.deleteBox, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/boxes/{name}/rollback", s.requireID(s.rollback, ca.RoleOperator, ca.RoleDeployer))
+	mux.HandleFunc("PATCH /api/v1/boxes/{name}/workloads/{workload}", s.requireID(s.patchWorkload, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/ingress/config", s.require(s.ingressConfig, ca.RoleWorker))
 	mux.HandleFunc("POST /api/v1/ingress/ack", s.require(s.ingressAck, ca.RoleWorker))
 	scrape := s.require(metricsHandler.ServeHTTP, ca.RoleOperator, ca.RoleMonitoring)

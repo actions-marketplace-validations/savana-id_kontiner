@@ -110,6 +110,8 @@ func (l *lab) workers() {
 			switch {
 			case a.Stop:
 				r.Phase, r.VolumesUnmounted = instance.PhaseStopped, l.unmount
+			case l.behave[tag] == "done": // a job that finished
+				r.Phase, r.Exit = instance.PhaseFailed, &instance.ExitStatus{Exited: true}
 			case l.behave[tag] == "fail":
 				r.Phase, r.Reason = instance.PhaseFailed, "exit code 1"
 			case l.behave[tag] == "slow":

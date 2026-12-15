@@ -43,6 +43,8 @@ func (s *Server) resourceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/ingresses", s.requireID(list(s.M.ListIngresses, func(x master.IngressSummary) string { return x.Box }), roles...))
 	mux.HandleFunc("GET /api/v1/volumes", s.requireID(list(s.M.ListVolumes, func(x master.VolumeSummary) string { return x.Box }), roles...))
 	mux.HandleFunc("POST /api/v1/volumes", s.requireID(s.createVolume, ca.RoleOperator))
+	mux.HandleFunc("GET /api/v1/cronjobs", s.requireID(list(func() ([]master.CronJobSummary, error) { return s.M.ListCronJobs(s.now()) },
+		func(x master.CronJobSummary) string { return x.Box }), roles...))
 	mux.HandleFunc("GET /api/v1/instances", s.requireID(list(s.M.ListInstances, func(x master.InstanceSummary) string { return x.Box }), roles...))
 	// A deployer sees apply operations of its Boxes, as with GET /operations/{id}.
 	mux.HandleFunc("GET /api/v1/operations", s.requireID(list(s.M.ListOperations, func(x master.OperationSummary) string {

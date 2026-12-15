@@ -5,13 +5,17 @@
 package master
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"github.com/savana-id/kontiner/internal/hpa"
 	"github.com/savana-id/kontiner/internal/version"
 	"github.com/savana-id/kontiner/internal/vertical"
 	"io"
+	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/savana-id/kontiner/internal/ca"
@@ -46,6 +50,19 @@ type Master struct {
 	Version string
 	// CACreated reports whether this bootstrap created the CA (vs. loaded one).
 	CACreated bool
+
+	// sched serializes placement: choosing nodes reads the free capacity
+	// of every node, so two Boxes placed at once must not both take it.
+	sched sync.Mutex
+	// kick, when a Controller runs, queues a Box whose state changed.
+	kick atomic.Pointer[func(box string)]
+}
+
+// notify tells the running Controller, if any, that box needs work.
+func (m *Master) notify(box string) {
+	if f := m.kick.Load(); f != nil && box != "" {
+		(*f)(box)
+	}
 }
 
 func pkiDir(dataDir string) string     { return filepath.Join(dataDir, "master", "pki") }
@@ -75,21 +92,129 @@ func (m *Master) Close() error {
 	return nil
 }
 
+// etcdDir is the embedded etcd's data directory.
+func etcdDir(dataDir string) string { return filepath.Join(dataDir, "master", "etcd") }
+
+// StoreOptions selects the control-plane store: the etcd embedded in the
+// master (data in <data-dir>/master/etcd) unless EtcdEndpoints name an
+// external etcd cluster.
+type StoreOptions struct {
+	EtcdEndpoints []string
+	EtcdTLS       *tls.Config
+}
+
+func (o StoreOptions) etcd(dataDir string) store.EtcdOptions {
+	return store.EtcdOptions{Dir: etcdDir(dataDir), Endpoints: o.EtcdEndpoints, TLS: o.EtcdTLS}
+}
+
 // Backup writes a verified copy of the control-plane state to w. It works
 // while the master runs. The CA and tokens are backed up separately (see
 // docs/setup-master.md): the CA key never goes into the state backup.
-func Backup(dataDir string, w io.Writer) error { return store.BackupFile(statePath(dataDir), w) }
+func Backup(dataDir string, w io.Writer) error { return BackupWith(dataDir, StoreOptions{}, w) }
+
+// BackupWith is Backup for the store o selects. A running master's
+// embedded etcd is read through its private socket.
+func BackupWith(dataDir string, o StoreOptions, w io.Writer) error {
+	if len(o.EtcdEndpoints) == 0 && store.EmbeddedRunning(etcdDir(dataDir)) {
+		kv, err := store.DialEmbedded(etcdDir(dataDir), "")
+		if err != nil {
+			return err
+		}
+		defer kv.Close()
+		return kv.Backup(w)
+	}
+	kv, err := openState(dataDir, o)
+	if err != nil {
+		return err
+	}
+	defer kv.Close()
+	return kv.Backup(w)
+}
 
 // Restore replaces the control-plane state from a backup while the master is
 // stopped, and returns the new control-plane epoch.
 func Restore(dataDir string, r io.Reader) (int64, error) {
-	return store.RestoreFile(statePath(dataDir), r)
+	return RestoreWith(dataDir, StoreOptions{}, r)
+}
+
+// RestoreWith is Restore for the store o selects. With an external etcd
+// cluster, every master must be stopped first: that cannot be checked here.
+func RestoreWith(dataDir string, o StoreOptions, r io.Reader) (int64, error) {
+	kv, err := openState(dataDir, o)
+	if err != nil {
+		return 0, err
+	}
+	defer kv.Close()
+	return kv.Import(r, false)
+}
+
+// openState opens the control-plane store, moving the state of a master
+// that kept it in master/state.json (before etcd) into etcd on first use.
+func openState(dataDir string, o StoreOptions) (*store.EtcdKV, error) {
+	kv, err := store.OpenEtcd(o.etcd(dataDir))
+	if errors.Is(err, store.ErrLocked) {
+		return nil, fmt.Errorf("%w: stop it, or use the API", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := migrateFileState(dataDir, kv); err != nil {
+		kv.Close()
+		return nil, err
+	}
+	return kv, nil
+}
+
+// migrateFileState imports master/state.json into etcd once, keeping the
+// control-plane epoch (workers carry on), then renames the file. It is safe
+// to repeat after a crash: a marker file says an import was under way, and
+// an import replaces whatever a previous attempt left.
+func migrateFileState(dataDir string, kv *store.EtcdKV) error {
+	path := statePath(dataDir)
+	marker := path + ".migrating"
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	// A master of the previous version still running on this state would
+	// keep writing to it.
+	unlock, err := store.LockFile(path + ".lock")
+	if err != nil {
+		return fmt.Errorf("move %s into etcd: %w", path, err)
+	}
+	defer unlock()
+	_, statErr := os.Stat(marker)
+	empty, err := kv.Empty()
+	if err != nil {
+		return err
+	}
+	if !empty && statErr != nil {
+		return fmt.Errorf("%s exists but etcd already holds state: move one of them aside (the file is the state from before etcd)", path)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	_, err = kv.Import(f, true)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("move %s into etcd: %w", path, err)
+	}
+	if err := os.Rename(path, path+".moved-to-etcd"); err != nil {
+		return err
+	}
+	return os.Remove(marker)
 }
 
 // Bootstrap prepares the master data directory, loading the cluster CA if one
 // exists or creating and persisting it otherwise, and opens the enrollment
 // token store. It is idempotent: a second call reuses the existing CA.
-func Bootstrap(dataDir string) (*Master, error) {
+func Bootstrap(dataDir string) (*Master, error) { return BootstrapWith(dataDir, StoreOptions{}) }
+
+// BootstrapWith is Bootstrap with the control-plane store o selects.
+func BootstrapWith(dataDir string, o StoreOptions) (*Master, error) {
 	authority, existed, err := ca.LoadFrom(pkiDir(dataDir))
 	if err != nil {
 		return nil, err
@@ -105,12 +230,9 @@ func Bootstrap(dataDir string) (*Master, error) {
 		}
 		created = true
 	}
-	// Single-node state persisted to one file so a restarted master keeps its
-	// nodes and operations; the etcd-backed KV replaces it for HA.
-	kv, err := store.OpenFileKV(statePath(dataDir))
-	if errors.Is(err, store.ErrLocked) {
-		return nil, fmt.Errorf("%w: stop it, or use the API", err)
-	}
+	// The control-plane state lives in etcd: embedded in this process for a
+	// single master, or an external cluster.
+	kv, err := openState(dataDir, o)
 	if err != nil {
 		return nil, err
 	}

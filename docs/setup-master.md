@@ -1,58 +1,131 @@
 # Setup master
 
-**Status** — `kt master init`, `master serve`, `master user create`, dan `node token create` sudah tersedia (✅). Perintah lain masih rancangan. State master disimpan di satu file (`master/state.json`) sampai etcd menggantikannya.
-
 Master menjalankan control plane: API dan autentikasi, scheduler dan controller, serta etcd. Master memvalidasi manifest, menjadwalkan workload, merekonsiliasi state, dan menerbitkan konfigurasi rute ke NGINX.
 
-Komponen master dijalankan sebagai container OCI, bukan paket host. etcd dan API/controller dimulai sebagai container bootstrap oleh agent dari image cache lokal sebelum control plane tersedia, dengan datanya pada volume Btrfs bernama. Registry dan Vault menyusul dengan pola yang sama.
+Secara default, etcd berjalan di proses master dan menyimpan data di `<data-dir>/master/etcd`. Master juga bisa menggunakan cluster etcd eksternal melalui `--etcd-endpoints` dan flag TLS. Jika Vault dipakai, [plugin eksternal](../DESIGN.md#secret-vault-dan-inisialisasi-ala-incus) dipasang setelah API siap.
 
 ## Prasyarat
 
 - Host Linux dengan systemd dan cgroup v2.
 - Penyimpanan untuk etcd dengan backup terjadwal.
+- Btrfs dan dependensi [worker](setup-worker.md#prasyarat) pada host master untuk worker sistem.
 - Nama DNS/alamat stabil untuk endpoint API.
 
-## Langkah bootstrap
+## Jalankan master sebagai layanan systemd
 
-1. **Pasang binary** `kt` pada host master.
-2. **Inisialisasi state dan CA.** Siapkan etcd dan buat CA cluster untuk menandatangani sertifikat worker dan API.
-   ```sh
-   kt master init --data-dir /var/lib/kontiner
-   ```
-3. **Start API** ✅ sebagai unit systemd. API hanya melayani TLS 1.3. Sertifikat server diterbitkan dari CA cluster untuk nama di `--advertise`, lalu diterbitkan ulang otomatis saat start bila nama berubah atau sudah melewati dua pertiga masa berlaku.
-   ```sh
-   kt master serve --data-dir /var/lib/kontiner --listen :8443 --advertise kontiner.lab.example,10.0.0.5
-   ```
-   Setiap endpoint kecuali enrollment mewajibkan sertifikat client dari CA cluster. Otorisasi berdasarkan peran di sertifikat: `workers` (status node sendiri, perpanjangan), `operators` (node, token, semua operasi, metrik), `deployers` untuk CI (apply Box, melihat operasi apply, dan membatalkan apply miliknya sendiri), dan `monitoring` (hanya `/metrics` dan discovery target). Peran worker selalu ditetapkan master, sehingga CSR tidak bisa meminta peran lain.
-4. **Terbitkan identitas operator, CI, dan Prometheus** ✅ di host master (pemegang kunci CA). Perintah ini dan `node token create` tetap bisa dijalankan saat `master serve` berjalan:
-   ```sh
-   kt master user create alice --role operator --out ~/.kontiner/alice
-   kt master user create github-ci --role deployer --out ./github-ci
-   kt master user create prometheus --role monitoring --out ./prometheus-discovery
-   ```
-   Masa berlaku default identitas deployer (CI) adalah 30 hari; peran lain 1 tahun. Ubah dengan `--valid-for`, misalnya `--valid-for 168h`, dalam rentang 1h sampai 8760h. Untuk CI produksi, batasi deployer ke Box tertentu dengan `--box NAMA` (bisa diulang).
-5. **Terbitkan token enrollment pertama** untuk mendaftarkan worker.
-   ```sh
-   kt node token create --ttl 1h
-   ```
-   Token bersifat sekali pakai. Simpan untuk dipakai saat [setup worker](setup-worker.md).
+Pasang `kt` di `/usr/local/bin/kt`, lalu jalankan dari root repositori. Unit memakai akun layanan `kontiner-master`. systemd menyiapkan direktori privat `/var/lib/kontiner-master` untuk state, dan `kt master serve` menginisialisasi CA serta etcd pada start pertama.
+
+```sh
+getent passwd kontiner-master >/dev/null || \
+  sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kontiner-master
+sudo install -m 0644 examples/systemd/kontiner-master.service \
+  examples/systemd/kontiner-master-worker.service \
+  examples/systemd/kontiner-control-plane.target /etc/systemd/system/
+sudo install -d -m 0755 /etc/kontiner
+```
+
+Unit secara default mendengarkan di loopback. Agar worker di host lain dan operator di dalam Box bisa terhubung, tulis IP lokal yang akan dipakai master dan nama DNS atau IP yang dipakai klien ke `/etc/kontiner/master.env`. Ganti alamat contoh berikut sesuai host. `KONTINER_MASTER_ADVERTISE` adalah daftar nama untuk sertifikat TLS API, sedangkan `KONTINER_MASTER_LISTEN` menentukan alamat bind.
+
+```ini
+KONTINER_MASTER_LISTEN=10.0.0.5:8443
+KONTINER_MASTER_ADVERTISE=kontiner.lab.example,10.0.0.5
+```
+
+Saat `kontiner-master` dimulai, systemd juga memulai `kontiner-master-worker`.
+Service ini bergabung otomatis sebagai `master-worker-node` dengan CA lokal, tanpa token enrollment manual dan tanpa menyimpan kunci CA di direktori worker. Selanjutnya scheduler memesan worker tersebut untuk Box sistem, termasuk `monitoring` dan semua Box `plugin-*` seperti operator Vault. Workload aplikasi membutuhkan worker biasa.
+
+Direktori worker sistem default adalah `/var/lib/kontiner-system-worker` dan harus berada di Btrfs. Jika master bind ke IP selain loopback atau direktori worker berada di mount lain, sesuaikan `/etc/kontiner/master-worker.env`, misalnya:
+
+```ini
+KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:8443
+KONTINER_SYSTEM_WORKER_ADVERTISE=10.0.0.5
+KONTINER_SYSTEM_WORKER_DATA_DIR=/mnt/btrfs/kontiner-system-worker
+```
+
+Gunakan URL yang sesuai dengan sertifikat master. Buat direktori Btrfs khusus terlebih dulu bila memakai mount lain, lalu tambahkan `RequiresMountsFor=` untuk direktori itu di bagian `[Unit]` melalui `systemctl edit kontiner-master-worker`. Jalankan satu agent worker pada host master agar pengelolaan bridge dan firewall tetap konsisten. Bila master memakai etcd eksternal, tambahkan flag endpoint dan TLS yang sama pada perintah `master join-system-worker` dalam drop-in unit worker sistem.
+
+Jika master sudah punya data, hentikan proses sebelumnya sebelum menyalakan unit. Isi `KONTINER_MASTER_DATA_DIR` dengan nilai `--data-dir` lama. Pastikan akun layanan punya izin membaca dan menulis data itu, atau sesuaikan `User=` dan `Group=` lewat `sudo systemctl edit kontiner-master` agar memakai pemilik state sebelumnya. Pertahankan opsi koneksi etcd eksternal yang sudah digunakan, jika ada, lewat `ExecStart` pada drop-in yang sama.
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now kontiner-control-plane.target
+sudo systemctl status kontiner-control-plane.target
+sudo systemctl status kontiner-master
+sudo systemctl status kontiner-master-worker
+sudo journalctl -u kontiner-master -n 50 --no-pager
+```
+
+Gunakan `sudo systemctl restart kontiner-control-plane.target` untuk
+merestart master dan worker sistem bersama, atau `sudo systemctl stop
+kontiner-control-plane.target` untuk menghentikan keduanya. Worker aplikasi tetap
+dikelola oleh `kontiner-worker.service` di host masing-masing. Jika hanya master
+yang perlu direstart, gunakan `sudo systemctl restart kontiner-master`.
+
+`kt master serve --systemd` memberi tahu systemd setelah API selesai
+diinisialisasi dan port sudah terbuka. `kt worker run --systemd` memberi tahu
+systemd setelah inisialisasi lokal selesai. Status node `Ready` tetap mengikuti
+heartbeat yang ditampilkan `kt get nodes`. Kedua flag dipakai dalam unit
+`Type=notify`; pemasangan unit dilakukan dengan langkah di atas.
+
+Saat upgrade dari unit lama yang di-enable langsung, gunakan
+`sudo systemctl disable kontiner-master.service` tanpa menghentikan prosesnya,
+lalu enable target seperti di atas. Setelah mengganti binary, konfigurasi, atau
+unit, restart komponen yang berubah. Jalankan `daemon-reload` jika unit atau
+drop-in berubah. Restart memakai direktori data yang sama.
+
+Controller Box berjalan di proses yang sama. `--controller-workers` (default 8) mengatur jumlah Box yang dapat direkonsiliasi paralel. `--reconcile-interval` (default 2s) mengatur pemeriksaan berkala rollout yang sedang berlangsung. API memakai TLS 1.3 dan sertifikat klien dari CA cluster untuk autentikasi di luar enrollment.
+
+## Terbitkan identitas dan token worker
+
+Jalankan dari host master. Sesuaikan `master_dir` dengan konfigurasi unit. Contoh ini menyerahkan direktori kredensial operator kepada pengguna terminal saat ini.
+
+```sh
+master_dir=/var/lib/kontiner-master
+mkdir -p -m 0700 "$HOME/.kontiner"
+sudo /usr/local/bin/kt master user create alice --role operator \
+  --data-dir "$master_dir" --out "$HOME/.kontiner/alice"
+sudo chown -R "$(id -u):$(id -g)" "$HOME/.kontiner/alice"
+sudo -u kontiner-master /usr/local/bin/kt node token create --ttl 1h --data-dir "$master_dir"
+```
+
+Token bersifat sekali pakai untuk [setup worker](setup-worker.md). Untuk CI, buat identitas terpisah dengan `--role deployer --box NAMA`. Untuk Prometheus, gunakan `--role monitoring`. Masa berlaku default deployer adalah 30 hari dan peran lain 1 tahun. Gunakan `--valid-for` untuk mengubahnya.
 
 ## Verifikasi
 
 ```sh
 kt context add lab --server https://kontiner.lab.example:8443 --credentials ~/.kontiner/alice
-kt get nodes          # master sehat, belum ada worker
+kt get nodes          # master-worker-node muncul sebagai Ready setelah heartbeat
 ```
+
+Pada upgrade cluster, apply ulang Box sistem stateless untuk memindahkan placement ke worker sistem. Untuk Box sistem stateful seperti monitoring, pindahkan atau pulihkan volume ke worker sistem sebelum rollout. Scheduler mempertahankan batas placement saat worker sistem offline.
+
+### Demo satu host
+
+`SYSTEM_WORKER=1 scripts/setup-demo.sh up` otomatis menyiapkan master dan
+`master-worker-node` tanpa memasang unit systemd. Demo baru dengan `MONITORING=1`
+atau `VAULT_DEMO=1` memilih worker sistem jika addon aplikasi tidak ikut dipilih.
+Demo gabungan pada satu host memakai worker bersama dengan `SYSTEM_WORKER=0`.
+
+Skrip memakai kembali identitas di `WORKER_DIR` saat melanjutkan demo. Untuk
+mencoba mode lain tanpa menghapus state lama, pilih `DEMO_DIR` dan `WORKER_DIR`
+baru setelah menghentikan demo lama. Untuk tata letak dengan worker sistem dan
+worker aplikasi yang terpisah, jalankan [worker aplikasi](setup-worker.md) di
+host lain.
 
 ## Backup dan pemulihan
 
-State control plane ✅ (node, operasi, revisi Box, assignment) disimpan di `master/state.json`. Hanya satu proses yang boleh membukanya: `master serve` kedua pada data dir yang sama ditolak.
+State control plane (node, operasi, revisi Box, assignment) tersimpan di etcd. Satu proses master dapat membuka direktori etcd embedded pada satu waktu. Gunakan direktori data dan akun layanan yang sesuai dengan unit.
 
 ```sh
-kt master backup --out /backup/kontiner-state-$(date +%F).json   # aman saat master berjalan
-systemctl stop kontiner-master
-kt master restore --from /backup/kontiner-state-2026-12-14.json  # ditolak bila master masih berjalan
-systemctl start kontiner-master
+sudo install -d -m 0700 -o kontiner-master -g kontiner-master /var/backups/kontiner-master
+backup=/var/backups/kontiner-master/state-$(date +%F).json
+sudo -u kontiner-master /usr/local/bin/kt master backup --data-dir /var/lib/kontiner-master \
+  --out "$backup"
+# Saat pemulihan, isi backup dengan path file yang ingin dipulihkan.
+sudo systemctl stop kontiner-master
+sudo -u kontiner-master /usr/local/bin/kt master restore --data-dir /var/lib/kontiner-master \
+  --from "$backup"
+sudo systemctl start kontiner-master
 ```
 
 - Backup memverifikasi checksum dan ditulis dengan mode 0600.
@@ -60,7 +133,7 @@ systemctl start kontiner-master
 - Restore selalu menaikkan epoch control plane di atas epoch snapshot maupun state yang diganti, sehingga assignment sebelum restore dapat dikenali sebagai usang.
 - Worker menerima epoch control plane bersama daftar assignment dan mengirimnya kembali di setiap heartbeat dan laporan instance. Setelah restore, laporan dengan epoch lama ditolak (409 `stale_epoch`). Worker lalu mengambil ulang daftar assignment dalam putaran sync yang sama: instance yang di-assign setelah backup dihentikan, instance dari state hasil restore dijalankan, dan laporan berikutnya kembali diterima. Log worker mencatat `control plane restored (epoch A -> B)`.
 - Agent versi lama belum mengirim epoch. Setelah restore, laporannya ditolak terus dan node tampil NotReady. Upgrade semua worker sebelum memakai restore.
-- Kunci CA (`master/pki`) dan token (`master/tokens.json`) **tidak** termasuk backup state. Backup keduanya terpisah, ke lokasi yang lebih terlindungi.
+- Simpan backup terpisah untuk CA (`master/pki`), token enrollment (`master/tokens.json`), dan kunci enkripsi Secret (`master/secrets.key`, bila ada).
 
 Jadwalkan backup etcd, Vault, dan registry secara terpisah. Uji restore control plane secara terisolasi: hentikan assignment lama dan rekonsiliasi kepemilikan volume aktual sebelum mengizinkan penempatan baru. Lihat bagian pemulihan di [DESIGN.md](../DESIGN.md).
 

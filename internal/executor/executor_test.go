@@ -784,3 +784,44 @@ func TestWorkloadFilesMounted(t *testing.T) {
 		t.Fatalf("mounted %d of %d files", found, len(files))
 	}
 }
+
+func TestMergeEnv(t *testing.T) {
+	got := mergeEnv([]string{"PATH=/bin", "LANG=C", "HOME=/root"},
+		[]manifest.EnvVar{{Name: "LANG", Value: "en_US.UTF-8"}, {Name: "APP_MODE", Value: "a=b"}})
+	want := []string{"PATH=/bin", "LANG=en_US.UTF-8", "HOME=/root", "APP_MODE=a=b"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// The workload's env reaches the container process.
+func TestWorkloadEnv(t *testing.T) {
+	h := newHarness(t)
+	e := h.executor(&scriptImage{script: "exit 0\n"})
+	if err := e.Start(context.Background(), assignment("env1", func(a *master.Assignment) {
+		a.Spec.Env = []manifest.EnvVar{{Name: "GREETING", Value: "hello world"}}
+	})); err != nil {
+		t.Fatal(err)
+	}
+	waitPhase(t, e, "env1", instance.PhaseFailed)
+	env := h.spec("env1").Process.Env
+	if !slices.Contains(env, "GREETING=hello world") || !slices.ContainsFunc(env, func(s string) bool { return strings.HasPrefix(s, "PATH=") }) {
+		t.Fatalf("env = %q", env)
+	}
+}
+
+func TestProcessArgs(t *testing.T) {
+	ep, cmd := []string{"/entry"}, []string{"serve"}
+	for _, c := range []struct {
+		command, args, want []string
+	}{
+		{nil, nil, []string{"/entry", "serve"}},
+		{nil, []string{"migrate"}, []string{"/entry", "migrate"}},
+		{[]string{"/bin/sh", "-c"}, nil, []string{"/bin/sh", "-c"}},
+		{[]string{"/bin/sh", "-c"}, []string{"echo hi"}, []string{"/bin/sh", "-c", "echo hi"}},
+	} {
+		if got := processArgs(ep, cmd, c.command, c.args); !slices.Equal(got, c.want) {
+			t.Errorf("command %q args %q: %q, want %q", c.command, c.args, got, c.want)
+		}
+	}
+}

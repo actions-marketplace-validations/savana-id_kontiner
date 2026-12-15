@@ -21,6 +21,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/savana-id/kontiner/internal/cron"
 	"github.com/savana-id/kontiner/internal/hpa"
 	"github.com/savana-id/kontiner/internal/ingress"
 	"github.com/savana-id/kontiner/internal/podnet"
@@ -53,7 +54,14 @@ type Member struct {
 
 // BoxSpec lists the Box's members.
 type BoxSpec struct {
-	Members []Member `yaml:"members" json:"members"`
+	Members   []Member   `yaml:"members" json:"members"`
+	APIAccess *APIAccess `yaml:"apiAccess,omitempty" json:"apiAccess,omitempty"`
+}
+
+// APIAccess grants an in-cluster Box identity access to a single target Box.
+type APIAccess struct {
+	Scope string   `yaml:"scope" json:"scope"`
+	Boxes []string `yaml:"boxes" json:"boxes"`
 }
 
 // ResourceList is a quantity set as written in the manifest.
@@ -75,6 +83,20 @@ type VolumeMount struct {
 	MountPath string `yaml:"mountPath" json:"mountPath"`
 }
 
+// EnvVar is one environment variable.
+type EnvVar struct {
+	Name  string `yaml:"name" json:"name"`
+	Value string `yaml:"value" json:"value"`
+}
+
+// Limits on a workload's environment.
+const (
+	MaxEnv      = 128
+	MaxEnvBytes = 64 << 10 // names and values together
+)
+
+var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // File is a configuration file mounted read-only at Path.
 type File struct {
 	Path    string `yaml:"path" json:"path"`
@@ -87,7 +109,15 @@ const (
 	MaxFileBytes = 256 << 10 // all files of one workload together
 )
 
-// SecretMount renders a Vault secret to tmpfs.
+// SecretMount renders a Box-local Secret to tmpfs.
+type ExternalSecretSpec struct {
+	VaultPath string `yaml:"vaultPath,omitempty" json:"vaultPath,omitempty"`
+}
+
+type SecretEnvRef struct {
+	Ref string `yaml:"ref" json:"ref"`
+}
+
 type SecretMount struct {
 	Ref       string `yaml:"ref" json:"ref"`
 	MountPath string `yaml:"mountPath" json:"mountPath"`
@@ -147,14 +177,22 @@ const DefaultProgressDeadline = 10 * time.Minute
 type WorkloadSpec struct {
 	Image    string `yaml:"image" json:"image"`
 	Replicas int    `yaml:"replicas" json:"replicas"`
+	// Command replaces the image's ENTRYPOINT, and Args its CMD. Setting
+	// Command alone drops the image's CMD too.
+	Command []string `yaml:"command,omitempty" json:"command,omitempty"`
+	Args    []string `yaml:"args,omitempty" json:"args,omitempty"`
 	// User runs the process as this user instead of the image's USER:
 	// name, uid, name:group, or uid:gid, resolved in the image. Images
 	// that start as root and switch users themselves (gosu, su-exec,
 	// setpriv) need it, since workloads run without capabilities.
-	User      string        `yaml:"user,omitempty" json:"user,omitempty"`
-	Resources Resources     `yaml:"resources" json:"resources"`
-	Volumes   []VolumeMount `yaml:"volumes,omitempty" json:"volumes,omitempty"`
-	Secrets   []SecretMount `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	User          string         `yaml:"user,omitempty" json:"user,omitempty"`
+	Resources     Resources      `yaml:"resources" json:"resources"`
+	Volumes       []VolumeMount  `yaml:"volumes,omitempty" json:"volumes,omitempty"`
+	Secrets       []SecretMount  `yaml:"secrets,omitempty" json:"secrets,omitempty"`
+	SecretEnvFrom []SecretEnvRef `yaml:"secretEnvFrom,omitempty" json:"secretEnvFrom,omitempty"`
+	// Env sets environment variables, over the image's (same name: this
+	// wins). Not for secrets: they are stored with the Box revision.
+	Env []EnvVar `yaml:"env,omitempty" json:"env,omitempty"`
 	// Files are small configuration files mounted read-only into every
 	// instance (no secrets: they are stored with the Box revision).
 	Files     []File  `yaml:"files,omitempty" json:"files,omitempty"`
@@ -199,6 +237,91 @@ type IngressSpec struct {
 	TLSRef  string `yaml:"tlsRef" json:"tlsRef"`
 }
 
+// CronJobSpec runs a one-shot job on a schedule.
+type CronJobSpec struct {
+	// Schedule is a five-field cron expression (minute hour day-of-month
+	// month day-of-week) or a shorthand such as @daily.
+	Schedule string `yaml:"schedule" json:"schedule"`
+	// TimeZone is an IANA name (e.g. Asia/Jakarta); UTC when empty.
+	TimeZone string `yaml:"timeZone,omitempty" json:"timeZone,omitempty"`
+	// ConcurrencyPolicy when a run is due while the previous one still
+	// runs: Forbid (default: skip the new one), Allow, or Replace (stop the
+	// running one).
+	ConcurrencyPolicy string `yaml:"concurrencyPolicy,omitempty" json:"concurrencyPolicy,omitempty"`
+	// StartingDeadline: a run that could not start within this of its
+	// scheduled time (master down) is skipped. Default 5m.
+	StartingDeadline string `yaml:"startingDeadline,omitempty" json:"startingDeadline,omitempty"`
+	// ActiveDeadline stops a run that takes longer. Default 1h.
+	ActiveDeadline string `yaml:"activeDeadline,omitempty" json:"activeDeadline,omitempty"`
+	// Suspend stops new runs; a running one finishes.
+	Suspend bool `yaml:"suspend,omitempty" json:"suspend,omitempty"`
+	// History keeps this many finished runs of each outcome (succeeded,
+	// failed) with their logs. Default 3.
+	History *int `yaml:"history,omitempty" json:"history,omitempty"`
+	// Job is what each run executes: a Workload spec without replicas,
+	// volumes, readiness, init, scaling, or rollout. A run succeeds when its
+	// process exits 0.
+	Job WorkloadSpec `yaml:"job" json:"job"`
+}
+
+// Concurrency policies of a CronJob.
+const (
+	ConcurrencyForbid  = "Forbid"
+	ConcurrencyAllow   = "Allow"
+	ConcurrencyReplace = "Replace"
+)
+
+// CronJob defaults and limits.
+const (
+	DefaultStartingDeadline = 5 * time.Minute
+	DefaultActiveDeadline   = time.Hour
+	DefaultCronHistory      = 3
+	MaxCronHistory          = 20
+)
+
+// Policy returns the concurrency policy, defaulted.
+func (c CronJobSpec) Policy() string {
+	if c.ConcurrencyPolicy == "" {
+		return ConcurrencyForbid
+	}
+	return c.ConcurrencyPolicy
+}
+
+// StartWithin returns the starting deadline, defaulted.
+func (c CronJobSpec) StartWithin() time.Duration {
+	if d, err := time.ParseDuration(c.StartingDeadline); err == nil && d > 0 {
+		return d
+	}
+	return DefaultStartingDeadline
+}
+
+// RunFor returns the active deadline, defaulted.
+func (c CronJobSpec) RunFor() time.Duration {
+	if d, err := time.ParseDuration(c.ActiveDeadline); err == nil && d > 0 {
+		return d
+	}
+	return DefaultActiveDeadline
+}
+
+// Keep returns how many finished runs of each outcome to keep.
+func (c CronJobSpec) Keep() int {
+	if c.History == nil {
+		return DefaultCronHistory
+	}
+	return *c.History
+}
+
+// Location returns the schedule's time zone (validated by Parse).
+func (c CronJobSpec) Location() *time.Location {
+	if c.TimeZone == "" {
+		return time.UTC
+	}
+	if l, err := time.LoadLocation(c.TimeZone); err == nil {
+		return l
+	}
+	return time.UTC
+}
+
 // Named pairs a name with a spec.
 type Named[T any] struct {
 	Name string `json:"name"`
@@ -207,12 +330,15 @@ type Named[T any] struct {
 
 // Bundle is a parsed, validated Box manifest.
 type Bundle struct {
-	Box       string                `json:"box"`
-	Members   []Member              `json:"members"`
-	Volumes   []string              `json:"volumes,omitempty"`
-	Workloads []Named[WorkloadSpec] `json:"workloads,omitempty"`
-	Services  []Named[ServiceSpec]  `json:"services,omitempty"`
-	Ingresses []Named[IngressSpec]  `json:"ingresses,omitempty"`
+	Box             string                      `json:"box"`
+	APIAccess       *APIAccess                  `json:"apiAccess,omitempty"`
+	Members         []Member                    `json:"members"`
+	Volumes         []string                    `json:"volumes,omitempty"`
+	Workloads       []Named[WorkloadSpec]       `json:"workloads,omitempty"`
+	Services        []Named[ServiceSpec]        `json:"services,omitempty"`
+	Ingresses       []Named[IngressSpec]        `json:"ingresses,omitempty"`
+	CronJobs        []Named[CronJobSpec]        `json:"cronJobs,omitempty"`
+	ExternalSecrets []Named[ExternalSecretSpec] `json:"externalSecrets,omitempty"`
 }
 
 // Error collects every validation problem, each prefixed with its location.
@@ -236,7 +362,10 @@ func (p *problems) add(where, format string, args ...any) {
 
 var nameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var imageRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.\-]*(:[0-9]+)?/[a-z0-9._/\-]+(:[A-Za-z0-9._\-]{1,128})?(@sha256:[a-f0-9]{64})?$`)
-var vaultRefRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_\-]*(/[A-Za-z0-9_\-.]+)+$`)
+var legacySecretRefRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_\-]*(/[A-Za-z0-9_\-.]+)+$`)
+
+// ValidName reports whether name is a Kontiner resource name.
+func ValidName(name string) bool { return nameRE.MatchString(name) }
 
 // Parse reads and validates a Box manifest.
 func Parse(r io.Reader) (*Bundle, error) {
@@ -309,6 +438,7 @@ func Parse(r io.Reader) (*Bundle, error) {
 			var s BoxSpec
 			if decodeSpec(&s) {
 				b.Box, b.Members = h.Metadata.Name, s.Members
+				b.APIAccess = s.APIAccess
 				box = b
 			}
 		case "Workload":
@@ -321,15 +451,25 @@ func Parse(r io.Reader) (*Bundle, error) {
 			if decodeSpec(&s) {
 				b.Services = append(b.Services, Named[ServiceSpec]{h.Metadata.Name, s})
 			}
+		case "ExternalSecret":
+			var s ExternalSecretSpec
+			if decodeSpec(&s) {
+				b.ExternalSecrets = append(b.ExternalSecrets, Named[ExternalSecretSpec]{h.Metadata.Name, s})
+			}
 		case "Ingress":
 			var s IngressSpec
 			if decodeSpec(&s) {
 				b.Ingresses = append(b.Ingresses, Named[IngressSpec]{h.Metadata.Name, s})
 			}
+		case "CronJob":
+			var s CronJobSpec
+			if decodeSpec(&s) {
+				b.CronJobs = append(b.CronJobs, Named[CronJobSpec]{h.Metadata.Name, s})
+			}
 		case "Volume":
 			p.add(where, "a Volume has no document: list it as a Box member and apply creates it")
 		default:
-			p.add(where, "unknown kind %q (Box, Workload, Service, Ingress)", h.Kind)
+			p.add(where, "unknown kind %q (Box, Workload, Service, Ingress, CronJob, ExternalSecret)", h.Kind)
 		}
 	}
 	if box == nil && len(p.list) == 0 {
@@ -344,9 +484,24 @@ func Parse(r io.Reader) (*Bundle, error) {
 	return b, nil
 }
 
+// Validate checks a decoded Bundle as Parse does, e.g. a recorded Box with
+// one workload changed through the API.
+func Validate(b *Bundle) error {
+	b.Volumes = nil // rebuilt from the members
+	var p problems
+	validate(b, &p)
+	if len(p.list) > 0 {
+		return &Error{Problems: p.list}
+	}
+	return nil
+}
+
 func validate(b *Bundle, p *problems) {
 	members := map[string]bool{}
 	where := fmt.Sprintf("Box %q", b.Box)
+	if a := b.APIAccess; a != nil && (a.Scope != "secrets:write" || len(a.Boxes) != 1 || !ValidName(a.Boxes[0]) || a.Boxes[0] == b.Box) {
+		p.add(where, "apiAccess requires secrets:write and exactly one other target Box")
+	}
 	if len(b.Members) == 0 {
 		p.add(where, "spec.members is empty")
 	}
@@ -355,7 +510,7 @@ func validate(b *Bundle, p *problems) {
 		switch {
 		case !nameRE.MatchString(m.Name):
 			p.add(where, "member %s: invalid name", key)
-		case m.Kind != "Volume" && m.Kind != "Workload" && m.Kind != "Service" && m.Kind != "Ingress":
+		case m.Kind != "Volume" && m.Kind != "Workload" && m.Kind != "Service" && m.Kind != "Ingress" && m.Kind != "CronJob" && m.Kind != "ExternalSecret":
 			p.add(where, "member %s: unknown kind", key)
 		case members[key]:
 			p.add(where, "member %s listed twice", key)
@@ -366,6 +521,12 @@ func validate(b *Bundle, p *problems) {
 		}
 	}
 	docs := map[string]bool{}
+	for _, secret := range b.ExternalSecrets {
+		docs["ExternalSecret/"+secret.Name] = true
+		if !ValidVaultPath(secret.Spec.VaultPath) {
+			p.add(where, "ExternalSecret %q: invalid relative vaultPath", secret.Name)
+		}
+	}
 	for _, w := range b.Workloads {
 		docs["Workload/"+w.Name] = true
 	}
@@ -374,6 +535,12 @@ func validate(b *Bundle, p *problems) {
 	}
 	for _, in := range b.Ingresses {
 		docs["Ingress/"+in.Name] = true
+	}
+	for _, c := range b.CronJobs {
+		docs["CronJob/"+c.Name] = true
+		if members["Workload/"+c.Name] {
+			p.add(where, "CronJob %s and Workload %s share a name: their instances, logs, and DNS name would mix", c.Name, c.Name)
+		}
 	}
 	for key := range docs {
 		if !members[key] {
@@ -388,6 +555,9 @@ func validate(b *Bundle, p *problems) {
 
 	for _, w := range b.Workloads {
 		validateWorkload(w, members, p)
+	}
+	for _, c := range b.CronJobs {
+		validateCronJob(c, members, p)
 	}
 	workloadPorts := map[string]map[int]bool{}
 	for _, w := range b.Workloads {
@@ -448,14 +618,92 @@ var userRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}(:[A-Za-z0-9_]
 
 func port(n int) bool { return n >= 1 && n <= 65535 }
 
+func validateCronJob(c Named[CronJobSpec], members map[string]bool, p *problems) {
+	at := fmt.Sprintf("CronJob %q", c.Name)
+	s := c.Spec
+	if _, err := cron.Parse(s.Schedule); err != nil {
+		p.add(at, "schedule: %v", err)
+	}
+	if s.TimeZone != "" {
+		if _, err := time.LoadLocation(s.TimeZone); err != nil || s.TimeZone == "Local" {
+			p.add(at, "timeZone %q is not an IANA time zone (e.g. Asia/Jakarta)", s.TimeZone)
+		}
+	}
+	switch s.ConcurrencyPolicy {
+	case "", ConcurrencyForbid, ConcurrencyAllow, ConcurrencyReplace:
+	default:
+		p.add(at, "concurrencyPolicy must be Forbid, Allow, or Replace")
+	}
+	for name, v := range map[string]string{"startingDeadline": s.StartingDeadline, "activeDeadline": s.ActiveDeadline} {
+		if d, err := time.ParseDuration(v); v != "" && (err != nil || d < time.Minute) {
+			p.add(at, "%s must be a duration of at least 1m (e.g. 30m)", name)
+		}
+	}
+	if s.History != nil && (*s.History < 0 || *s.History > MaxCronHistory) {
+		p.add(at, "history must be between 0 and %d", MaxCronHistory)
+	}
+	j := s.Job
+	if j.Replicas != 0 {
+		p.add(at, "job.replicas is not allowed: each run is one instance")
+	}
+	if len(j.Volumes) > 0 {
+		p.add(at, "job.volumes are not supported yet: a volume has a single writer, its Workload")
+	}
+	if j.Readiness != nil || j.Init != nil || j.Scaling != (Scaling{}) || j.Rollout != (Rollout{}) || j.ProgressDeadline != "" {
+		p.add(at, "job takes no readiness, init, scaling, rollout, or progressDeadline")
+	}
+	j.Replicas = 1
+	checkWorkload(at+" job", j, members, p)
+}
+
+var vaultSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+func ValidVaultPath(path string) bool {
+	if path == "" {
+		return true
+	}
+	if len(path) > 900 {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "." || part == ".." || !vaultSegment.MatchString(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func validateWorkload(w Named[WorkloadSpec], members map[string]bool, p *problems) {
-	at := fmt.Sprintf("Workload %q", w.Name)
-	s := w.Spec
+	seenSecrets := map[string]bool{}
+	if len(w.Spec.SecretEnvFrom)+len(w.Spec.Secrets) > 64 {
+		p.add(w.Name, "at most 64 Secret references per workload")
+	}
+	for _, ref := range w.Spec.SecretEnvFrom {
+		if !members["ExternalSecret/"+ref.Ref] || seenSecrets[ref.Ref] {
+			p.add(w.Name, "secretEnvFrom %q must name a unique ExternalSecret member", ref.Ref)
+		}
+		seenSecrets[ref.Ref] = true
+	}
+
+	checkWorkload(fmt.Sprintf("Workload %q", w.Name), w.Spec, members, p)
+}
+
+func checkWorkload(at string, s WorkloadSpec, members map[string]bool, p *problems) {
 	if !imageRE.MatchString(s.Image) {
 		p.add(at, "image %q must be registry/repository[:tag][@sha256:digest]", s.Image)
 	}
 	if s.Replicas < 0 {
 		p.add(at, "replicas must not be negative")
+	}
+	for _, list := range [][]string{s.Command, s.Args} {
+		for _, a := range list {
+			if strings.ContainsRune(a, 0) {
+				p.add(at, "command and args must not contain a NUL byte")
+			}
+		}
+	}
+	if len(s.Command) > 0 && s.Command[0] == "" {
+		p.add(at, "command[0] must not be empty")
 	}
 	if s.User != "" && !userRE.MatchString(s.User) {
 		p.add(at, "user %q must be name, uid, name:group, or uid:gid", s.User)
@@ -495,13 +743,32 @@ func validateWorkload(w Named[WorkloadSpec], members map[string]bool, p *problem
 		p.add(at, "a workload with volumes is single-writer: replicas must be 0 or 1")
 	}
 	for _, sec := range s.Secrets {
-		if !vaultRefRE.MatchString(sec.Ref) {
-			p.add(at, "secret ref %q must be a Vault path such as kv/app", sec.Ref)
+		if !ValidName(sec.Ref) && !legacySecretRefRE.MatchString(sec.Ref) {
+			p.add(at, "secret ref %q must be a Box-local name", sec.Ref)
 		}
 		if !absPath(sec.MountPath) || mounts[sec.MountPath] {
 			p.add(at, "secret %q: mountPath must be a unique absolute path", sec.Ref)
 		}
 		mounts[sec.MountPath] = true
+	}
+	if len(s.Env) > MaxEnv {
+		p.add(at, "at most %d env entries", MaxEnv)
+	}
+	envNames, envSize := map[string]bool{}, 0
+	for _, e := range s.Env {
+		envSize += len(e.Name) + len(e.Value)
+		if !envNameRE.MatchString(e.Name) || len(e.Name) > 256 {
+			p.add(at, "env name %q must be letters, digits, and _, not starting with a digit", e.Name)
+		} else if envNames[e.Name] {
+			p.add(at, "env %s is set twice", e.Name)
+		}
+		envNames[e.Name] = true
+		if strings.ContainsRune(e.Value, 0) {
+			p.add(at, "env %s: value must not contain a NUL byte", e.Name)
+		}
+	}
+	if envSize > MaxEnvBytes {
+		p.add(at, "env totals %d bytes; at most %d", envSize, MaxEnvBytes)
 	}
 	if len(s.Files) > MaxFiles {
 		p.add(at, "at most %d files", MaxFiles)

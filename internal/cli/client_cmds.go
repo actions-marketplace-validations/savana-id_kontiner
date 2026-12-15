@@ -130,16 +130,7 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 		*key = newKey()
 	}
 	hdr.Set("Idempotency-Key", *key)
-	var res applyResponse
-	// Network failures are retried with the same key, so a request that did
-	// reach the master is not applied twice.
-	for attempt := 1; ; attempt++ {
-		err = c.Do(ctx, "POST", "/api/v1/apply", hdr, bytes.NewReader(raw), &res)
-		if err == nil || !errors.As(err, new(*client.TransportError)) || attempt == 3 {
-			break
-		}
-		time.Sleep(time.Duration(attempt) * time.Second)
-	}
+	res, err := submitApply(ctx, c, hdr, raw)
 	if err != nil {
 		return apiExit(err, stderr)
 	}
@@ -157,6 +148,22 @@ func runApply(args []string, stdout, stderr io.Writer) int {
 		return deploy.ExitSucceeded
 	}
 	return waitFor(ctx, c, res.Result, *timeout, *output, stdout, stderr)
+}
+
+func submitApply(ctx context.Context, c *client.Client, hdr http.Header, raw []byte) (applyResponse, error) {
+	var res applyResponse
+	// Keep the request's idempotency key across retries after a network failure.
+	for attempt := 1; ; attempt++ {
+		err := c.Do(ctx, http.MethodPost, "/api/v1/apply", hdr, bytes.NewReader(raw), &res)
+		if err == nil || !errors.As(err, new(*client.TransportError)) || attempt == 3 {
+			return res, err
+		}
+		select {
+		case <-ctx.Done():
+			return res, ctx.Err()
+		case <-time.After(time.Duration(attempt) * time.Second):
+		}
+	}
 }
 
 // waitFor polls an operation until it finishes or timeout elapses and returns

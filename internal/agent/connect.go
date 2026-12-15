@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -119,10 +120,50 @@ func Join(ctx context.Context, o JoinOptions) error {
 		return fmt.Errorf("join: %w", err)
 	}
 	caPEM := []byte(resp.CACertificate)
-	if err := checkIssued(caPEM, []byte(resp.Certificate), keyPEM, o); err != nil {
+	return saveJoin(o, keyPEM, []byte(resp.Certificate), caPEM)
+}
+
+// JoinSystemWorker saves an identity issued by the local master authority.
+// The same pending key is used if bootstrap was interrupted.
+func JoinSystemWorker(o JoinOptions, issue func([]byte) ([]byte, error)) error {
+	server, _, err := parseServer(o.Server)
+	if err != nil {
+		return err
+	}
+	o.Server, o.NodeName = server, cluster.SystemWorkerName
+	unlock, err := joinLock(o.DataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if current, err := LoadCluster(o.DataDir); err == nil {
+		if current.Server != o.Server || current.NodeName != o.NodeName {
+			return errors.New("system worker data directory belongs to another node or master URL")
+		}
+		key, cert, authority, err := worker.LoadIdentity(o.DataDir)
+		if err != nil {
+			return err
+		}
+		return checkIssued(authority, cert, key, o)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	key, csr, err := pendingKey(o.DataDir, o.NodeName)
+	if err != nil {
+		return err
+	}
+	cert, err := issue(csr)
+	if err != nil {
+		return err
+	}
+	return saveJoin(o, key, cert, o.CAPEM)
+}
+
+func saveJoin(o JoinOptions, keyPEM, certPEM, caPEM []byte) error {
+	if err := checkIssued(caPEM, certPEM, keyPEM, o); err != nil {
 		return fmt.Errorf("join: %w", err)
 	}
-	if err := worker.SaveIdentity(o.DataDir, keyPEM, []byte(resp.Certificate), caPEM); err != nil {
+	if err := worker.SaveIdentity(o.DataDir, keyPEM, certPEM, caPEM); err != nil {
 		return err
 	}
 	info, _ := json.MarshalIndent(ClusterInfo{Server: o.Server, NodeName: o.NodeName, JoinedAt: time.Now().UTC()}, "", "  ")
@@ -291,9 +332,10 @@ func parseCert(p []byte) (*x509.Certificate, error) {
 
 // Master is the worker's mTLS client for its own node's API.
 type Master struct {
-	Server string
-	Node   string
-	HTTP   *http.Client
+	Server        string
+	Node          string
+	HTTP          *http.Client
+	materialEpoch atomic.Int64
 }
 
 // ConnectMaster builds the client from the saved identity and cluster info.
@@ -332,7 +374,18 @@ func (m *Master) ReportStatus(ctx context.Context, r api.StatusReport) error {
 func (m *Master) Assignments(ctx context.Context) (api.AssignmentList, error) {
 	var l api.AssignmentList
 	err := call(ctx, m.HTTP, http.MethodGet, m.nodeURL("/assignments"), nil, &l)
+	if err == nil {
+		m.materialEpoch.Store(l.ControlPlaneEpoch)
+	}
 	return l, err
+}
+
+// InstanceMaterial fetches Secret values and optionally exchanges an instance CSR.
+func (m *Master) InstanceMaterial(ctx context.Context, instance string, generation uint64, csr string) (api.InstanceMaterial, error) {
+	body, _ := json.Marshal(api.InstanceMaterialRequest{PlacementGeneration: generation, ControlPlaneEpoch: m.materialEpoch.Load(), CSR: csr})
+	var out api.InstanceMaterial
+	err := call(ctx, m.HTTP, http.MethodPost, m.nodeURL("/instance-material/"+url.PathEscape(instance)), body, &out)
+	return out, err
 }
 
 // ReportInstances sends instance statuses and returns those the master

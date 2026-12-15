@@ -424,6 +424,27 @@ func (s *Store) RecoverIncomplete(grace time.Duration) ([]Operation, error) {
 	return out, errors.Join(errs...)
 }
 
+// Active returns the operation holding target's lock (the one in
+// progress), without listing every operation. ok is false when the target
+// is idle.
+func (s *Store) Active(target string) (op Operation, ok bool, err error) {
+	it, err := s.kv.Get(activeKey(target))
+	if errors.Is(err, store.ErrNotFound) {
+		return Operation{}, false, nil
+	}
+	if err != nil {
+		return Operation{}, false, err
+	}
+	op, err = s.Get(string(it.Value))
+	if errors.Is(err, store.ErrNotFound) {
+		return Operation{}, false, nil // released between the two reads
+	}
+	if err != nil {
+		return Operation{}, false, err
+	}
+	return op, true, nil
+}
+
 func (s *Store) releaseActive(target, id string) error {
 	it, err := s.kv.Get(activeKey(target))
 	if err != nil {

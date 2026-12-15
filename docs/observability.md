@@ -6,8 +6,10 @@ Kontiner menyatukan log dan metrik di Grafana. Prometheus, Grafana Loki, dan Gra
 
 ## Pasang dengan satu perintah
 
+`kt setup monitoring` adalah perintah bawaan Kontiner dan dapat dipakai tanpa memasang plugin Vault.
+
 ```sh
-kt setup-monitoring --master-url https://10.0.0.5:8443
+kt setup monitoring --master-url https://10.0.0.5:8443
 ```
 
 Perintah ini memasang Box `monitoring`: Grafana Loki, Prometheus, dan Grafana dari image publik (tanpa build), masing-masing dengan volume sendiri (`loki-data`, `prometheus-data`, `grafana-data`, dibuat otomatis saat apply). Konfigurasi dikirim sebagai `files:` workload (berkas read-only di dalam container). Grafana sudah berisi datasource Prometheus dan Loki serta dashboard bawaan di folder Kontiner. Setelah selesai, perintah mencetak URL Grafana (`http://IP-WORKER:30300`), user `admin`, dan password-nya.
@@ -16,7 +18,7 @@ Perintah ini memasang Box `monitoring`: Grafana Loki, Prometheus, dan Grafana da
 - **Metrik master.** Dengan `--master-url` (alamat API yang bisa dijangkau instance dan tercantum di sertifikat API), Prometheus men-scrape `/metrics` master dengan identitas `monitoring` yang diterbitkan master (`POST /api/v1/monitoring/credentials`, hanya operator). Tanpa `--master-url`, context server dipakai, kecuali alamat loopback.
 - **Aman diulang.** Password Grafana dan identitas Prometheus dibaca kembali dari Box yang ada, jadi menjalankan ulang tanpa perubahan tidak me-restart apa pun. Upgrade Kontiner yang menaikkan versi image akan me-roll Box saat perintah dijalankan lagi. `--print` menampilkan manifest tanpa menerapkannya.
 - `monitoring` adalah **Box sistem**: hanya operator yang dapat membaca, menerapkan, me-rollback, menghapus, atau membaca log-nya. Identitas deployer, termasuk yang tidak dibatasi ke Box tertentu, tidak melihatnya di `kt get` dan ditolak saat apply; `kt master user create --role deployer --box monitoring` ditolak.
-- Password Grafana dan kunci identitas monitoring tersimpan di revisi Box (hanya dapat dibaca operator). Ganti password di Grafana bila perlu; `kt setup-monitoring` tetap mencetak password awal.
+- Password Grafana dan kunci identitas monitoring tersimpan di revisi Box (hanya dapat dibaca operator). Ganti password di Grafana bila perlu; `kt setup monitoring` tetap mencetak password awal.
 
 Pada demo satu mesin: `MONITORING=1 scripts/setup-demo.sh up`, atau `scripts/setup-demo.sh monitoring` pada demo yang sudah berjalan.
 
@@ -24,7 +26,7 @@ Pada demo satu mesin: `MONITORING=1 scripts/setup-demo.sh up`, atau `scripts/set
 
 - Agent menangkap stdout/stderr per instance dengan buffer lokal, batas ukuran, dan retensi.
 - Log dikirim ke **Grafana Loki** dengan label indeks `workload`, `worker`, dan `box`. Field `instance`, `revision`, dan `operation` memakai structured metadata. Konfigurasikan Loki dengan indeks TSDB, skema v13 atau lebih baru, dan `allow_structured_metadata: true`. [Dokumentasi structured metadata](https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/)
-- `kt logs` menampilkan log terbaru langsung dari worker lewat master, tanpa Loki dan tanpa `sudo`. Master meneruskan permintaan ke worker yang menjalankan instance (worker mengambilnya lewat long poll, karena hanya worker yang membuka koneksi ke master), lalu menggabungkan jawabannya urut waktu. Default-nya 100 baris terbaru; `--since 10m` membatasi rentang waktu.
+- `kt logs` menampilkan log terbaru langsung dari worker lewat master, tanpa Loki dan tanpa `sudo`. Master meneruskan permintaan ke worker yang menjalankan instance (worker mengambilnya lewat long poll, karena hanya worker yang membuka koneksi ke master), lalu menggabungkan jawabannya urut waktu. Default-nya 100 baris terbaru **per instance** (`--limit`), digabung urut waktu, jadi instance yang ramai tidak menggeser log instance yang sepi; `--since 10m` membatasi rentang waktu.
 
 ```sh
 kt logs notes                        # semua instance Box notes, tiap baris diawali [INSTANCE]
@@ -196,6 +198,7 @@ dari volume kosong. Semua dashboard memakai datasource ter-provision
 | `kontiner-scaling` | Utilisasi CPU terhadap target HPA, replika HPA, CPU dan memori container |
 | `kontiner-control-plane` | Leader etcd, pergantian leader, ukuran DB, operasi aktif dan per fase, request API |
 | `kontiner-logs` | Log historis Loki per workload |
+| `kontiner-vault-demo` | Verifikasi env saat startup serta sinkronisasi Vault yang diterapkan atau tertunda untuk Box `vault-demo` |
 
 Definisi dashboard ada di `internal/dashboards` (sumber tunggal). File JSON di
 `examples/observability/dashboards/` dihasilkan darinya dengan
@@ -215,6 +218,14 @@ diimpor manual (pilih datasource Loki saat diminta). UID-nya sama dengan
 dashboard ter-provision, jadi pakai salah satu, bukan keduanya.
 [Impor dashboard Grafana](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/) · [Provisioning dashboard](https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards)
 
-Verifikasi setelah bootstrap: folder Kontiner berisi ketujuh dashboard, dan
-setiap panel yang tidak ditandai "Belum ada data" menampilkan data. Alerting
-dapat ditambahkan di atas metrik Prometheus sesuai kebutuhan deployment.
+Setelah bootstrap, periksa folder **Kontiner**. Data tiap panel bergantung pada
+metrik atau log yang sudah masuk ke datasource. Alerting dapat ditambahkan di
+atas metrik Prometheus sesuai kebutuhan deployment.
+
+Untuk melihat **Kontiner / Demo Vault**, jalankan
+`MONITORING=1 VAULT_DEMO=1 scripts/setup-demo.sh up`. Buka folder
+**Kontiner** di Grafana dan pilih rentang waktu yang mencakup startup demo.
+Panel membaca riwayat Loki. Log sinkronisasi berhasil muncul saat Kontiner
+menyimpan versi baru, sedangkan hasil pemeriksaan env muncul saat instance
+dibuat. Untuk stack demo yang sudah berjalan, `up` membangun ulang `kt` dan
+memperbarui dashboard dan operator dengan flag yang sama.
