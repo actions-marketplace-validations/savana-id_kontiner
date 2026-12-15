@@ -1,6 +1,10 @@
 # Copy to .github/workflows/deploy.yml in the application repository.
+# Commit a Kontiner Box manifest at deploy/box.yaml and reference an image
+# that has already been published to a registry the Kontiner nodes can reach.
 #
-# Secrets (from `kt master user create github-ci --role deployer --out ci/`):
+# Create a deployer scoped to your Box. Replace hello with the Box name.
+#   kt master user create github-ci --role deployer --box hello --out ci/
+# Set these secrets in the production environment:
 #   KONTINER_SERVER       https://kontiner.example.com:8443
 #   KONTINER_CA_CERT      contents of ci/ca.crt
 #   KONTINER_CLIENT_CERT  contents of ci/client.crt
@@ -29,13 +33,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Build and push registry.lab.example/hello:${{ github.sha }} here, then
-      # point the manifest at that tag.
-      - name: Set image tag
-        run: sed -i "s|registry.lab.example/hello:.*|registry.lab.example/hello:${GITHUB_SHA}|" deploy/box.yaml
-
       - id: deploy
-        uses: savana-id/kontiner/actions/kontiner-deploy@v1
+        uses: savana-id/kontiner/actions/kontiner-deploy@v0.1.0
         with:
           kontiner-version: v0.1.0
           manifest: deploy/box.yaml
@@ -47,6 +46,7 @@ jobs:
 
       - if: always()
         env:
+          BOX: ${{ steps.deploy.outputs.box }}
           OPERATION: ${{ steps.deploy.outputs.operation-id }}
           STATUS: ${{ steps.deploy.outputs.status }}
-        run: echo "Box hello, operation $OPERATION, status $STATUS"
+        run: echo "Box $BOX, operation $OPERATION, status $STATUS"

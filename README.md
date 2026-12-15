@@ -172,8 +172,10 @@ Setiap merge ke `main` yang mengubah kode menjadi rilis setelah CI lulus (`.gith
 
 ## Deploy dari GitHub Actions
 
+Salin [contoh workflow](examples/github-actions/deploy.yml) ke `.github/workflows/deploy.yml` di repo aplikasi dan simpan manifest Box di `deploy/box.yaml`. Workflow deploy saat ada push ke `main`. Image di manifest harus sudah tersedia di registry yang dapat diakses node Kontiner.
+
 ```yaml
-- uses: savana-id/kontiner/actions/kontiner-deploy@v1
+- uses: savana-id/kontiner/actions/kontiner-deploy@v0.1.0
   with:
     kontiner-version: v0.1.0
     manifest: deploy/box.yaml
@@ -183,13 +185,9 @@ Setiap merge ke `main` yang mengubah kode menjadi rilis setelah CI lulus (`.gith
     client-key: ${{ secrets.KONTINER_CLIENT_KEY }}
 ```
 
-| Action | `kontiner-version` yang kompatibel |
-| --- | --- |
-| `v1` | `v0.1.0` atau lebih baru dalam seri `v0.x`. Kontrak `apply --wait --output json` memakai kode keluar 0–5. |
+Runner harus dapat menjangkau API Kontiner melalui HTTPS. Simpan URL dan sertifikat deployer yang dibatasi ke Box tujuan sebagai secret di environment GitHub Actions. Untuk API internal, gunakan runner self-hosted di jaringan cluster. [Panduan deploy dari CI](docs/deploy-box.md#deploy-dari-ci)
 
-- `kontiner-version` wajib dan eksplisit, agar deploy dapat direproduksi.
-- Untuk versi action yang benar-benar tetap, pin ke SHA commit, misalnya `savana-id/kontiner/actions/kontiner-deploy@<sha40> # v1`.
-- Panduan lengkap: [docs/deploy-box.md](docs/deploy-box.md#deploy-dari-ci).
+Setelah tag `v1` dipromosikan ke rilis yang memuat action di root, workflow dapat memakai `uses: savana-id/kontiner@v1`. `kontiner-version` tetap memilih versi binary secara eksplisit. [Panduan publikasi ke Marketplace](docs/deploy-box.md#merilis-action-ke-marketplace)
 
 ## Mulai pengembangan
 
