@@ -1,8 +1,5 @@
-// Package secret renders workload secrets fetched from Vault into a container.
-// Secrets are written only to a tmpfs directory (never the persistent disk) at
-// strict permissions, or passed as environment values that are never written to
-// disk at all. The Vault fetch is behind the Fetcher interface so the rendering
-// logic is testable offline.
+// Package secret provides rendering and mount helpers for workload secrets.
+// File values are delivered from a dedicated tmpfs with owner-only permissions.
 package secret
 
 import (
@@ -29,15 +26,14 @@ const (
 // Ref is a reference to one secret value to render.
 type Ref struct {
 	Name     string      // logical name, for diagnostics
-	Path     string      // Vault path, e.g. "secret/data/app"
+	Path     string      // Secret reference understood by the fetcher
 	Key      string      // key within the secret at Path
 	Mode     Mode        // file or env
 	Target   string      // file name (ModeFile) or env var name (ModeEnv)
 	FileMode os.FileMode // ModeFile perms; 0 means the default 0400
 }
 
-// Fetcher retrieves a secret value by Vault path and key. The real
-// implementation talks to the Vault container; tests supply a fake.
+// Fetcher retrieves a secret value by reference and key.
 type Fetcher interface {
 	Fetch(ctx context.Context, path, key string) ([]byte, error)
 }

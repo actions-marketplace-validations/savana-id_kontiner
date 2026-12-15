@@ -16,6 +16,8 @@ import (
 
 // History selects recent log entries for one workload.
 type History struct {
+	// One or more of Box, Workload, and Instance select the logs.
+	Box      string
 	Workload string
 	Instance string
 	Start    time.Time
@@ -25,8 +27,8 @@ type History struct {
 
 // QueryHistory retrieves a bounded page of recent logs, in chronological order.
 func QueryHistory(ctx context.Context, client *http.Client, endpoint string, q History) ([]Entry, error) {
-	if q.Workload == "" || !q.Start.Before(q.End) || q.Limit <= 0 || q.Limit > 1000 {
-		return nil, errors.New("logship: history requires a workload, a valid range, and a limit of 1–1000")
+	if (q.Box == "" && q.Workload == "" && q.Instance == "") || !q.Start.Before(q.End) || q.Limit <= 0 || q.Limit > 1000 {
+		return nil, errors.New("logship: history requires a box, workload, or instance, a valid range, and a limit of 1–1000")
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
@@ -34,7 +36,19 @@ func QueryHistory(ctx context.Context, client *http.Client, endpoint string, q H
 		return nil, errors.New("logship: Loki URL must be HTTP(S) without credentials, query, or fragment")
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/loki/api/v1/query_range"
-	expr := "{workload=" + strconv.Quote(q.Workload) + "}"
+	// box and workload are stream labels; instance is structured metadata,
+	// filtered after a selector that matches every workload stream.
+	var sel []string
+	if q.Box != "" {
+		sel = append(sel, "box="+strconv.Quote(q.Box))
+	}
+	if q.Workload != "" {
+		sel = append(sel, "workload="+strconv.Quote(q.Workload))
+	}
+	if len(sel) == 0 {
+		sel = append(sel, `workload=~".+"`)
+	}
+	expr := "{" + strings.Join(sel, ", ") + "}"
 	if q.Instance != "" {
 		expr += " | instance=" + strconv.Quote(q.Instance)
 	}

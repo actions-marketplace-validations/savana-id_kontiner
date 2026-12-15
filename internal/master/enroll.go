@@ -38,6 +38,10 @@ type EnrollResult struct {
 // CSR is signed again. The same path completes a join interrupted between
 // redeeming the token and registering the node.
 func (m *Master) Enroll(token, nodeName string, csrPEM []byte, node cluster.Node) (EnrollResult, error) {
+	if nodeName == cluster.SystemWorkerName {
+		return EnrollResult{}, errors.New("reserved worker name requires local master bootstrap")
+	}
+	node.SystemWorker = false
 	if err := cluster.ValidateNodeName(nodeName); err != nil {
 		return EnrollResult{}, fmt.Errorf("enroll: %w", err)
 	}

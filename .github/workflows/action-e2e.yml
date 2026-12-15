@@ -30,7 +30,7 @@ jobs:
       - id: lab
         name: Start the simulated lab
         run: |
-          scripts/lab-sim.sh start "$RUNNER_TEMP/lab" "$RUNNER_TEMP/mirror/kontiner-linux-amd64"
+          scripts/lab-sim.sh start "$RUNNER_TEMP/lab" "$RUNNER_TEMP/mirror/kt-linux-amd64"
           source "$RUNNER_TEMP/lab/lab.env"
           echo "server=$KONTINER_LAB_SERVER" >> "$GITHUB_OUTPUT"
           # Test-only credentials of a throwaway CA; a real workflow uses secrets.

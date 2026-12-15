@@ -31,9 +31,9 @@ rel=$work/releases
 scripts/dist.sh v0.4.0 "$rel/v0.4.0" >/dev/null
 scripts/dist.sh v0.5.0 "$rel/v0.5.0" >/dev/null
 cp -r "$rel/v0.5.0" "$rel/v0.5.1-tampered"
-printf 'tampered' >> "$rel/v0.5.1-tampered/kontiner-linux-$host"
+printf 'tampered' >> "$rel/v0.5.1-tampered/kt-linux-$host"
 cp -r "$rel/v0.5.0" "$rel/v0.5.2-nosum"
-grep -v "kontiner-linux-$host\$" "$rel/v0.5.0/SHA256SUMS" > "$rel/v0.5.2-nosum/SHA256SUMS"
+grep -v "kt-linux-$host\$" "$rel/v0.5.0/SHA256SUMS" > "$rel/v0.5.2-nosum/SHA256SUMS"
 cp -r "$rel/v0.4.0" "$rel/v0.5.3-mislabeled"
 
 # A throwaway CA and server certificate for 127.0.0.1.
@@ -70,7 +70,7 @@ releases=https://127.0.0.1:$port/r/releases
 for tool in curl wget; do
 	export HOME="$work/home-$tool"
 	mkdir -p "$HOME"
-	bin=$HOME/.local/bin/kontiner
+	bin=$HOME/.local/bin/kt
 	path=$work/bin-$tool
 	install() { # [env assignments] -- args
 		env PATH="$path" HOME="$HOME" CURL_CA_BUNDLE="$work/ca.pem" WGETRC="$work/wgetrc" \
@@ -84,14 +84,14 @@ for tool in curl wget; do
 	: > "$rel/requests.log"
 	out=$(install 2>&1) || fail "$tool clean install: $out"
 	[ -x "$bin" ] || fail "$tool clean install: $bin missing"
-	[ "$("$bin" version)" = 0.5.0 ] || fail "$tool kontiner version = $("$bin" version)"
+	[ "$("$bin" version)" = 0.5.0 ] || fail "$tool kt version = $("$bin" version)"
 	echo "$out" | grep -q "latest release is v0.5.0" || fail "$tool latest message: $out"
-	echo "$out" | grep -q "installed kontiner 0.5.0" || fail "$tool clean install message: $out"
+	echo "$out" | grep -q "installed kt 0.5.0" || fail "$tool clean install message: $out"
 	echo "$out" | grep -q "add $HOME/.local/bin to PATH" || fail "$tool PATH hint missing: $out"
 	[ "$(grep -c '/latest$' "$rel/requests.log")" = 1 ] || fail "$tool resolved latest more than once: $(cat "$rel/requests.log")"
 	! grep -q '/download/v0.4.0/' "$rel/requests.log" || fail "$tool mixed tags: $(cat "$rel/requests.log")"
-	[ -z "$(find "$HOME/.local/bin" -name '.kontiner.*')" ] || fail "$tool temp file left behind"
-	pass "$tool: clean install of latest (resolved once to v0.5.0), kontiner version = 0.5.0"
+	[ -z "$(find "$HOME/.local/bin" -name '.kt.*')" ] || fail "$tool temp file left behind"
+	pass "$tool: clean install of latest (resolved once to v0.5.0), kt version = 0.5.0"
 
 	# 2. Downgrade/upgrade between pinned versions.
 	out=$(install --version v0.4.0 2>&1) || fail "$tool pinned install: $out"
@@ -107,7 +107,7 @@ for tool in curl wget; do
 		if out=$(install "$@" 2>&1); then fail "$tool $name: installed: $out"; fi
 		echo "$out" | grep -q "$msg" || fail "$tool $name: message: $out"
 		[ "$(sha256sum "$bin")" = "$before" ] || fail "$tool $name: installed binary changed"
-		[ -z "$(find "$HOME/.local/bin" -name '.kontiner.*')" ] || fail "$tool $name: temp file left"
+		[ -z "$(find "$HOME/.local/bin" -name '.kt.*')" ] || fail "$tool $name: temp file left"
 	}
 	# 3-5. Wrong checksum, missing entry, mislabeled release.
 	refused "wrong checksum" "checksum mismatch" --version v0.5.1-tampered
@@ -125,10 +125,10 @@ for tool in curl wget; do
 	pass "$tool: bad versions, http mirror, and redirects to plain HTTP refused"
 
 	# 7. A directory where the binary goes is refused before downloading.
-	mkdir -p "$work/dirtarget/kontiner"
+	mkdir -p "$work/dirtarget/kt"
 	if out=$(install --bin-dir "$work/dirtarget" 2>&1); then fail "$tool installed over a directory"; fi
 	echo "$out" | grep -q "is a directory" || fail "$tool directory message: $out"
-	[ -d "$work/dirtarget/kontiner" ] && [ -z "$(ls -A "$work/dirtarget/kontiner")" ] || fail "$tool directory target changed"
+	[ -d "$work/dirtarget/kt" ] && [ -z "$(ls -A "$work/dirtarget/kt")" ] || fail "$tool directory target changed"
 	rm -rf "$work/dirtarget"
 	pass "$tool: directory at the target path refused"
 done
@@ -136,7 +136,7 @@ done
 # 8. Architecture selection (curl): a fake uname for the other architecture
 #    picks the other asset, which cannot run here, so nothing is installed.
 export HOME="$work/home-curl"
-bin=$HOME/.local/bin/kontiner
+bin=$HOME/.local/bin/kt
 path=$work/bin-curl
 cat > "$work/fakeuname" <<FAKE
 #!/bin/sh
@@ -146,9 +146,9 @@ chmod +x "$work/fakeuname"
 ln -sf "$work/fakeuname" "$path/uname"
 if out=$(install --version v0.5.0 2>&1); then
 	# Hosts with binfmt/qemu can run the other architecture.
-	echo "$out" | grep -q "kontiner-linux-$other" || fail "wrong asset chosen: $out"
+	echo "$out" | grep -q "kt-linux-$other" || fail "wrong asset chosen: $out"
 else
-	echo "$out" | grep -q "downloading kontiner-linux-$other" || fail "did not choose $other: $out"
+	echo "$out" | grep -q "downloading kt-linux-$other" || fail "did not choose $other: $out"
 	echo "$out" | grep -q "does not run on this host" || fail "foreign binary message: $out"
 fi
 printf '#!/bin/sh\ncase "$1" in -m) echo riscv64 ;; -s) echo Linux ;; esac\n' > "$work/fakeuname"
@@ -160,8 +160,102 @@ pass "architecture selection ($host here, $other chosen for $other_m, riscv64 re
 
 # 9. Custom install directory and help.
 out=$(install --version v0.5.0 --bin-dir "$work/opt/bin" 2>&1) || fail "--bin-dir: $out"
-[ "$("$work/opt/bin/kontiner" version)" = 0.5.0 ] || fail "--bin-dir version"
+[ "$("$work/opt/bin/kt" version)" = 0.5.0 ] || fail "--bin-dir version"
 "$sh_bin" "$root/install.sh" --help | grep -q "Usage: install.sh" || fail "--help"
 pass "--bin-dir and --help"
+
+# Exercise host setup without installing services or requiring root or Btrfs.
+# The download, version check, checksums and file writes still run normally.
+fixture=$rel/v0.6.0
+mkdir -p "$fixture" "$work/host-tools"
+cp examples/systemd/*.service examples/systemd/*.target "$fixture/"
+cat > "$fixture/kt-linux-$host" <<'KT'
+#!/bin/sh
+set -eu
+case "$*" in
+version) echo 0.6.0; exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$HOST_LOG"
+case "$1 $2" in
+'worker preflight') ;;
+'node join')
+	[ -n "${KONTINER_JOIN_TOKEN:-}" ]
+	[ "$3" = --data-dir ]
+	printf '{"nodeName":"worker-a"}\n' > "$4/cluster.json"
+	;;
+'master user')
+	for arg; do out=$arg; done
+	mkdir -p "$out"
+	for f in ca.crt client.crt client.key; do printf 'test\n' > "$out/$f"; done
+	;;
+'context add') printf 'test\n' > "$KONTINER_CONFIG" ;;
+'get nodes') [ -s "$KONTINER_CONFIG" ] ;;
+'node token') printf 'enrollment token (valid 1h): test-token\ncluster CA: test-fingerprint\n' ;;
+*) exit 1 ;;
+esac
+KT
+(cd "$fixture" && sha256sum "kt-linux-$host" kontiner-*.service kontiner-control-plane.target > SHA256SUMS)
+cat > "$work/host-tools/id" <<'ID'
+#!/bin/sh
+echo 0
+ID
+cat > "$work/host-tools/getent" <<'GETENT'
+#!/bin/sh
+exit 0
+GETENT
+cat > "$work/host-tools/runuser" <<'RUNUSER'
+#!/bin/sh
+shift 3
+exec "$@"
+RUNUSER
+cat > "$work/host-tools/systemctl" <<'SYSTEMCTL'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOST_LOG"
+case "$*" in
+'is-active --quiet kontiner-master.service'|'is-active --quiet kontiner-master-worker.service')
+	grep -q '^restart kontiner-control-plane.target$' "$HOST_LOG" ;;
+'is-active --quiet kontiner-worker.service') grep -q '^restart kontiner-worker.service$' "$HOST_LOG" ;;
+is-enabled*) exit 1 ;;
+daemon-reload|enable*|restart*) ;;
+*) exit 1 ;;
+esac
+SYSTEMCTL
+chmod 0755 "$work/host-tools/"*
+
+setup_host() {
+	# Relocate paths in the test copy only; service mode installs to fixed paths.
+	sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|/usr/local/bin|$host_dir/bin|g" \
+		"$root/install.sh" > "$host_dir/install.sh"
+	env PATH="$work/host-tools:$PATH" HOST_LOG="$host_dir/calls" CURL_CA_BUNDLE="$work/ca.pem" \
+		KONTINER_RELEASES_URL="$releases" "$sh_bin" "$host_dir/install.sh" --version v0.6.0 "$@"
+}
+
+host_dir=$work/host-master
+mkdir -p "$host_dir"
+out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$host_dir/data" 2>&1) || fail "master setup: $out"
+grep -q 'KONTINER_MASTER_LISTEN=10.0.0.5:8443' "$host_dir/config/master.env" || fail "master bind address"
+grep -q 'KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:8443' "$host_dir/config/master-worker.env" || fail "system worker server URL"
+grep -q '^restart kontiner-control-plane.target$' "$host_dir/calls" || fail "master target not started"
+[ -f "$host_dir/units/kontiner-control-plane.target" ] && [ -f "$host_dir/config/admin-context.json" ] || fail "incomplete master install"
+echo "$out" | grep -q '^cluster CA: test-fingerprint$' || fail "master did not print join information"
+pass 'master setup configured the target, admin context, and worker enrollment'
+
+host_dir=$work/host-worker
+mkdir -p "$host_dir"
+out=$(KONTINER_JOIN_TOKEN=test-secret setup_host worker --server https://10.0.0.5:8443 \
+	--ca-sha256 sha256:test-fingerprint --name worker-a --worker-data-dir "$host_dir/data" 2>&1) || fail "worker setup: $out"
+grep -q '^restart kontiner-worker.service$' "$host_dir/calls" || fail "worker service not started"
+grep -q "^RequiresMountsFor=$host_dir/data$" "$host_dir/units/kontiner-worker.service.d/20-kontiner-data-dir.conf" || fail "missing worker mount dependency"
+out=$(setup_host worker 2>&1) || fail "worker upgrade: $out"
+[ "$(grep -c '^node join ' "$host_dir/calls")" = 1 ] || fail "worker upgrade tried to enroll again"
+! grep -R test-secret "$host_dir/config" "$host_dir/units" "$host_dir/calls" || fail "worker token persisted"
+printf '\ntampered\n' >> "$fixture/kontiner-worker.service"
+before=$(grep -E '^(daemon-reload|enable |restart )' "$host_dir/calls")
+before_files=$(sha256sum "$host_dir/bin/kt" "$host_dir/units/kontiner-worker.service")
+if out=$(setup_host worker 2>&1); then fail 'accepted a tampered unit'; fi
+echo "$out" | grep -q 'checksum mismatch for kontiner-worker.service' || fail "tampered unit: $out"
+[ "$(grep -E '^(daemon-reload|enable |restart )' "$host_dir/calls")" = "$before" ] || fail "tampered unit changed services"
+[ "$(sha256sum "$host_dir/bin/kt" "$host_dir/units/kontiner-worker.service")" = "$before_files" ] || fail "tampered unit replaced installed files"
+pass 'worker setup reused enrollment, preserved its mount, and refused a tampered unit'
 
 echo "install.sh: all checks passed with $sh_bin"

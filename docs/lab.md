@@ -1,21 +1,16 @@
 # Deployment lab
 
-**Status** — Gabungan perintah yang sudah ada dan rancangan. Perintah bertanda
-✅ sudah tersedia di binary `kontiner`. Perintah lainnya mengikuti rancangan
-dan menunggu API master (KON-2.2) serta reconciler Box. Cek dengan
-`kontiner help`.
-
-Panduan ini membangun cluster lab terkecil yang menjalankan semua fitur MVP:
-satu master, tiga worker Btrfs, satu ingress, dan Box observability. Topologi
+Panduan ini menyiapkan cluster lab dengan satu master, satu worker sistem di
+host master, tiga worker node Btrfs, satu ingress, dan Box observability. Topologi
 yang sama dipakai untuk [uji kegagalan](testing.md).
 
 ## Topologi
 
 | Host | Peran | Catatan |
 | --- | --- | --- |
-| `master-1` | API, controller, etcd, registry, Vault | Container bootstrap dari image cache lokal |
-| `w1`, `w2`, `w3` | Worker aplikasi | Btrfs untuk `/var/lib/kontiner`, cgroup v2 |
-| `ing-1` | Worker ingress (NGINX) | Dapat digabung dengan worker aplikasi di lab kecil |
+| `master-1` | API, controller, etcd, worker sistem | Bundle `kontiner-control-plane.target` dengan `master-worker-node` |
+| `w1`, `w2`, `w3` | Worker node | Btrfs untuk `/var/lib/kontiner`, cgroup v2 |
+| `ing-1` | Worker ingress (NGINX) | Dapat digabung dengan worker node di lab kecil |
 
 Keputusan yang harus diambil sebelum mulai: subnet dan domain privat
 (contoh: `kontiner.internal`), domain publik lab (contoh: `lab.example`),
@@ -23,36 +18,30 @@ lokasi backup off-node, dan dukungan floating IP.
 
 ## 1. Siapkan host
 
-Di setiap host:
-
-1. Pasang binary yang sama di semua host dan catat versinya:
-   `kontiner version` ✅. Master dan worker harus satu versi major. Worker
-   boleh tertinggal paling banyak satu versi minor dan tidak boleh lebih baru
-   dari master (lihat [upgrade worker](upgrade.md)).
-2. Format filesystem data worker sebagai Btrfs dan mount ke
-   `/var/lib/kontiner`.
-3. Jalankan preflight dan perbaiki setiap FAIL: `kontiner worker preflight` ✅.
+Siapkan systemd, cgroup v2, `runc`, tooling jaringan, dan direktori Btrfs.
+Default direktori worker sistem adalah `/var/lib/kontiner-system-worker`,
+sedangkan worker node memakai `/var/lib/kontiner`. Gunakan tag rilis yang
+sama pada semua host untuk instalasi awal. Installer menjalankan preflight
+sebelum memasang service. [Prasyarat worker](setup-worker.md#prasyarat)
 
 ## 2. Bootstrap master
 
-```sh
-kontiner master init --data-dir /var/lib/kontiner   # ✅ CA dan token store
-kontiner node token create --ttl 1h                 # ✅ token sekali pakai, satu per worker
-```
-
-`master init` membuat CA cluster (berlaku 10 tahun) di
-`/var/lib/kontiner/master/pki`. Backup `ca.key` secara offline. Siapa pun yang
-memegang kunci ini dapat menerbitkan identitas worker. Langkah berikutnya
-(etcd, API, registry, dan Vault sebagai container bootstrap) mengikuti
-[setup master](setup-master.md).
+Di `master-1`, jalankan [installer master](setup-master.md#instal-master)
+dengan IPv4 yang dapat dijangkau semua worker, misalnya `10.0.0.5`. Bundle
+systemd memulai API dan etcd embedded, mendaftarkan `master-worker-node`, serta
+mencetak token pertama dan fingerprint CA. Simpan cadangan privat untuk CA
+di `/var/lib/kontiner-master/master/pki`.
 
 ## 3. Join worker
 
-Untuk tiap worker, buat satu token, lalu:
+Jalankan [installer worker node](setup-worker.md#instal-worker-node)
+di `w1`, `w2`, dan `w3` dengan alamat `https://10.0.0.5:8443` dan nama node
+yang berbeda. Pakai token dari pemasangan master untuk satu worker, lalu buat
+token baru di master untuk setiap worker berikutnya:
 
 ```sh
-kontiner node join --server https://kontiner.lab.example --token <TOKEN> --name w1 --label zone=lab
-kontiner get nodes
+sudo -u kontiner-master /usr/local/bin/kt node token create --ttl 1h --data-dir /var/lib/kontiner-master
+sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
 ```
 
 Worker membuat kunci privatnya sendiri. Hanya CSR yang dikirim, dan kunci
@@ -67,10 +56,11 @@ Deploy secara berurutan dan tunggu masing-masing ready:
 1. Loki (log), lalu [Box observability](../examples/observability/README.md)
    (Prometheus dan Grafana). Build image Grafana di mesin yang bisa mengakses
    grafana.com, karena plugin datasource dipasang saat build.
-2. NGINX ingress di `ing-1` dengan sertifikat TLS dari Vault.
+2. NGINX ingress di `ing-1` dengan pasangan TLS dari Secret Kontiner. Jika lab memakai Vault, pasang plugin dan tunggu sinkronisasi Secret sebelum mengaktifkan Ingress.
 
-Verifikasi: di Grafana, folder **Kontiner** berisi tujuh dashboard. Panel
-cluster menampilkan ketiga worker dan panel "Target scrape turun" bernilai 0.
+Verifikasi: di Grafana, dashboard tersedia di folder **Kontiner**. Panel
+cluster menampilkan worker sistem dan ketiga worker node. Jika semua target
+scrape sehat, panel "Target scrape turun" bernilai 0.
 
 ## 5. Workload uji
 

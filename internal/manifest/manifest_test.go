@@ -62,6 +62,7 @@ func TestRejections(t *testing.T) {
 	m := "    - {kind: Workload, name: web}\n"
 	cases := []struct{ name, doc, want string }{
 		{"typo field", box(m) + workload("web", "  replica: 3\n"), "field replica not found"},
+		{"bad user", box(m) + workload("web", "  user: \"redis; rm\"\n"), "user \"redis; rm\" must be"},
 		{"typo in box", head + "kind: Box\nmetadata: {name: app}\nspec: {member: []}\n", "field member not found"},
 		{"bad version", strings.Replace(box(m)+workload("web", ""), "v1alpha1", "v9", 1), "apiVersion must be"},
 		{"bad name", box(m) + strings.Replace(workload("web", ""), "name: web", "name: Web_1", 1), "lowercase DNS label"},
@@ -70,7 +71,7 @@ func TestRejections(t *testing.T) {
 		{"box not first", workload("web", "")[4:] + "---\n" + box(m), "must be the first document"},
 		{"member without doc", box(m+"    - {kind: Service, name: web}\n") + workload("web", ""), "Service/web has no document"},
 		{"doc not member", box(m) + workload("web", "") + workload("api", ""), "Workload/api has a document but is not a member"},
-		{"volume doc", box(m) + "---\n" + head + "kind: Volume\nmetadata: {name: data}\nspec: {}\n" + workload("web", ""), "kontiner volume create"},
+		{"volume doc", box(m) + "---\n" + head + "kind: Volume\nmetadata: {name: data}\nspec: {}\n" + workload("web", ""), "apply creates it"},
 		{"unknown kind", box(m) + "---\n" + head + "kind: Deployment\nmetadata: {name: x}\nspec: {}\n" + workload("web", ""), "unknown kind"},
 		{"duplicate", box(m) + workload("web", "") + workload("web", ""), "duplicate document"},
 		{"image", box(m) + strings.Replace(workload("web", ""), "registry.lab.example/app:1", "UPPER/app", 1), "image"},
@@ -79,15 +80,28 @@ func TestRejections(t *testing.T) {
 		{"volume not member", box(m) + workload("web", "  volumes: [{name: data, mountPath: /data}]\n"), "not a member of this Box"},
 		{"stateful replicas", box(m+"    - {kind: Volume, name: data}\n") + workload("web", "  volumes: [{name: data, mountPath: /data}]\n"), "single-writer"},
 		{"relative mount", box(m+"    - {kind: Volume, name: data}\n") + strings.Replace(workload("web", "  volumes: [{name: data, mountPath: ../etc}]\n"), "replicas: 2", "replicas: 1", 1), "absolute path"},
-		{"secret ref", box(m) + workload("web", "  secrets: [{ref: '../x', mountPath: /run/s}]\n"), "Vault path"},
+		{"secret ref", box(m) + workload("web", "  secrets: [{ref: '../x', mountPath: /run/secrets/x}]\n"), "Box-local name"},
 		{"hpa stateful", box(m+"    - {kind: Volume, name: data}\n") + strings.Replace(workload("web", "  volumes: [{name: data, mountPath: /data}]\n  scaling: {mode: horizontal, minReplicas: 1, maxReplicas: 3, targetCPUUtilization: 0.6}\n"), "replicas: 2", "replicas: 1", 1), "stateless"},
 		{"hpa fields in manual", box(m) + workload("web", "  scaling: {mode: manual, maxReplicas: 3}\n"), "apply only to scaling mode horizontal"},
 		{"bad mode", box(m) + workload("web", "  scaling: {mode: auto}\n"), "scaling.mode"},
 		{"service ref", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: other, protocol: http, port: 80, targetPort: 8080}\n", `workload "other" is not in this Box`},
+		{"nodePort range", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, type: NodePort, nodePort: 8080}\n", "nodePort 8080 must be 30000-32767"},
+		{"nodePort without type", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, nodePort: 30001}\n", "nodePort needs type: NodePort"},
+		{"service type", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, type: LoadBalancer}\n", "type must be NodePort"},
+		{"nodePort twice", box(m+"    - {kind: Service, name: web}\n    - {kind: Service, name: web2}\n") + workload("web", "") +
+			"---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, type: NodePort, nodePort: 30001}\n" +
+			"---\n" + head + "kind: Service\nmetadata: {name: web2}\nspec: {workload: web, protocol: tcp, port: 81, targetPort: 8081, type: NodePort, nodePort: 30001}\n", "nodePort 30001 is also used by Service"},
 		{"privileged port", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: http, port: 80, targetPort: 80}\n", "privileged"},
 		{"ingress host", box(m+"    - {kind: Service, name: web}\n    - {kind: Ingress, name: web}\n") + workload("web", "") +
 			"---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: http, port: 80, targetPort: 8080}\n" +
 			"---\n" + head + "kind: Ingress\nmetadata: {name: web}\nspec: {host: 'bad host', path: /, service: web, tlsRef: kv/ingress/web}\n", "Ingress"},
+		{"env name", box(m) + workload("web", "  env: [{name: 1BAD, value: x}]\n"), "env name \"1BAD\""},
+		{"env twice", box(m) + workload("web", "  env: [{name: A, value: x}, {name: A, value: y}]\n"), "env A is set twice"},
+		{"relative file", box(m) + workload("web", "  files: [{path: etc/app.conf, content: x}]\n"), "unique, clean absolute path"},
+		{"dotdot file", box(m) + workload("web", "  files: [{path: /etc/../x, content: x}]\n"), "unique, clean absolute path"},
+		{"duplicate file", box(m) + workload("web", "  files: [{path: /etc/a, content: x}, {path: /etc/a, content: y}]\n"), "unique, clean absolute path"},
+		{"file in volume", box(m+"    - {kind: Volume, name: data}\n") + strings.Replace(workload("web", "  volumes: [{name: data, mountPath: /data}]\n  files: [{path: /data/x.conf, content: x}]\n"), "replicas: 2", "replicas: 1", 1), "inside the mount at /data"},
+		{"files too big", box(m) + workload("web", "  files: [{path: /etc/a, content: '"+strings.Repeat("x", MaxFileBytes+1)+"'}]\n"), "files total"},
 		{"not yaml", "{{{", "document 1"},
 	}
 	for _, c := range cases {
@@ -127,4 +141,39 @@ func TestRolloutPolicy(t *testing.T) {
 	expectProblem(t, "too unavailable", box(m)+workload("web", "  rollout: {maxUnavailable: 3}\n"), "must not exceed replicas")
 	expectProblem(t, "deadline", box(m)+workload("web", "  progressDeadline: 5s\n"), "progressDeadline")
 	expectProblem(t, "stateful rollout", box(m+"    - {kind: Volume, name: data}\n")+strings.Replace(workload("web", "  volumes: [{name: data, mountPath: /d}]\n  rollout: {maxSurge: 1}\n"), "replicas: 2", "replicas: 1", 1), "do not apply")
+}
+
+func cronJob(name, extra string) string {
+	return "---\n" + head + "kind: CronJob\nmetadata: {name: " + name + "}\nspec:\n  schedule: \"0 2 * * *\"\n" + extra +
+		"  job:\n    image: registry.lab.example/backup:1\n    command: [/bin/sh, -c, \"echo backup\"]\n" +
+		"    resources: {requests: {cpu: 100m, memory: 64Mi}}\n"
+}
+
+func TestCronJob(t *testing.T) {
+	m := "    - {kind: Workload, name: web}\n    - {kind: CronJob, name: backup}\n"
+	b, err := Parse(strings.NewReader(box(m) + workload("web", "") + cronJob("backup", "  timeZone: Asia/Jakarta\n  concurrencyPolicy: Replace\n  history: 5\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := b.CronJobs[0]
+	if c.Name != "backup" || c.Spec.Policy() != ConcurrencyReplace || c.Spec.Keep() != 5 || c.Spec.Location().String() != "Asia/Jakarta" ||
+		c.Spec.RunFor() != DefaultActiveDeadline || c.Spec.StartWithin() != DefaultStartingDeadline || len(c.Spec.Job.Command) != 3 {
+		t.Fatalf("cronjob = %+v", c)
+	}
+	m2 := "    - {kind: CronJob, name: backup}\n"
+	vol := "    - {kind: Volume, name: data}\n    - {kind: CronJob, name: backup}\n"
+	for _, c := range []struct{ name, doc, want string }{
+		{"bad schedule", box(m2) + strings.Replace(cronJob("backup", ""), "0 2 * * *", "0 25 * * *", 1), "schedule: cron"},
+		{"bad zone", box(m2) + cronJob("backup", "  timeZone: Mars/Base\n"), "not an IANA time zone"},
+		{"bad policy", box(m2) + cronJob("backup", "  concurrencyPolicy: Sometimes\n"), "concurrencyPolicy must be"},
+		{"short deadline", box(m2) + cronJob("backup", "  activeDeadline: 10s\n"), "activeDeadline must be"},
+		{"history", box(m2) + cronJob("backup", "  history: 99\n"), "history must be between"},
+		{"replicas", box(m2) + strings.Replace(cronJob("backup", ""), "    command:", "    replicas: 2\n    command:", 1), "job.replicas is not allowed"},
+		{"volumes", box(vol) + strings.Replace(cronJob("backup", ""), "    command:", "    volumes: [{name: data, mountPath: /data}]\n    command:", 1), "job.volumes are not supported"},
+		{"no image", box(m2) + strings.Replace(cronJob("backup", ""), "registry.lab.example/backup:1", "\"\"", 1), "CronJob \"backup\" job: image"},
+		{"name clash", box("    - {kind: Workload, name: backup}\n    - {kind: CronJob, name: backup}\n") + workload("backup", "") + cronJob("backup", ""), "share a name"},
+		{"not member", box("    - {kind: Workload, name: web}\n") + workload("web", "") + cronJob("backup", ""), "CronJob/backup has a document but is not a member"},
+	} {
+		expectProblem(t, c.name, c.doc, c.want)
+	}
 }

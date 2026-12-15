@@ -1,0 +1,59 @@
+# Contoh Box stateful: satu Redis dengan volume "redis-data".
+#
+#   kt apply -f scripts/samples/redis.yaml --wait   # membuat volume juga
+#   kt get inst ; kt get vol ; kt get svc
+#   redis-cli -h 127.0.0.1 -p 30379 ping       # dari host, lewat NodePort
+#   kt delete bx redis --wait     # volume tetap ada
+#
+# Volume anggota Box dibuat otomatis saat apply, di node tempat workload
+# ditempatkan; apply berikutnya memakai volume yang sama. Workload bervolume
+# harus 1 replika (single-writer). Untuk memilih node sendiri, jalankan
+# `kt volume create redis-data --node NODE --wait` sebelum apply.
+#
+# `user:` diperlukan untuk image resmi yang mulai sebagai root lalu
+# menurunkan hak sendiri (redis, postgres, mysql, ...): tanpa capability,
+# langkah itu gagal (setpriv/gosu keluar dengan kode 127 atau 1).
+#
+# Jaringan: instance mendapat IP internal (kolom IP di `kt get inst`) yang
+# hanya bisa diakses dari instance lain di Box yang sama, dengan nama
+# `redis` (atau `redis.redis`, WORKLOAD.BOX). Box lain dan host tidak bisa
+# menjangkaunya; Service tipe NodePort membukanya di setiap worker pada
+# port 30379, termasuk dari host lokal.
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: redis
+spec:
+  members:
+    - { kind: Workload, name: redis }
+    - { kind: Volume, name: redis-data }
+    - { kind: Service, name: redis }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: redis
+spec:
+  image: docker.io/library/redis:7-alpine
+  # Image Redis mulai sebagai root lalu pindah ke user redis (setpriv).
+  # Workload berjalan tanpa capability, jadi jalankan langsung sebagai redis.
+  user: redis
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi, pids: 128 }
+  volumes:
+    - { name: redis-data, mountPath: /data }
+  progressDeadline: 5m
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: redis
+spec:
+  workload: redis
+  protocol: tcp
+  port: 6379
+  targetPort: 6379
+  type: NodePort
+  nodePort: 30379

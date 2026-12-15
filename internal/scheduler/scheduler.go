@@ -15,6 +15,7 @@ import (
 // Request describes what a workload replica needs.
 type Request struct {
 	Resources       cluster.Resources
+	SystemOnly      bool              // use only the dedicated system worker
 	Arch            string            // required CPU arch; empty = any
 	NodeSelector    map[string]string // required node labels
 	RequiredVolumes []string          // named volumes that pin placement
@@ -31,6 +32,12 @@ type Request struct {
 
 // Fit reports whether a node can take a replica of req, and if not, why.
 func Fit(n cluster.Node, req Request) (bool, string) {
+	if req.SystemOnly && !n.SystemWorker {
+		return false, "requires the dedicated system worker"
+	}
+	if !req.SystemOnly && n.SystemWorker {
+		return false, "reserved for system Boxes"
+	}
 	if n.Fenced {
 		return false, "node is fenced"
 	}

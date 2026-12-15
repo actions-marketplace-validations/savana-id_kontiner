@@ -3,10 +3,10 @@
 **Status**
 - ✅ `worker preflight`, `node join`, `worker run` mode terhubung (heartbeat, menerima assignment, melapor status instance, fencing), dan mode standalone (Box dari `<data-dir>/boxes`).
 - ✅ Eksekutor container (runc): tarik image berdasarkan digest, rootfs sementara, volume bernama, user namespace, readiness, log, stop bertahap, dan pembersihan setelah agent restart. Uji smoke runc/Btrfs nyata belum dijalankan (lihat di bawah).
-- Belum: secret (Vault) dan profil init. Workload yang memakainya dilaporkan `Failed` dengan alasan yang jelas.
+- Belum: pemasangan Secret Kontiner dan profil init. Workload yang memakainya dilaporkan `Failed` dengan alasan yang jelas. Sinkronisasi dari Vault direncanakan melalui plugin terpisah.
 - Belum: `describe node`, `cordon`, `drain`, `label`.
 
-Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace dan cgroup, memasang volume, menjalankan init, dan melaporkan status ke master. Peran NGINX ingress dapat digabung dengan worker aplikasi pada cluster awal.
+Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace dan cgroup, memasang volume, menjalankan init, dan melaporkan status ke master. Peran NGINX ingress dapat digabung dengan worker node pada cluster awal.
 
 ## Prasyarat
 
@@ -14,17 +14,42 @@ Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace
 - `runc` dan tooling OCI.
 - Btrfs untuk subvolume volume dan snapshot.
 - Rentang UID/GID yang konsisten antar-worker agar volume dapat dipindah.
-- Konektivitas ke API master, registry, dan Vault.
+- Konektivitas ke API master dan registry.
+
+## Instal worker node
+
+Gunakan tag rilis yang sama dengan master. Ganti alamat API, fingerprint CA,
+dan nama worker sesuai host. Ambil fingerprint dan token dari output installer
+master atau dari [penerbitan token baru](setup-master.md#terbitkan-identitas-dan-token-worker).
+Token berlaku untuk satu join. Tempel token saat installer memintanya.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- worker --version vX.Y.Z --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+```
+
+Installer menjalankan preflight, melakukan enrollment lewat TLS dengan CA yang
+dipin, lalu mengaktifkan
+`kontiner-worker.service`. Direktori data default adalah `/var/lib/kontiner`.
+Pakai `--worker-data-dir /mnt/btrfs/kontiner-worker` untuk mount Btrfs lain.
+Untuk eksekusi tanpa terminal, teruskan `KONTINER_JOIN_TOKEN` ke proses
+installer, misalnya dengan `sudo --preserve-env=KONTINER_JOIN_TOKEN sh -s -- worker ...`
+setelah variabel di-export. Token dipakai saat join dan tidak disimpan di unit.
+
+Menjalankan installer lagi pada direktori yang sudah join akan memakai identitas
+dan URL master yang tersimpan, lalu merestart service. Dari host dengan context
+operator, verifikasi `kt get nodes` setelah heartbeat pertama.
+
+## Setup manual
 
 ## 1. Provisioning host
 
 Pasang dependensi, lalu jalankan preflight untuk memverifikasi systemd, cgroup v2, runc, Btrfs, dan jaringan.
 
 ```sh
-kontiner worker preflight
+sudo kt worker preflight --data-dir /var/lib/kontiner
 ```
 
-Perbaiki setiap temuan sebelum melanjutkan. Worker yang gagal preflight akan terlihat oleh master dengan alasan penolakan.
+Perbaiki setiap temuan sebelum melanjutkan. Installer berhenti sebelum join jika preflight gagal.
 
 ### Mode standalone (tanpa master)
 
@@ -33,7 +58,7 @@ Worker yang belum join (atau dijalankan dengan `--standalone`) menjalankan Box d
 ```sh
 sudo mkdir -p /var/lib/kontiner/boxes
 sudo cp hello.yaml /var/lib/kontiner/boxes/
-sudo kontiner worker run          # --boxes DIR untuk direktori lain
+sudo kt worker run          # --boxes DIR untuk direktori lain
 ```
 
 - **Desired state.** Setiap `*.yaml`/`*.yml` di `<data-dir>/boxes` adalah satu Box. Menambah, mengubah, atau menghapus berkas berlaku dalam 2 detik.
@@ -49,19 +74,21 @@ sudo kontiner worker run          # --boxes DIR untuk direktori lain
 Di master, terbitkan token. Keluarannya memuat fingerprint CA cluster dan perintah join yang siap disalin:
 
 ```sh
-kontiner node token create --ttl 1h
+kt node token create --ttl 1h
 ```
 
-Di worker:
+Jika master dijalankan sebagai layanan systemd, gunakan perintah penerbitan token dengan akun dan direktori data master dari [panduan master](setup-master.md#terbitkan-identitas-dan-token-worker).
+
+Di worker, jalankan join sebagai root. Pada contoh ini direktori volume Btrfs dipasang di `/var/lib/kontiner`.
 
 ```sh
-kontiner node join \
+sudo kt node join \
+  --data-dir /var/lib/kontiner \
   --server https://kontiner.lab.example:8443 \
-  --token <TOKEN_ENROLLMENT> \
-  --ca-sha256 sha256:<FINGERPRINT_CA> \
+  --token "$TOKEN_ENROLLMENT" \
+  --ca-sha256 "$CA_FINGERPRINT" \
   --name worker-a \
   --label zone=lab
-kontiner worker run          # mode terhubung otomatis setelah join
 ```
 
 - **Kepercayaan ke master.** Worker hanya memercayai master lewat CA yang di-pin: `--ca-sha256` (fingerprint dari `node token create`) atau `--ca-file` (salinan `ca.crt`). Salah satunya wajib. Ambil fingerprint atau file CA dari kanal operator tepercaya, bukan dari server yang akan di-join. Bila server tidak menunjukkan CA itu, join ditolak sebelum token terkirim.
@@ -77,14 +104,47 @@ kontiner worker run          # mode terhubung otomatis setelah join
   - Hal ini hanya berlaku sampai token kedaluwarsa dan sebelum node pertama kali melapor.
   - Hanya satu `node join` per data dir pada satu waktu (`pki/join.lock`). Join kedua ditolak sebelum menyentuh pending key, agar tidak mengganti kunci yang sudah diikat master ke token.
 - **Pending key hilang** (join terputus, lalu `pki/` terhapus atau data dir dibuat ulang). Retry dengan token yang sama ditolak karena master mengikat token ke kunci yang hilang. Pemulihan oleh operator:
-  1. `kontiner get nodes`: node lama harus `NotReady` dengan LAST HEARTBEAT `never`. Bila node itu **pernah** melapor, ini bukan join yang terputus. Node itu punya identitas yang berfungsi, jadi tangani sebagai worker yang hilang (fencing, KON-2.6), jangan join ulang.
-  2. `kontiner describe box NAME` untuk setiap Box: pastikan tidak ada instance di node lama. Node yang belum pernah melapor tidak menerima instance baru (scheduler hanya memakai node yang melapor dalam 30 detik terakhir).
+  1. `kt get nodes`: node lama harus `NotReady` dengan LAST HEARTBEAT `never`. Bila node itu **pernah** melapor, ini bukan join yang terputus. Node itu punya identitas yang berfungsi, jadi tangani sebagai worker yang hilang (fencing, KON-2.6), jangan join ulang.
+  2. `kt describe box NAME` untuk setiap Box: pastikan tidak ada instance di node lama. Node yang belum pernah melapor tidak menerima instance baru (scheduler hanya memakai node yang melapor dalam 30 detik terakhir).
   3. Di worker: pastikan tidak ada `cluster.json`, lalu terbitkan token baru dan join dengan **nama baru**. Sertifikat lama tidak bisa dipakai siapa pun karena kuncinya hilang.
   4. Registrasi lama tetap tercatat sebagai `NotReady`. Perintah admin untuk menghapusnya (`reset-join`/hapus node) menyusul setelah prosedur fencing dan pemulihan teruji.
 - **Nama node huruf kecil (lab).** Worker yang join sebelum validasi nama dengan nama berhuruf besar tetap berjalan, tetapi join ulang dengan nama itu ditolak. Re-enrollment dengan nama huruf kecil:
-  - **Hanya untuk node tanpa assignment.** Periksa `kontiner describe box` untuk setiap Box. Selama fencing dan drain (KON-2.6) belum ada, master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Node dengan assignment jangan di-re-enroll: tunggu KON-2.6, atau bangun ulang cluster lab dari kosong.
+  - **Hanya untuk node tanpa assignment.** Periksa `kt describe box` untuk setiap Box. Selama fencing dan drain (KON-2.6) belum ada, master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Node dengan assignment jangan di-re-enroll: tunggu KON-2.6, atau bangun ulang cluster lab dari kosong.
   - Langkah: hentikan `worker run` di node lama; pindahkan `<data-dir>/cluster.json` dan `<data-dir>/pki` ke cadangan; terbitkan token baru; `node join --name <nama-huruf-kecil>`; jalankan `worker run`. Saat start, agent membersihkan container sisa. Registrasi lama tetap `NotReady` dan tidak menerima instance.
 - **Token** sekali pakai. Bisa juga lewat env `KONTINER_JOIN_TOKEN`, agar tidak tampil di daftar proses.
+
+## Jalankan worker sebagai layanan systemd
+
+Langkah berikut memasang unit secara manual setelah worker join.
+
+Pasang binary di `/usr/local/bin/kt` dan salin [unit worker](../examples/systemd/kontiner-worker.service) dari root repositori. Unit membutuhkan hasil `kt node join` di direktori data, lalu menjalankan agent sebagai root untuk mengelola namespace, mount, dan jaringan host. `Delegate=yes` memberi worker akses ke cgroup yang didelegasikan systemd.
+
+Unit menjalankan `kt worker run --systemd` dengan `Type=notify`. systemd
+menerima sinyal siap setelah worker selesai inisialisasi lokal dan membuka
+endpoint metrik jika dikonfigurasi. Untuk memeriksa koneksi ke control plane,
+lihat status node di `kt get nodes`.
+
+```sh
+sudo install -m 0644 examples/systemd/kontiner-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kontiner-worker
+sudo systemctl status kontiner-worker
+sudo journalctl -u kontiner-worker -n 50 --no-pager
+```
+
+Untuk direktori atau alamat khusus, isi `/etc/kontiner/worker.env` sebelum menyalakan unit. Sesuaikan contoh dengan host:
+
+```ini
+KONTINER_WORKER_DATA_DIR=/mnt/btrfs/kontiner-worker
+KONTINER_WORKER_ADVERTISE=10.0.0.12
+KONTINER_WORKER_METRICS_LISTEN=10.0.0.12:9108
+```
+
+Pakai direktori yang sama saat preflight, join, dan menjalankan layanan. Untuk data pada mount lain, tambahkan `RequiresMountsFor=/mnt/btrfs/kontiner-worker` pada bagian `[Unit]` lewat `sudo systemctl edit kontiner-worker`. Alamat advertise ditentukan otomatis bila dikosongkan. Endpoint metrik opsional dan sebaiknya di-bind ke alamat privat.
+
+Untuk memindahkan worker yang sudah berjalan, hentikan proses `kt worker run` lama sebelum menyalakan unit dengan direktori data yang sama. Gunakan `sudo systemctl restart kontiner-worker` untuk memuat binary atau konfigurasi baru. Saat start kembali, worker membersihkan instance runtime yang tertinggal dan merekonsiliasi workload; rencanakan jeda layanan jika workload hanya punya satu replika. Untuk mode standalone manual, lihat [Mode standalone](#mode-standalone-tanpa-master).
+
+## Perilaku worker terhubung
 
 `worker run` dalam mode terhubung:
 - **Sinkronisasi.** Setiap `--sync-interval` (default 2s), agent mengirim heartbeat (versi, alamat, disk), mengambil assignment, menjalankannya, dan melaporkan status instance.
@@ -119,7 +179,7 @@ Registry berjalan sebagai *bootstrap container*: dikelola agent langsung, di mod
 
    ```sh
    skopeo copy docker://docker.io/library/registry:3 oci:/tmp/registry-oci   # di mesin yang punya akses
-   sudo kontiner image import /tmp/registry-oci                               # mencetak sha256:...
+   sudo kt image import /tmp/registry-oci                               # mencetak sha256:...
    ```
 
    Lapisan image diverifikasi seperti saat pull. Untuk OCI layout, digest yang dicetak sama dengan digest di registry asal.
@@ -127,7 +187,7 @@ Registry berjalan sebagai *bootstrap container*: dikelola agent langsung, di mod
 2. **Konfigurasi.** Image dipin berdasarkan digest, jadi registry start dari cache tanpa jaringan:
 
    ```sh
-   sudo kontiner registry init --image docker.io/library/registry@sha256:... \
+   sudo kt registry init --image docker.io/library/registry@sha256:... \
      --cert /etc/kontiner/registry.pem --key /etc/kontiner/registry-key.pem --listen :5000
    ```
 
@@ -136,12 +196,12 @@ Registry berjalan sebagai *bootstrap container*: dikelola agent langsung, di mod
 3. **Kredensial.** Peran `push` (CI: baca dan tulis) dan `pull` (worker: hanya baca). Secret acak ditampilkan sekali dan disimpan sebagai hash SHA-256. Perubahan berlaku tanpa restart.
 
    ```sh
-   sudo kontiner registry user add ci --role push
-   sudo kontiner registry user add worker-a --role pull
-   sudo kontiner registry user list        # juga: rotate NAME, remove NAME
+   sudo kt registry user add ci --role push
+   sudo kt registry user add worker-a --role pull
+   sudo kt registry user list        # juga: rotate NAME, remove NAME
    ```
 
-4. **Restart agent** (`kontiner worker run`).
+4. **Restart agent** (`kt worker run`).
 
 Cara kerjanya:
 
@@ -168,8 +228,8 @@ sudo KONTINER_RUNC_SMOKE=1 KONTINER_SMOKE_DIR=/mnt/btrfs/smoke \
 Dari host dengan context operator:
 
 ```sh
-kontiner get nodes
-kontiner describe node worker-a
+kt get nodes
+kt describe node worker-a
 ```
 
 Node harus tampil `Ready`: node itu melapor dalam 30 detik terakhir dan tidak di-fence, cordon, drain, atau dalam tekanan disk. Node yang belum pernah melapor atau berhenti melapor tampil `NotReady` dan tidak menerima instance baru.
@@ -178,8 +238,8 @@ Node harus tampil `Ready`: node itu melapor dalam 30 detik terakhir dan tidak di
 
 | Perintah | Efek |
 | --- | --- |
-| `kontiner node cordon worker-a` | Hentikan penempatan baru; instance yang berjalan tetap hidup. |
-| `kontiner node drain worker-a` | Pindahkan workload stateless; tampilkan volume stateful yang masih perlu `kontiner move`. |
-| `kontiner node label worker-a key=value` | Perbarui label untuk penjadwalan. |
+| `kt node cordon worker-a` | Hentikan penempatan baru; instance yang berjalan tetap hidup. |
+| `kt node drain worker-a` | Pindahkan workload stateless; tampilkan volume stateful yang masih perlu `kt move`. |
+| `kt node label worker-a key=value` | Perbarui label untuk penjadwalan. |
 
 Upgrade worker dilakukan satu node setiap kali: cordon, drain, upgrade, lalu kembalikan ke pool setelah kapasitas pengganti dipastikan. Lihat [upgrade bertahap](upgrade.md).

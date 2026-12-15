@@ -1,0 +1,41 @@
+# Deploy with scripts/setup-demo.sh vault, which seeds these lab values in Vault.
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: vault-demo}
+spec:
+  members:
+    - {kind: ExternalSecret, name: app-config}
+    - {kind: Workload, name: check-env}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: ExternalSecret
+metadata: {name: app-config}
+spec:
+  vaultPath: app
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: check-env}
+spec:
+  image: docker.io/library/busybox:1.37
+  replicas: 1
+  user: "65532:65532"
+  resources:
+    requests: {cpu: 25m, memory: 16Mi}
+    limits: {cpu: 150m, memory: 32Mi, pids: 16}
+  secretEnvFrom:
+    - {ref: app-config}
+  command: [/bin/sh, -ec]
+  args:
+    - |
+      if [ "${DEMO_MESSAGE:-}" != hello-from-vault ] || [ "${DEMO_REGION:-}" != lab ]; then
+        echo 'vault env check: failed' >&2
+        exit 1
+      fi
+      echo 'vault env check: passed'
+      exec httpd -f -p 8080 -h /www
+  files:
+    - path: /www/index.html
+      content: ok
+  readiness: {path: /, port: 8080}
+  progressDeadline: 3m

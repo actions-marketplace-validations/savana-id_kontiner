@@ -22,7 +22,7 @@ etcd, dan jaringan nyata.
 
 1. Jalankan beban 10 menit. Di Grafana (dashboard Service, Ingress, dan
    NGINX), pastikan request tersebar ke keempat backend dan tidak ada 5xx.
-2. `kontiner get instances web`: replika tersebar, tidak lebih dari 2 per
+2. `kt get instances --box web`: replika tersebar, tidak lebih dari 2 per
    worker.
 3. Buat satu replika gagal readiness, misalnya dengan endpoint debug aplikasi
    atau dengan memblokir port. Dalam satu siklus probe, backend itu keluar dari
@@ -37,7 +37,7 @@ siklus probe, dan 503 muncul saat tidak ada backend.
 
 1. Saat beban berjalan, putuskan jaringan `w2` (`ip link set <if> down` atau
    blokir di firewall). Jangan matikan dayanya.
-2. Setelah batas heartbeat, `kontiner get nodes` menunjukkan `w2` fenced.
+2. Setelah batas heartbeat, `kt get nodes` menunjukkan `w2` fenced.
    Replika `web` di `w2` diganti di worker lain dan rute `w2` ditarik dari
    NGINX.
 3. Selama partisi, pastikan instance di `w2` tetap hidup secara lokal, tetapi
@@ -56,7 +56,7 @@ writer `db-data`, dan `w2` kembali dalam keadaan cordon.
 1. Di `w1`, isi filesystem data sampai di bawah ambang (bawaan: maksimum dari
    5 GiB atau 5% kapasitas), misalnya dengan
    `fallocate -l <ukuran> /var/lib/kontiner/fill`.
-2. `kontiner get nodes` dan panel "Worker tekanan disk" menunjukkan tekanan
+2. `kt get nodes` dan panel "Worker tekanan disk" menunjukkan tekanan
    pada `w1`. Scale `web` naik: replika baru tidak ditempatkan di `w1`. Move
    volume ke `w1` ditolak dengan alasan tekanan disk.
 3. Pastikan image cache yang tidak dirujuk instance mana pun dan log instance
@@ -72,7 +72,7 @@ dan tidak ada data aktif yang terhapus.
 
 1. Saat beban berjalan, hentikan container API master dan etcd.
 2. Instance tetap melayani dan NGINX tetap memakai rute terakhir. Error klien
-   tidak bertambah. `kontiner apply` gagal dengan jelas, tidak menggantung.
+   tidak bertambah. `kt apply` gagal dengan jelas, tidak menggantung.
 3. Selama master mati, matikan satu replika `web`. NGINX menandainya gagal
    lewat deteksi pasif dan beban pindah ke replika lain.
 4. Pulihkan etcd dari snapshot terakhir ke volume baru (lihat

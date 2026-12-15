@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
+
+	"github.com/savana-id/kontiner/internal/deploy"
 
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
@@ -26,16 +29,37 @@ type InstanceView struct {
 	Phase    string `json:"phase"`
 	Ready    bool   `json:"ready"`
 	Stopping bool   `json:"stopping,omitempty"`
+	// Reason is what the worker last reported, e.g. why the instance failed.
+	Reason string `json:"reason,omitempty"`
+	// IP is the internal address (WORKLOAD.BOX resolves to the ready ones).
+	IP string `json:"ip,omitempty"`
 }
+
+// BoxEvent is one entry of a Box's history: an operation starting, its
+// progress, and how it ended.
+type BoxEvent struct {
+	Time      time.Time `json:"time"`
+	Operation string    `json:"operation"`
+	Message   string    `json:"message"`
+}
+
+// maxBoxEvents bounds the events describe returns (the newest are kept).
+const maxBoxEvents = 30
 
 // BoxStatus is the desired revision, the last successful one, the latest
 // operation, and the instances actually assigned.
 type BoxStatus struct {
 	BoxRecord
 	BoxState
-	LastOperation      string         `json:"lastOperation,omitempty"`
-	LastOperationPhase string         `json:"lastOperationPhase,omitempty"`
-	Instances          []InstanceView `json:"instances"`
+	LastOperation      string `json:"lastOperation,omitempty"`
+	LastOperationPhase string `json:"lastOperationPhase,omitempty"`
+	// LastOperationReason says why the latest operation failed or was aborted.
+	LastOperationReason string `json:"lastOperationReason,omitempty"`
+	// Members is each member's state in the latest apply.
+	Members   []deploy.Member `json:"members,omitempty"`
+	Instances []InstanceView  `json:"instances"`
+	// Events is the Box's operation history, oldest first.
+	Events []BoxEvent `json:"events"`
 }
 
 func boxStateKey(box string) string { return "boxstate/" + box }
@@ -97,7 +121,7 @@ func (m *Master) GetBoxStatus(box string) (BoxStatus, error) {
 		v := InstanceView{ID: a.InstanceID, Workload: a.Workload, Revision: a.RevisionNum, Node: a.Node,
 			Phase: "Assigned", Ready: ready(a, nodes), Stopping: a.Stop}
 		if s := trusted(a, nodes); s != nil {
-			v.Phase = string(s.Phase)
+			v.Phase, v.Reason, v.IP = string(s.Phase), s.Reason, s.IP
 		}
 		out.Instances = append(out.Instances, v)
 	}
@@ -107,13 +131,30 @@ func (m *Master) GetBoxStatus(box string) (BoxStatus, error) {
 		return BoxStatus{}, err
 	}
 	var latest *operation.Operation
+	out.Events = []BoxEvent{}
 	for i := range ops {
-		if ops[i].Target == boxTarget(box) && (latest == nil || ops[i].CreatedAt.After(latest.CreatedAt)) {
+		if ops[i].Target != boxTarget(box) {
+			continue
+		}
+		if latest == nil || ops[i].CreatedAt.After(latest.CreatedAt) {
 			latest = &ops[i]
 		}
+		out.Events = append(out.Events, opEvents(ops[i])...)
+	}
+	sort.SliceStable(out.Events, func(i, j int) bool { return out.Events[i].Time.Before(out.Events[j].Time) })
+	if len(out.Events) > maxBoxEvents {
+		out.Events = out.Events[len(out.Events)-maxBoxEvents:]
 	}
 	if latest != nil {
 		out.LastOperation, out.LastOperationPhase = latest.ID, string(latest.Phase)
+		if latest.Phase == operation.Failed || latest.Phase == operation.Aborted || latest.Phase == operation.Aborting {
+			out.LastOperationReason = latest.Reason
+		}
+		if latest.Type == OpApplyBox {
+			if members, err := m.RolloutMembers(latest.ID); err == nil {
+				out.Members = members
+			}
+		}
 	}
 	return out, nil
 }
@@ -145,4 +186,28 @@ func (m *Master) RollbackBox(box string, toRevision int64, idempotencyKey, calle
 	}
 	b := target.Bundle
 	return m.ApplyBox(&b, idempotencyKey, caller)
+}
+
+// opEvents turns one operation into events: created, each progress
+// message, and its end.
+func opEvents(op operation.Operation) []BoxEvent {
+	ev := []BoxEvent{{Time: op.CreatedAt, Operation: op.ID, Message: op.Type + " started" + by(op.Caller)}}
+	for _, p := range op.Progress {
+		ev = append(ev, BoxEvent{Time: p.Time, Operation: op.ID, Message: p.Message})
+	}
+	if op.Phase.Terminal() || op.Phase == operation.Aborting {
+		msg := string(op.Phase)
+		if op.Reason != "" {
+			msg += ": " + op.Reason
+		}
+		ev = append(ev, BoxEvent{Time: op.UpdatedAt, Operation: op.ID, Message: msg})
+	}
+	return ev
+}
+
+func by(caller string) string {
+	if caller == "" {
+		return ""
+	}
+	return " by " + caller
 }

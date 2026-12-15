@@ -2,7 +2,7 @@
 
 Contoh ini menyiapkan Prometheus dan Grafana sebagai satu Box dengan dua volume
 Btrfs bernama. Loki disediakan oleh Box terpisah. Manifest mengikuti
-[rancangan Box](../../docs/deploy-box.md). Deployment melalui `kontiner apply`
+[rancangan Box](../../docs/deploy-box.md). Deployment melalui `kt apply`
 menunggu API dan rekonsiliasi Box.
 
 ## Build dan konfigurasi

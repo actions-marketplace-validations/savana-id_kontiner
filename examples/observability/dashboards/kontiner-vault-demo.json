@@ -1,0 +1,128 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "id": 1,
+      "type": "logs",
+      "title": "Verifikasi env saat startup",
+      "description": "Hasil pemeriksaan dua variabel Vault oleh workload check-env. Pemeriksaan berjalan setiap kali instance dibuat.",
+      "datasource": {
+        "type": "loki",
+        "uid": "kontiner-loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "kontiner-loki"
+          },
+          "expr": "{box=\"vault-demo\", workload=\"check-env\"} |= \"vault env check:\""
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "logs",
+      "title": "Sinkronisasi diterapkan",
+      "description": "Versi Vault yang berhasil disimpan oleh Kontiner. Operator mencatatnya saat ada pembaruan Secret.",
+      "datasource": {
+        "type": "loki",
+        "uid": "kontiner-loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "kontiner-loki"
+          },
+          "expr": "{box=~\"plugin-.+\", workload=\"operator\"} |= \"secret sync applied: target_box=vault-demo \""
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "logs",
+      "title": "Sinkronisasi tertunda",
+      "description": "Kegagalan yang dicatat operator sebelum mencoba lagi. Saat startup, operator dapat menunggu Box demo tersedia.",
+      "datasource": {
+        "type": "loki",
+        "uid": "kontiner-loki"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "kontiner-loki"
+          },
+          "expr": "{box=~\"plugin-.+\", workload=\"operator\"} |= \"secret sync delayed: target_box=vault-demo \""
+        }
+      ]
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": [
+    "kontiner",
+    "vault",
+    "demo"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Kontiner / Demo Vault",
+  "uid": "kontiner-vault-demo",
+  "version": 1
+}

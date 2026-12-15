@@ -103,6 +103,19 @@ func (r Runc) RunCommand(id, bundleDir string) *exec.Cmd {
 	return cmd
 }
 
+// RunCommandWithFD preserves the worker's anonymous input as container fd 3.
+func (r Runc) RunCommandWithFD(id, bundleDir string, input *os.File) *exec.Cmd {
+	cmd := r.RunCommand(id, bundleDir)
+	cmd.Args = append(cmd.Args[:len(cmd.Args)-1], "--preserve-fds", "1", id)
+	cmd.ExtraFiles = []*os.File{input}
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "LISTEN_FDS=") && !strings.HasPrefix(entry, "LISTEN_PID=") {
+			cmd.Env = append(cmd.Env, entry)
+		}
+	}
+	return cmd
+}
+
 // State is the part of `runc state` Kontiner uses.
 type State struct {
 	ID     string `json:"id"`

@@ -61,9 +61,12 @@ type Resources struct {
 	MemBytes  int64 `json:"memBytes"`
 }
 
+const SystemWorkerName = "master-worker-node"
+
 // Node is a worker as the scheduler sees it.
 type Node struct {
 	Name          string            `json:"name"`
+	SystemWorker  bool              `json:"systemWorker,omitempty"`
 	Arch          string            `json:"arch"` // e.g. amd64, arm64
 	Labels        map[string]string `json:"labels,omitempty"`
 	Cordoned      bool              `json:"cordoned"` // no new placement

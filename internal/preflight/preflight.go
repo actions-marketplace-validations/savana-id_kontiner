@@ -179,14 +179,29 @@ func checkNetworking(p Prober) Result {
 		r.Fix = "install iproute2"
 		return r
 	}
+	// The instance network (kontiner0 bridge, firewall, veth into each
+	// container) also needs nft and nsenter; without them a worker still
+	// runs instances with --network=false.
+	var missing []string
+	for _, tool := range []string{"nft", "nsenter"} {
+		if _, err := p.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+	if len(missing) > 0 {
+		r.Status = Warn
+		r.Detail = fmt.Sprintf("iproute2 at %s; %s not found: instances get no internal IP", ipPath, strings.Join(missing, ", "))
+		r.Fix = "install nftables and util-linux (or run the worker with --network=false)"
+		return r
+	}
 	if fwd, err := p.ReadFile("/proc/sys/net/ipv4/ip_forward"); err == nil && strings.TrimSpace(fwd) != "1" {
 		r.Status = Warn
 		r.Detail = fmt.Sprintf("iproute2 at %s; IPv4 forwarding disabled", ipPath)
-		r.Fix = "enable net.ipv4.ip_forward=1 for container bridging"
+		r.Fix = "enable net.ipv4.ip_forward=1: instances need it to reach other workers and the outside"
 		return r
 	}
 	r.Status = Pass
-	r.Detail = fmt.Sprintf("iproute2 at %s; IPv4 forwarding enabled", ipPath)
+	r.Detail = fmt.Sprintf("iproute2 at %s, nft, nsenter; IPv4 forwarding enabled", ipPath)
 	return r
 }
 

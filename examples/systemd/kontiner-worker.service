@@ -1,0 +1,24 @@
+[Unit]
+Description=Kontiner worker agent
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/var/lib/kontiner
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+Delegate=yes
+Environment=KONTINER_WORKER_DATA_DIR=/var/lib/kontiner
+Environment=KONTINER_WORKER_ADVERTISE=
+Environment=KONTINER_WORKER_METRICS_LISTEN=
+EnvironmentFile=-/etc/kontiner/worker.env
+ExecStartPre=/usr/bin/test -s ${KONTINER_WORKER_DATA_DIR}/cluster.json
+ExecStart=/usr/local/bin/kt worker run --systemd --data-dir=${KONTINER_WORKER_DATA_DIR} --advertise=${KONTINER_WORKER_ADVERTISE} --metrics-listen=${KONTINER_WORKER_METRICS_LISTEN}
+KillMode=mixed
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

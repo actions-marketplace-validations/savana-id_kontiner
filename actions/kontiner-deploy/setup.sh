@@ -42,7 +42,7 @@ echo "dir=$dir" >> "${GITHUB_OUTPUT:?GITHUB_OUTPUT is not set}"
 fetch() { curl -fsSL --retry 3 --proto "$proto" --proto-redir '=https' --tlsv1.2 -o "$2" "$1" || die "cannot download $1"; }
 
 fetch "$base/SHA256SUMS" "$dir/SHA256SUMS"
-for cmd in kontiner kontiner-deploy; do
+for cmd in kt kontiner-deploy; do
 	asset=$cmd-linux-$arch
 	fetch "$base/$asset" "$dir/$asset.download"
 	want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$dir/SHA256SUMS")
@@ -56,11 +56,11 @@ for cmd in kontiner kontiner-deploy; do
 	mv -f "$dir/$asset.download" "$dir/$cmd"
 done
 
-got=$("$dir/kontiner" version) || die "the kontiner binary does not run on this runner"
-[[ v$got == "$version" ]] || die "the kontiner binary reports $got, expected ${version#v}"
+got=$("$dir/kt" version) || die "the kt binary does not run on this runner"
+[[ v$got == "$version" ]] || die "the kt binary reports $got, expected ${version#v}"
 
-echo "kontiner $got ($arch) verified against SHA256SUMS of $version"
+echo "kt $got ($arch) verified against SHA256SUMS of $version"
 {
-	echo "kontiner=$dir/kontiner"
+	echo "kontiner=$dir/kt"
 	echo "kontiner-deploy=$dir/kontiner-deploy"
 } >> "$GITHUB_OUTPUT"

@@ -39,7 +39,7 @@ const APIVersion = "v1"
 
 // Config connects a Client. The API uses mutual TLS: the cluster CA
 // verifies the server, and a client certificate (an operator or deployer
-// identity from `kontiner master user create`) identifies the caller.
+// identity from `kt master user create`) identifies the caller.
 type Config struct {
 	// Server is the API URL, https://host[:port]; a path is not allowed.
 	Server string
@@ -60,7 +60,7 @@ type Config struct {
 }
 
 // ConfigFromFiles reads the CA and client identity from PEM files, as
-// written by `kontiner master user create` (ca.crt, client.crt, client.key).
+// written by `kt master user create` (ca.crt, client.crt, client.key).
 func ConfigFromFiles(server, caFile, certFile, keyFile string) (Config, error) {
 	cfg := Config{Server: server}
 	var err error
@@ -132,6 +132,9 @@ var (
 	ErrNotFound        = errors.New("not found")
 	ErrConflict        = errors.New("conflict") // e.g. another operation runs on the Box, or a key reused for another request
 	ErrIncompatible    = errors.New("incompatible version")
+	// ErrPrecondition: the Box changed since the revision the call was
+	// conditioned on (PatchOptions.IfRevision). It also matches ErrConflict.
+	ErrPrecondition = errors.New("precondition failed")
 )
 
 // APIError is an error response from the API.
@@ -162,7 +165,7 @@ func (e *APIError) Is(target error) bool {
 	case "not_found":
 		return target == ErrNotFound
 	case "conflict":
-		return target == ErrConflict
+		return target == ErrConflict || (target == ErrPrecondition && e.Status == http.StatusPreconditionFailed)
 	case "incompatible_version":
 		return target == ErrIncompatible
 	}

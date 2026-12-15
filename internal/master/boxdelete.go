@@ -55,6 +55,7 @@ func (m *Master) DeleteBox(name, idempotencyKey, caller string) (operation.Opera
 			return op, err
 		}
 	}
+	m.notify(name)
 	return m.Operations.Get(op.ID)
 }
 
@@ -86,6 +87,9 @@ func (m *Master) beginDelete(op operation.Operation) error {
 		return err
 	}
 	if err := m.KV.Delete(boxStateKey(box), -1); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err := m.releaseNodePorts(box, nil); err != nil {
 		return err
 	}
 	if _, err := m.Operations.RecordProgress(op.ID, "removed the desired state; routes withdrawn"); err != nil {

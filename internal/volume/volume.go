@@ -36,6 +36,11 @@ type Volume struct {
 	// ownership commit is not yet confirmed. Such a copy was never the
 	// volume: if the commit did not apply it is removed.
 	PendingMove string `json:"pendingMove,omitempty"`
+	// Unprepared marks a volume created ahead of its first workload
+	// (kt volume create): the image's ownership and mode for the
+	// mount path are not applied yet. The executor applies them on first
+	// mount and clears the mark.
+	Unprepared bool `json:"unprepared,omitempty"`
 }
 
 // nameRE allows DNS-label-like names so a volume name is safe as a path element.
@@ -78,6 +83,29 @@ func (s Store) Exists(name string) bool {
 // Create makes a new named volume owned by ownerNode. It is an error if a
 // volume with the same name already exists.
 func (s Store) Create(ctx context.Context, name, ownerNode string) (Volume, error) {
+	return s.create(ctx, name, ownerNode, false)
+}
+
+// CreateUnprepared is Create for a volume made before any workload uses it:
+// it is marked Unprepared, so its first mount takes the image's ownership.
+func (s Store) CreateUnprepared(ctx context.Context, name, ownerNode string) (Volume, error) {
+	return s.create(ctx, name, ownerNode, true)
+}
+
+// MarkPrepared clears a volume's Unprepared mark.
+func (s Store) MarkPrepared(name string) error {
+	v, err := s.Get(name)
+	if err != nil {
+		return err
+	}
+	if !v.Unprepared {
+		return nil
+	}
+	v.Unprepared = false
+	return s.writeMeta(v)
+}
+
+func (s Store) create(ctx context.Context, name, ownerNode string, unprepared bool) (Volume, error) {
 	if err := ValidateName(name); err != nil {
 		return Volume{}, err
 	}
@@ -101,6 +129,7 @@ func (s Store) Create(ctx context.Context, name, ownerNode string) (Volume, erro
 		OwnerNode:  ownerNode,
 		Generation: 1,
 		CreatedAt:  time.Now().UTC(),
+		Unprepared: unprepared,
 	}
 	if err := s.writeMeta(v); err != nil {
 		_ = s.sv.Delete(ctx, s.Path(name))

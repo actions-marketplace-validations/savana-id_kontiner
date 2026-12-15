@@ -1,0 +1,260 @@
+package master
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/savana-id/kontiner/internal/cron"
+	"github.com/savana-id/kontiner/internal/operation"
+)
+
+func cronDoc(schedule, tag, extra string, withCron bool) string {
+	members := "{kind: Workload, name: web}"
+	if withCron {
+		members += ", {kind: CronJob, name: backup}"
+	}
+	doc := fmt.Sprintf(`apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: shop}
+spec: {members: [%s]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: web}
+spec:
+  image: registry.lab.example/web:1
+  replicas: 1
+  resources: {requests: {cpu: 500m, memory: 64Mi}}
+  progressDeadline: 24h # the lab clock jumps ahead of operation creation times
+`, members)
+	if withCron {
+		doc += fmt.Sprintf(`---
+apiVersion: kontiner.io/v1alpha1
+kind: CronJob
+metadata: {name: backup}
+spec:
+  schedule: %q
+%s  job:
+    image: registry.lab.example/backup:%s
+    command: [/bin/sh, -c, "echo backup"]
+    resources: {requests: {cpu: 100m, memory: 32Mi}}
+`, schedule, extra, tag)
+	}
+	return doc
+}
+
+// at moves the lab clock just past the schedule's next activation and runs
+// one controller pass and one worker sync.
+func (l *lab) tick(schedule string) {
+	l.t.Helper()
+	s, err := cron.Parse(schedule)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	l.now = s.Next(l.now.UTC()).Add(time.Second)
+	l.workers() // heartbeats at the new time
+	if err := l.m.Reconcile(l.now); err != nil {
+		l.t.Fatal(err)
+	}
+	l.workers()
+}
+
+// align moves the lab clock to one minute past the next hour, so a test's
+// first apply does not cross an activation of a */5 or hourly schedule.
+func (l *lab) align() {
+	l.t.Helper()
+	l.now = l.now.UTC().Truncate(time.Hour).Add(time.Hour + time.Minute)
+	l.workers()
+}
+
+func (l *lab) cronState() CronJobState {
+	l.t.Helper()
+	cjs, err := l.m.ListCronJobs(l.now)
+	if err != nil || len(cjs) != 1 {
+		l.t.Fatalf("cronjobs %v %v", cjs, err)
+	}
+	return CronJobState{Box: cjs[0].Box, Name: cjs[0].Name, Runs: cjs[0].Runs}
+}
+
+func phases(st CronJobState) string {
+	var p []string
+	for _, r := range st.Runs {
+		p = append(p, r.Phase)
+	}
+	return strings.Join(p, ",")
+}
+
+func TestCronJobRuns(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.align()
+	l.behave["done"] = "done"
+	const every = "*/5 * * * *"
+	if op := l.until(l.applyDoc(cronDoc(every, "done", "  history: 2\n", true)).ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("apply: %s %s", op.Phase, op.Reason)
+	}
+	if st := l.cronState(); len(st.Runs) != 0 {
+		t.Fatalf("ran at creation: %+v", st.Runs)
+	}
+	web := l.ids()
+	l.tick(every)
+	st := l.cronState()
+	if phases(st) != RunRunning || st.Runs[0].Node != "a" || !strings.HasPrefix(st.Runs[0].Instance, "shop-backup-") {
+		t.Fatalf("after first tick: %+v", st.Runs)
+	}
+	l.step() // the worker reported the exit
+	if st = l.cronState(); phases(st) != RunSucceeded {
+		t.Fatalf("not succeeded: %+v", st.Runs)
+	}
+	// The finished run stays listed (its logs reachable) and not stopping.
+	ins, _ := l.m.ListInstances()
+	found := false
+	for _, in := range ins {
+		if in.ID == st.Runs[0].Instance {
+			found = !in.Stopping && in.Workload == "backup"
+		}
+	}
+	if !found {
+		t.Errorf("finished run not listed: %+v", ins)
+	}
+	// History 2: the third success releases the first run's instance.
+	first := st.Runs[0].Instance
+	for i := 0; i < 2; i++ {
+		l.tick(every)
+		l.step()
+	}
+	l.step() // collect
+	if st = l.cronState(); phases(st) != "Succeeded,Succeeded" || st.Runs[0].Instance == first {
+		t.Fatalf("history: %+v", st.Runs)
+	}
+	all, _, _ := l.m.assignments()
+	if _, ok := all[first]; ok {
+		t.Error("pruned run's instance not collected")
+	}
+	// The Workload was never touched.
+	for _, id := range web {
+		if _, ok := all[id]; !ok {
+			t.Errorf("workload instance %s replaced", id)
+		}
+	}
+}
+
+func TestCronJobConcurrency(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.align()
+	l.behave["slow"] = "slow"
+	const hourly = "0 * * * *"
+	l.until(l.applyDoc(cronDoc(hourly, "slow", "  activeDeadline: 90m\n", true)).ID, nil)
+	l.tick(hourly)
+	l.tick(hourly) // still running: Forbid skips
+	st := l.cronState()
+	if phases(st) != "Running,Skipped" || !strings.Contains(st.Runs[1].Reason, "still running") {
+		t.Fatalf("forbid: %+v", st.Runs)
+	}
+	l.tick(hourly) // past 90m: the first run is stopped, a new one starts
+	st = l.cronState()
+	if phases(st) != "Failed,Skipped,Running" || !strings.Contains(st.Runs[0].Reason, "activeDeadline") {
+		t.Fatalf("deadline: %+v", st.Runs)
+	}
+
+	// Replace stops the running one for the new one.
+	l.until(l.applyDoc(cronDoc(hourly, "slow", "  concurrencyPolicy: Replace\n", true)).ID, nil)
+	l.tick(hourly)
+	st = l.cronState()
+	n := len(st.Runs)
+	if st.Runs[n-1].Phase != RunRunning || st.Runs[n-2].Phase != RunFailed || !strings.Contains(st.Runs[n-2].Reason, "replaced") {
+		t.Fatalf("replace: %+v", st.Runs)
+	}
+	// A rollout of the Box leaves the running job alone.
+	running := st.Runs[n-1].Instance
+	l.until(l.applyDoc(strings.Replace(cronDoc(hourly, "slow", "  concurrencyPolicy: Replace\n", true), "web:1", "web:2", 1)).ID, nil)
+	if all, _, _ := l.m.assignments(); all[running].Stop {
+		t.Error("rollout stopped the running job")
+	}
+
+	// Missed by more than startingDeadline (master down): skipped.
+	l.until(l.applyDoc(cronDoc(hourly, "slow", "  concurrencyPolicy: Allow\n", true)).ID, nil)
+	l.now = l.now.Add(3 * time.Hour).Truncate(time.Hour).Add(30 * time.Minute)
+	l.workers()
+	l.step()
+	st = l.cronState()
+	if last := st.Runs[len(st.Runs)-1]; last.Phase != RunSkipped || !strings.Contains(last.Reason, "missed") {
+		t.Fatalf("missed: %+v", last)
+	}
+}
+
+func TestCronJobSuspendAndRemove(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.align()
+	l.behave["slow"] = "slow"
+	const hourly = "0 * * * *"
+	l.until(l.applyDoc(cronDoc(hourly, "slow", "  suspend: true\n", true)).ID, nil)
+	l.tick(hourly)
+	if st := l.cronState(); len(st.Runs) != 0 {
+		t.Fatalf("suspended but ran: %+v", st.Runs)
+	}
+	l.until(l.applyDoc(cronDoc(hourly, "slow", "", true)).ID, nil)
+	l.tick(hourly)
+	run := l.cronState().Runs[0].Instance
+
+	// Removing the CronJob stops its run and forgets it.
+	l.until(l.applyDoc(cronDoc(hourly, "slow", "", false)).ID, nil)
+	l.step()
+	l.step()
+	all, _, _ := l.m.assignments()
+	if _, ok := all[run]; ok {
+		t.Error("removed CronJob's run still assigned")
+	}
+	if cjs, _ := l.m.ListCronJobs(l.now); len(cjs) != 0 {
+		t.Errorf("still listed: %+v", cjs)
+	}
+	if _, err := l.m.KV.Get(cronKey("shop", "backup")); err == nil {
+		t.Error("state kept")
+	}
+
+	// Deleting a Box with run history finishes.
+	l.behave["done"] = "done"
+	l.until(l.applyDoc(cronDoc(hourly, "done", "", true)).ID, nil)
+	l.tick(hourly)
+	l.step()
+	op, err := l.m.DeleteBox("shop", "", "ops")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = l.until(op.ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("delete: %s %s", op.Phase, op.Reason)
+	}
+}
+
+// A run that no node can take waits, retried, until startingDeadline.
+func TestCronJobWaitsForRoom(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.align()
+	l.behave["done"] = "done"
+	const hourly = "0 * * * *"
+	l.until(l.applyDoc(strings.Replace(cronDoc(hourly, "done", "", true), "cpu: 100m", "cpu: 3800m", 1)).ID, nil)
+	l.tick(hourly) // web holds 500m: 3800m does not fit
+	cjs, _ := l.m.ListCronJobs(l.now)
+	if len(cjs[0].Runs) != 0 || !strings.Contains(cjs[0].Waiting, "insufficient cpu") {
+		t.Fatalf("not waiting: %+v", cjs[0])
+	}
+	// Room appears within the deadline (the Workload scaled to 0): it runs.
+	if op := l.until(l.applyDoc(strings.Replace(strings.Replace(cronDoc(hourly, "done", "", true), "cpu: 100m", "cpu: 3800m", 1), "replicas: 1", "replicas: 0", 1)).ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("scale to 0: %s %s", op.Phase, op.Reason)
+	}
+	l.step()
+	if st := l.cronState(); len(st.Runs) != 1 || st.Runs[0].Scheduled.Minute() != 0 {
+		t.Fatalf("after room: %+v", st.Runs)
+	}
+	// No room until the deadline passes: skipped, with the reason.
+	l.until(l.applyDoc(strings.Replace(cronDoc(hourly, "done", "", true), "cpu: 100m", "cpu: 3800m", 1)).ID, nil)
+	l.tick(hourly)
+	l.now = l.now.Add(6 * time.Minute)
+	l.workers()
+	l.step()
+	st := l.cronState()
+	if last := st.Runs[len(st.Runs)-1]; last.Phase != RunSkipped || !strings.Contains(last.Reason, "insufficient cpu") {
+		t.Fatalf("deadline: %+v", last)
+	}
+}

@@ -40,7 +40,7 @@ func registryDir(dataDir string) string { return filepath.Join(dataDir, "registr
 // registryManifest is the bootstrap Box running the registry image (pinned
 // by digest, so it starts from the local cache).
 func registryManifest(img string) string {
-	return `# Written by kontiner registry init. The agent runs it from the local image
+	return `# Written by kt registry init. The agent runs it from the local image
 # cache without a master; the registry is reachable only through the agent's
 # authenticated HTTPS front (` + filepath.Join("<data-dir>", "registry", registryFrontFile) + `).
 apiVersion: kontiner.io/v1alpha1
@@ -111,7 +111,7 @@ func bootstrapTransport(ex *executors, f registryauth.Front) http.RoundTripper {
 
 func runRegistry(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kontiner registry <init|user add|user rotate|user remove|user list>")
+		fmt.Fprintln(stderr, "Usage: kt registry <init|user add|user rotate|user remove|user list>")
 		return 2
 	}
 	switch args[0] {
@@ -125,10 +125,10 @@ func runRegistry(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRegistryInit(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner registry init", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt registry init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "worker data directory")
-	img := fs.String("image", "", "registry image pinned by digest (REPO@sha256:...), imported with kontiner image import")
+	img := fs.String("image", "", "registry image pinned by digest (REPO@sha256:...), imported with kt image import")
 	listen := fs.String("listen", ":5000", "address of the HTTPS front")
 	cert := fs.String("cert", "", "TLS certificate (PEM) for the front, valid for the registry's host name")
 	key := fs.String("key", "", "TLS private key (PEM)")
@@ -189,9 +189,9 @@ func registryInit(dataDir, img, listen, cert, key string, userNS bool, stdout io
 	cache, _ := imageStore(worker.NewLayout(dataDir), userNS)
 	fmt.Fprintf(stdout, "registry configured: front https://%s, image %s\n", listen, img)
 	if !cache.Has(ref.Digest) {
-		fmt.Fprintf(stdout, "warning: %s is not in the local image cache; import it (kontiner image import) or the worker must reach %s to start the registry\n", ref.Digest, ref.Domain)
+		fmt.Fprintf(stdout, "warning: %s is not in the local image cache; import it (kt image import) or the worker must reach %s to start the registry\n", ref.Digest, ref.Domain)
 	}
-	fmt.Fprintln(stdout, "next: kontiner registry user add ci --role push; kontiner registry user add <worker> --role pull; restart the worker agent")
+	fmt.Fprintln(stdout, "next: kt registry user add ci --role push; kt registry user add <worker> --role pull; restart the worker agent")
 	return nil
 }
 
@@ -217,11 +217,11 @@ func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 
 func runRegistryUser(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kontiner registry user <add|rotate|remove|list> [NAME] [--role push|pull]")
+		fmt.Fprintln(stderr, "Usage: kt registry user <add|rotate|remove|list> [NAME] [--role push|pull]")
 		return 2
 	}
 	verb := args[0]
-	fs := flag.NewFlagSet("kontiner registry user "+verb, flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt registry user "+verb, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "worker data directory")
 	role := fs.String("role", registryauth.RolePull, "push (CI: read and write) or pull (workers: read only)")
@@ -238,7 +238,7 @@ func runRegistryUser(args []string, stdout, stderr io.Writer) int {
 	}
 	store := registryauth.Store{Path: filepath.Join(registryDir(*dataDir), registryUsersFile)}
 	if verb != "list" && name == "" {
-		fmt.Fprintf(stderr, "kontiner registry user %s: NAME is required\n", verb)
+		fmt.Fprintf(stderr, "kt registry user %s: NAME is required\n", verb)
 		return 2
 	}
 	var err error
@@ -278,10 +278,10 @@ func runRegistryUser(args []string, stdout, stderr io.Writer) int {
 
 func runImage(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "import" {
-		fmt.Fprintln(stderr, "Usage: kontiner image import [--data-dir DIR] PATH (OCI layout directory or docker save archive)")
+		fmt.Fprintln(stderr, "Usage: kt image import [--data-dir DIR] PATH (OCI layout directory or docker save archive)")
 		return 2
 	}
-	fs := flag.NewFlagSet("kontiner image import", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt image import", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "worker data directory")
 	userNS := fs.Bool("userns", true, "the worker runs workloads in a user namespace (selects the image cache)")
@@ -292,7 +292,7 @@ func runImage(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "kontiner image import: exactly one PATH is required")
+		fmt.Fprintln(stderr, "kt image import: exactly one PATH is required")
 		return 2
 	}
 	l := worker.NewLayout(*dataDir)
