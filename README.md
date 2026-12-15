@@ -107,6 +107,17 @@ kt apply -f hello.yaml --wait
 kt describe box hello
 ```
 
+Ingin contoh aplikasi lengkap? `kt box init` menulis `box.yaml` berisi Gitea
+(Git self-hosted dengan web UI) dan database PostgreSQL-nya, keduanya dari Docker Hub:
+
+```sh
+kt box init                          # atau: kt box init NAMA [-f FILE] [--host git.example.com]
+kt secret set gitea credentials \
+  --from-literal db_password=$(openssl rand -hex 24) \
+  --from-literal secret_key=$(openssl rand -hex 32)
+kt apply -f box.yaml --wait          # lalu buka http://WORKER_IP:30300/
+```
+
 Tanpa master, worker juga bisa menjalankan Box dari berkas lokal: salin `hello.yaml` ke `/var/lib/kontiner/boxes/` lalu `sudo kt worker run` ([mode standalone](docs/setup-worker.md#mode-standalone-tanpa-master)).
 
 Selanjutnya: [setup master](docs/setup-master.md), [setup worker](docs/setup-worker.md), [deploy Box](docs/deploy-box.md), dan [status implementasi](tasks.md). Master memakai etcd embedded secara default.
