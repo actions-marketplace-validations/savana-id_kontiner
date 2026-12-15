@@ -1,0 +1,14 @@
+{
+  "name": "external-secret-operator-vault",
+  "version": "v0.1.0",
+  "apiVersion": "v1",
+  "image": "",
+  "manifest": "manifest.yaml.tmpl",
+  "boxPrefix": "plugin-vault",
+  "inputs": {
+    "vault-addr": {"required": true},
+    "vault-mount": {"default": "kv"},
+    "vault-ca": {"file": true},
+    "bindings": { "file": true, "json": true}
+  }
+}

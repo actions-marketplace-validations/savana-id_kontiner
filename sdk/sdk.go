@@ -132,6 +132,9 @@ var (
 	ErrNotFound        = errors.New("not found")
 	ErrConflict        = errors.New("conflict") // e.g. another operation runs on the Box, or a key reused for another request
 	ErrIncompatible    = errors.New("incompatible version")
+	// ErrPrecondition: the Box changed since the revision the call was
+	// conditioned on (PatchOptions.IfRevision). It also matches ErrConflict.
+	ErrPrecondition = errors.New("precondition failed")
 )
 
 // APIError is an error response from the API.
@@ -162,7 +165,7 @@ func (e *APIError) Is(target error) bool {
 	case "not_found":
 		return target == ErrNotFound
 	case "conflict":
-		return target == ErrConflict
+		return target == ErrConflict || (target == ErrPrecondition && e.Status == http.StatusPreconditionFailed)
 	case "incompatible_version":
 		return target == ErrIncompatible
 	}

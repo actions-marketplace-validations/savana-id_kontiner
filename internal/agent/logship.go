@@ -19,7 +19,7 @@ import (
 )
 
 // LogShipper sends every local instance's retained logs to the cluster's
-// Loki (installed by kt setup-monitoring) without kt worker ship-logs. The
+// Loki (installed by kt setup monitoring) without kt worker ship-logs. The
 // master names Loki's NodePort in the assignment list; the worker reaches it
 // on its own loopback. Each instance resumes from its checkpoint
 // (<data-dir>/instances/<id>/logs/loki-checkpoint.json), so a restart or a

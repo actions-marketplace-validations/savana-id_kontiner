@@ -14,6 +14,8 @@ type Agent struct {
 	Config Config
 	Layout Layout
 	State  State
+	// OnReady is called after local startup, including binding the metrics listener.
+	OnReady func() error
 	// Instances lists the instances running on this worker with their cgroup
 	// directory. Nil until the runtime reconciler is wired in; metrics then
 	// omit container usage.
@@ -66,7 +68,13 @@ func (a *Agent) Run(ctx context.Context, log io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("start worker metrics: %w", err)
 		}
+		defer listener.Close()
 		fmt.Fprintf(log, "worker metrics listening on %s\n", listener.Addr())
+	}
+	if a.OnReady != nil {
+		if err := a.OnReady(); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(log, "worker agent ready: node=%s standalone=%t data-dir=%s\n",
 		a.State.NodeID, a.State.Standalone, a.Config.DataDir)

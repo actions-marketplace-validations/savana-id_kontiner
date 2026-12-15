@@ -75,7 +75,7 @@ func TestRequiredDashboards(t *testing.T) {
 	}
 	for _, uid := range []string{
 		"kontiner-cluster", "kontiner-workloads", "kontiner-volumes",
-		"kontiner-ingress", "kontiner-scaling", "kontiner-control-plane", "kontiner-logs",
+		"kontiner-ingress", "kontiner-scaling", "kontiner-control-plane", "kontiner-logs", "kontiner-vault-demo",
 	} {
 		if !have[uid] {
 			t.Errorf("missing required dashboard %s", uid)

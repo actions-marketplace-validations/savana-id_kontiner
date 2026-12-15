@@ -52,6 +52,9 @@ func TestManifest(t *testing.T) {
 	if dash < 7 {
 		t.Errorf("%d dashboards provisioned", dash)
 	}
+	if FileContent(*b, "grafana", "/etc/grafana/dashboards/kontiner/kontiner-vault-demo.json") == "" {
+		t.Error("Vault demo dashboard not provisioned")
+	}
 	// Same input, same manifest: re-running setup is a no-op apply.
 	again, _ := Manifest(Options{GrafanaPassword: "s3cret", GrafanaPort: 30300, LokiPort: 30310,
 		MasterURL: "https://10.0.0.5:9443", CA: "CA", Cert: "CERT", Key: "KEY"})

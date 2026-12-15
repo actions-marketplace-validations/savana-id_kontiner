@@ -55,6 +55,7 @@ func (m *Master) DeleteBox(name, idempotencyKey, caller string) (operation.Opera
 			return op, err
 		}
 	}
+	m.notify(name)
 	return m.Operations.Get(op.ID)
 }
 

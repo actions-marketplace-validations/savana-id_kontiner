@@ -141,6 +141,9 @@ func (m *Master) provisionVolumes(rec BoxRecord, req scheduler.Request, nodes []
 		switch r, requested := reqs[v]; {
 		case held(v):
 		case requested:
+			if slices.ContainsFunc(nodes, func(n cluster.Node) bool { return n.Name == r.Node && n.SystemWorker != req.SystemOnly }) {
+				return "", fmt.Sprintf("volume %q was requested on %s, which is ineligible for Box %s", v, r.Node, rec.Name), nil
+			}
 			pending = append(pending, fmt.Sprintf("%q on %s", v, r.Node))
 			pinned = r.Node
 		case member[v]:

@@ -24,7 +24,7 @@ help:
 
 build:
 	mkdir -p bin
-	go build -o bin/ ./cmd/kt ./cmd/kontiner-deploy
+	CGO_ENABLED=0 go build -o bin/ ./cmd/kt ./cmd/kontiner-deploy
 
 test:
 	go test $(TEST_FLAGS) $(PKG)

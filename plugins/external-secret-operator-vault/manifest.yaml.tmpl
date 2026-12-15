@@ -1,0 +1,28 @@
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: {{ quote .Box }}}
+spec:
+  members: [{kind: Workload, name: operator}]
+  apiAccess: {scope: "secrets:write", boxes: [{{ quote .Target }}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: operator}
+spec:
+  image: {{ quote .Image }}
+  replicas: 1
+  user: "65532:65532"
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 64Mi, pids: 32}
+  env:
+    - {name: KONTINER_API_URL, value: {{ quote .APIURL }}}
+  files:
+    - path: /etc/kontiner-secret-operator/config.json
+      content: |
+        {"box": {{ json .Target }}, "address": {{ json (index .Inputs "vault-addr") }}, "mount": {{ json (index .Inputs "vault-mount") }}, "role": {{ json .Box }}{{ if index .Inputs "bindings" }}, "bindings": {{ json (index .Inputs "bindings") }}{{ end }}}
+{{- if index .Inputs "vault-ca" }}
+    - path: /etc/kontiner-secret-operator/vault-ca.pem
+      content: {{ json (index .Inputs "vault-ca") }}
+  args: ["--vault-ca", "/etc/kontiner-secret-operator/vault-ca.pem"]
+{{- end }}

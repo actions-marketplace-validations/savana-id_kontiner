@@ -87,6 +87,76 @@ spec:
 
 Volume baru mengikuti pemilik dan mode direktori mount path di image. Pada image di atas, `/data` sudah dimiliki `redis`.
 
+### Env dan berkas konfigurasi
+
+```yaml
+spec:
+  env:
+    - { name: LOG_LEVEL, value: info }      # menimpa nilai dari image dengan nama yang sama
+    - { name: DATABASE_HOST, value: postgres.shop }
+  files:
+    - path: /etc/notes/notes.conf           # dipasang read-only
+      content: |
+        listen = 0.0.0.0:3000
+```
+
+- `env` menambah variabel lingkungan di atas env image; nama yang sama memakai nilai Workload. Nama berupa huruf, angka, dan `_` (tidak diawali angka), maksimal 128 entri dan 64 KiB.
+- `files` memasang berkas kecil read-only di setiap instance, maksimal 64 berkas dan 256 KiB per Workload, tidak boleh di dalam mount volume.
+- Mengubah `env` atau `files` adalah perubahan spec: instance diganti lewat rollout biasa.
+- Keduanya tersimpan di revisi Box dan dapat dibaca siapa pun yang boleh membaca Box itu. Pakai `secrets:` untuk referensi Secret ketika KON-3.6 tersedia. Nilai dari Vault akan masuk melalui plugin KON-3.8.
+
+### Command dan args
+
+`command` menggantikan `ENTRYPOINT` image dan `args` menggantikan `CMD`. Bila hanya `command` yang diisi, `CMD` image ikut diabaikan.
+
+```yaml
+spec:
+  image: registry.lab.example/notes:1.0
+  command: [/app/notes]
+  args: [serve, --port, "3000"]
+```
+
+### CronJob
+
+CronJob menjalankan satu instance sekali jalan menurut jadwal cron. Jalankan dianggap berhasil bila prosesnya keluar dengan kode 0. Daftarkan sebagai anggota Box seperti Workload.
+
+```yaml
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: notes}
+spec:
+  members:
+    - { kind: Workload, name: notes }
+    - { kind: CronJob, name: cleanup }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: CronJob
+metadata: {name: cleanup}
+spec:
+  schedule: "0 2 * * *"          # menit jam tanggal bulan hari; juga @hourly, @daily, @weekly, @monthly
+  timeZone: Asia/Jakarta         # bawaan UTC
+  concurrencyPolicy: Forbid      # Forbid (bawaan) | Allow | Replace
+  startingDeadline: 5m           # bawaan 5m
+  activeDeadline: 1h             # bawaan 1h
+  history: 3                     # bawaan 3, maksimal 20
+  suspend: false
+  job:
+    image: registry.lab.example/notes:1.0
+    command: [/app/notes, cleanup]
+    env:
+      - { name: DATABASE_HOST, value: postgres.notes }
+    resources:
+      requests: { cpu: 100m, memory: 64Mi }
+```
+
+- **Jadwal.** Master menghitung jadwal. CronJob baru tidak langsung berjalan, tetapi menunggu jadwal berikutnya. Bila beberapa jadwal terlewat (misalnya master mati), hanya yang terakhir yang dijalankan, dan hanya bila belum lewat `startingDeadline`. Selebihnya dicatat `Skipped`.
+- **Tempat.** Setiap jalankan ditempatkan seperti instance Workload, berdasarkan request CPU dan memori. Bila belum ada node yang muat, master mencoba lagi setiap putaran sampai `startingDeadline`. Alasannya tampil di kolom NEXT pada `kt get cronjobs`.
+- **Tumpang tindih.** `Forbid` melewati jadwal baru selama jalankan sebelumnya masih berjalan, `Allow` menjalankan keduanya, dan `Replace` menghentikan yang lama.
+- **Batas waktu.** Jalankan yang melewati `activeDeadline` dihentikan dan dicatat `Failed`. Tidak ada percobaan ulang; jalankan berikutnya mengikuti jadwal.
+- **Riwayat dan log.** Jalankan yang selesai tetap tercatat, beserta lognya, sampai melewati `history` per hasil (berhasil, gagal). Lihat dengan `kt get cronjobs`, `kt get instances --box notes`, dan `kt logs wk cleanup` atau `kt logs ins ID`.
+- **Perubahan.** Mengubah CronJob lewat `kt apply` berlaku untuk jalankan berikutnya; yang sedang berjalan dibiarkan selesai. Rollout Workload tidak menyentuh jalankan CronJob. Menghapus CronJob dari Box menghentikan jalankannya dan menghapus riwayatnya.
+- **Batasan.** `job` adalah spec Workload tanpa `replicas`, `volumes`, `readiness`, `init`, `scaling`, `rollout`, dan `progressDeadline`. Volume belum didukung karena volume hanya boleh punya satu penulis. Nama CronJob tidak boleh sama dengan nama Workload di Box yang sama. Jalankan memakai jaringan Box, jadi dapat menghubungi `WORKLOAD.BOX`.
+
 ## 3. Apply
 
 ```sh

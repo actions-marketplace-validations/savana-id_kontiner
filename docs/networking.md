@@ -123,7 +123,7 @@ spec:
   tlsRef: kv/ingress/notes
 ```
 
-Sertifikat dan kunci TLS disimpan di **Vault**; agent ingress mengambilnya dengan policy terpisah dan memantau masa berlaku. Validasi konflik hostname/path dilakukan saat apply.
+`tlsRef` menunjuk Secret Kontiner milik Box yang berisi sertifikat dan kunci TLS. Jika sumbernya Vault, plugin menyinkronkan pasangan itu ke Secret store. Agent ingress membaca pasangan dari Secret Kontiner dan memantau masa berlaku sertifikat. Validasi konflik hostname/path dilakukan saat apply.
 
 ## Pembaruan NGINX
 

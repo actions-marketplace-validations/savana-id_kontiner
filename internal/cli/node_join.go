@@ -142,13 +142,16 @@ func memTotal() (int64, error) {
 }
 
 // runConnected runs the sync loop of a joined worker until ctx ends.
-func runConnected(ctx context.Context, dataDir, advertise string, interval time.Duration, ex agent.Executor, moves *agent.MoveCleanup, pn *podnet.Network, stdout io.Writer) error {
-	m, err := agent.ConnectMaster(dataDir)
-	if err != nil {
-		return err
-	}
+func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise string, interval time.Duration, ex agent.Executor, moves *agent.MoveCleanup, pn *podnet.Network, stdout io.Writer) error {
 	if advertise == "" {
 		advertise = outboundIP(m.Server)
+		if m.Node == cluster.SystemWorkerName && net.ParseIP(advertise).IsLoopback() {
+			// Probe the default route without sending packets. Other workers
+			// cannot route to this worker through its loopback API address.
+			if address := outboundIP("https://192.0.2.1"); address != "" {
+				advertise = address
+			}
+		}
 	}
 	fmt.Fprintf(stdout, "worker connected mode: node %s, master %s, address %s\n", m.Node, m.Server, advertise)
 	s := &agent.Syncer{API: m, Exec: ex, Version: version.Version, Address: advertise, Log: stdout, Interval: interval,

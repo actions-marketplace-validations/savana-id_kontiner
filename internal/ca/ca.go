@@ -209,10 +209,35 @@ const (
 	RoleMonitoring = "kontiner:monitoring"
 	// RoleDeployer is for CI: apply Boxes and follow or abort its own applies.
 	RoleDeployer = "kontiner:deployers"
+	RoleBox      = "kontiner:boxes"
 )
 
 func knownRole(r string) bool {
-	return r == RoleWorker || r == RoleOperator || r == RoleMonitoring || r == RoleDeployer
+	return r == RoleWorker || r == RoleOperator || r == RoleMonitoring || r == RoleDeployer || r == RoleBox
+}
+
+// SignBoxCSR issues an instance identity with a master-selected Box name and
+// instance ID. No subject attributes from the CSR are copied.
+func (c *CA) SignBoxCSR(csrPEM []byte, box, instance, epoch string) ([]byte, error) {
+	csr, err := parseCSR(csrPEM)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := randomSerial()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	tmpl := &x509.Certificate{SerialNumber: serial,
+		Subject:   pkix.Name{CommonName: "box:" + box, Organization: []string{RoleBox}, OrganizationalUnit: []string{instance + "/" + epoch}},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, c.Cert, csr.PublicKey, c.key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
 // RoleOf returns the role of a client certificate, or "" if it carries none or

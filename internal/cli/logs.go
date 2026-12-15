@@ -134,7 +134,7 @@ func runLogs(args []string, stdout, stderr io.Writer) int {
 	}
 	endpoint := fs.String("loki-url", os.Getenv("KONTINER_LOKI_URL"), "read history from Loki at this base URL (or KONTINER_LOKI_URL)")
 	since := fs.Duration("since", 0, "only lines newer than this, such as 10m (default: no limit; 1h with Loki)")
-	limit := fs.Int("limit", 100, "maximum lines to show, newest kept (1–1000)")
+	limit := fs.Int("limit", 100, "maximum lines per instance, newest kept (1–1000)")
 	local := fs.String("local-dir", "", "on a worker, read one instance's retained logs directly from this directory")
 	var follow bool
 	fs.BoolVar(&follow, "follow", false, "keep printing new lines as they are written, until interrupted (Ctrl-C)")

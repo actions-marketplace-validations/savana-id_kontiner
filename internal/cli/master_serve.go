@@ -25,10 +25,19 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	listen := fs.String("listen", ":8443", "HTTPS listen address")
-	interval := fs.Duration("reconcile-interval", 2*time.Second, "how often the Box controller runs")
+	interval := fs.Duration("reconcile-interval", 2*time.Second, "how often cluster-wide tasks run and a rollout in progress is checked again")
+	workers := fs.Int("controller-workers", 8, "how many Boxes the controller rolls out at once")
+	systemd := fs.Bool("systemd", false, "notify a systemd Type=notify service when the API is ready")
+	storeOpts := etcdFlags(fs)
 	hosts := fs.String("advertise", "", "comma-separated DNS names and IPs workers use to reach the API (required)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *systemd {
+		if err := requireSystemdSocket(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	var names []string
 	for _, h := range strings.Split(*hosts, ",") {
@@ -40,7 +49,12 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--advertise is required, e.g. --advertise kontiner.lab.example,10.0.0.5")
 		return 2
 	}
-	m, err := master.Bootstrap(*dataDir)
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	m, err := master.BootstrapWith(*dataDir, so)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -71,12 +85,23 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	defer ln.Close()
 	srv := &http.Server{
 		Handler: handler, TLSConfig: tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
 		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 	}
-	go controllerLoop(ctx, m, *interval, stderr)
+	if *workers < 1 {
+		fmt.Fprintln(stderr, "kt master serve: --controller-workers must be at least 1")
+		return 2
+	}
+	if *systemd {
+		if err := notifySystemdReady(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	go (&master.Controller{M: m, Workers: *workers, Interval: *interval, Log: stderr}).Run(ctx)
 	fmt.Fprintf(stdout, "kontiner API listening on https://%s\n", ln.Addr())
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(ln, "", "") }()
@@ -176,36 +201,19 @@ func runMasterUser(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// controllerLoop runs the Box controller until ctx ends. Errors are logged
-// once per distinct message so a persistent fault does not flood the log.
-func controllerLoop(ctx context.Context, m *master.Master, every time.Duration, log io.Writer) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	last := ""
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-t.C:
-			msg := ""
-			if err := m.Reconcile(now); err != nil {
-				msg = err.Error()
-			}
-			if msg != last && msg != "" {
-				fmt.Fprintf(log, "controller: %s\n", msg)
-			}
-			last = msg
-		}
-	}
-}
-
 func runMasterBackup(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("kt master backup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	out := fs.String("out", "", "backup file to write (mode 0600)")
+	storeOpts := etcdFlags(fs)
 	if err := fs.Parse(args); err != nil || *out == "" {
 		fmt.Fprintln(stderr, "Usage: kt master backup --out FILE")
+		return 2
+	}
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	tmp := *out + ".tmp"
@@ -214,7 +222,7 @@ func runMasterBackup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	err = master.Backup(*dataDir, f)
+	err = master.BackupWith(*dataDir, so, f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -235,8 +243,14 @@ func runMasterRestore(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	from := fs.String("from", "", "backup file written by `kt master backup`")
+	storeOpts := etcdFlags(fs)
 	if err := fs.Parse(args); err != nil || *from == "" {
 		fmt.Fprintln(stderr, "Usage: kt master restore --from FILE   (with the master stopped)")
+		return 2
+	}
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	f, err := os.Open(*from)
@@ -245,7 +259,7 @@ func runMasterRestore(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer f.Close()
-	epoch, err := master.Restore(*dataDir, f)
+	epoch, err := master.RestoreWith(*dataDir, so, f)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

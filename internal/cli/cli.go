@@ -45,11 +45,14 @@ Usage:
   kt apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
   kt operation wait ID  Follow an operation (also: get, abort)
   kt get KIND           List nodes, boxes, workloads, services, ingresses, volumes,
-                        instances, or operations (short names: no, bx, wl, svc, ing, vol, inst, op)
+                        cronjobs, instances, or operations
+                        (short names: no, bx, wl, svc, ing, vol, cj, inst, op)
   kt describe box NAME  Desired, last successful, and actual state
   kt rollback box NAME  Re-apply the last successful (or a given) revision
   kt delete box NAME    Stop a Box's instances and remove it (volumes are kept)
-  kt setup-monitoring   Install Loki, Prometheus, and Grafana as the monitoring Box
+  kt setup monitoring   Install Loki, Prometheus, and Grafana as the monitoring Box
+  kt setup PLUGIN       Install a plugin from a trusted release descriptor
+  kt secret set|delete  Manage Box Secrets (list with kt get secrets --box BOX)
   kt volume create NAME --node NODE
                         Create a named volume on a chosen worker (apply creates missing ones)
 
@@ -98,8 +101,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runMaster(args[1:], stdout, stderr)
 	case "node":
 		return runNode(args[1:], stdout, stderr)
-	case "setup-monitoring":
-		return runSetupMonitoring(args[1:], stdout, stderr)
+	case "setup":
+		return runSetup(args[1:], stdout, stderr)
+	case "secret":
+		return runSecret(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "Unknown command: %q\nRun kt help for usage.\n", args[0])
 		return 2
@@ -108,7 +113,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func runMaster(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kt master <init|serve|user create|backup|restore>")
+		fmt.Fprintln(stderr, "Usage: kt master <init|serve|join-system-worker|user create|backup|restore>")
 		return 2
 	}
 	switch args[0] {
@@ -116,6 +121,8 @@ func runMaster(args []string, stdout, stderr io.Writer) int {
 		return runMasterInit(args[1:], stdout, stderr)
 	case "serve":
 		return runMasterServe(args[1:], stdout, stderr)
+	case "join-system-worker":
+		return runMasterJoinSystemWorker(args[1:], stdout, stderr)
 	case "user":
 		return runMasterUser(args[1:], stdout, stderr)
 	case "backup":
@@ -133,10 +140,16 @@ func runMasterInit(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	tokenTTL := fs.Duration("token-ttl", time.Hour, "validity of the first enrollment token (max 24h)")
+	storeOpts := etcdFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	m, err := master.Bootstrap(*dataDir)
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	m, err := master.BootstrapWith(*dataDir, so)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -242,6 +255,7 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 	name := fs.String("name", "", "worker node name")
 	standaloneFlag := fs.Bool("standalone", false, "run without a master even if this worker joined one (default: standalone only when not joined)")
 	metricsListen := fs.String("metrics-listen", "", "private address for the optional Prometheus /metrics endpoint")
+	systemd := fs.Bool("systemd", false, "notify a systemd Type=notify service after local worker initialization")
 	advertise := fs.String("advertise", "", "address other nodes and the ingress reach this worker on (default: the local IP used to reach the master)")
 	interval := fs.Duration("sync-interval", 2*time.Second, "how often to sync with the master")
 	allowNonBtrfs := fs.Bool("allow-non-btrfs", false, "lab/dev only: start with the data dir on a non-btrfs filesystem (volumes are plain directories; no snapshots or moves)")
@@ -253,6 +267,12 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		return 2
+	}
+	if *systemd {
+		if err := requireSystemdSocket(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	joined := false
 	if info, err := agent.LoadCluster(*dataDir); err == nil {
@@ -285,7 +305,15 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	exs, err := newExecutors(ctx, executorOptions{DataDir: *dataDir, Node: node, UserNS: *userNS, AllowNonBtrfs: *allowNonBtrfs, Log: stdout, Net: pn})
+	var connection *agent.Master
+	if connected {
+		connection, err = agent.ConnectMaster(*dataDir)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	exs, err := newExecutors(ctx, executorOptions{DataDir: *dataDir, Node: node, UserNS: *userNS, AllowNonBtrfs: *allowNonBtrfs, Log: stdout, Net: pn, Material: connection})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -295,7 +323,9 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 	go func() { bootErr <- runBootstrap(ctx, *dataDir, node, exs, stdout) }()
 	if connected {
 		moves := &agent.MoveCleanup{Store: exs.Volumes, Snap: exs.Snap}
-		go func() { syncErr <- runConnected(ctx, *dataDir, *advertise, *interval, ex, moves, pn, stdout) }()
+		go func() {
+			syncErr <- runConnected(ctx, connection, *dataDir, *advertise, *interval, ex, moves, pn, stdout)
+		}()
 	} else {
 		dir := *boxesDir
 		if dir == "" {
@@ -305,6 +335,9 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 		go func() { syncErr <- c.Run(ctx) }()
 	}
 	agentErr := make(chan error, 1)
+	if *systemd {
+		w.OnReady = notifySystemdReady
+	}
 	go func() { agentErr <- w.Run(ctx, stdout) }()
 	select {
 	case err = <-syncErr:

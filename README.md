@@ -15,35 +15,67 @@ Untuk demo satu mesin (master dan worker di host yang sama, port 9443), cukup:
 
 ```sh
 scripts/setup-demo.sh up        # juga: status, down, purge; atur dengan PORT=, WORKER_DIR=, dst. (lihat kepala skrip)
+REDIS=1 scripts/setup-demo.sh up  # opsional: deploy Redis dan jalankan tur CLI
+POSTGRES=1 scripts/setup-demo.sh     # opsional: start demo, deploy dan uji PostgreSQL
 export KONTINER_CONFIG=~/kontiner-demo/config.json
 bin/kt get nodes
 ```
 
-Langkah manual untuk master dan worker terpisah:
+Untuk demo baru yang hanya memasang addon sistem, `MONITORING=1 VAULT_DEMO=1 scripts/setup-demo.sh up` otomatis memakai `master-worker-node`. Gunakan `SYSTEM_WORKER=1` untuk meminta worker sistem secara eksplisit. Demo Redis/PostgreSQL pada satu host memakai worker biasa. Unit systemd master dan worker sistem dijelaskan di [panduan host master](docs/setup-master.md#jalankan-master-sebagai-layanan-systemd).
 
-### 1. Master
+### 1. Master dan worker sistem
+
+Siapkan akun layanan, direktori Btrfs untuk worker sistem, dan alamat API yang
+bisa dijangkau oleh worker dan Box operator. [Panduan setup master](docs/setup-master.md#jalankan-master-sebagai-layanan-systemd)
+
+```sh
+sudo install -m 0644 examples/systemd/kontiner-master.service \
+  examples/systemd/kontiner-master-worker.service \
+  examples/systemd/kontiner-control-plane.target /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kontiner-control-plane.target
+```
+
+Target menyalakan master dan mendaftarkan `master-worker-node` secara otomatis.
+Node ini khusus Box sistem seperti monitoring dan operator Vault. Unit memakai
+`kt master serve --systemd` dan `kt worker run --systemd` untuk melaporkan bahwa
+proses masing-masing sudah siap.
+
+```sh
+sudo systemctl restart kontiner-control-plane.target  # master dan worker sistem
+sudo systemctl restart kontiner-master.service        # master saja
+sudo journalctl -u kontiner-master -u kontiner-master-worker -n 50 --no-pager
+```
+
+Untuk menjalankan master secara manual, gunakan perintah berikut.
 
 ```sh
 kt master init --data-dir /var/lib/kontiner
 kt master serve --data-dir /var/lib/kontiner --listen :8443 \
-  --advertise master.lab.example,10.0.0.5 &          # nama/IP yang dipakai worker; jalankan sebagai unit systemd di produksi
+  --advertise master.lab.example,10.0.0.5 &
 kt master user create alice --role operator --data-dir /var/lib/kontiner --out ~/.kontiner/alice
 kt context add lab --server https://10.0.0.5:8443 --credentials ~/.kontiner/alice
 kt node token create --ttl 1h --data-dir /var/lib/kontiner   # mencetak perintah join siap salin
 ```
 
-### 2. Worker
+### 2. Worker aplikasi
 
-Butuh systemd, cgroup v2, runc, dan direktori data di Btrfs.
+Worker aplikasi berjalan di host terpisah dan membutuhkan systemd, cgroup v2,
+`runc`, serta direktori data di Btrfs. Ambil token join dan fingerprint CA
+dari master, lalu jalankan di host worker. [Panduan setup worker](docs/setup-worker.md#jalankan-worker-sebagai-layanan-systemd)
 
 ```sh
 sudo kt worker preflight
 sudo kt node join --server https://10.0.0.5:8443 \
-  --token <TOKEN> --ca-sha256 sha256:<FINGERPRINT> --name worker-a
-sudo kt worker run
+  --token "$TOKEN" --ca-sha256 "$CA_FINGERPRINT" --name worker-a
+sudo install -m 0644 examples/systemd/kontiner-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kontiner-worker.service
 ```
 
-Di master, `kt get nodes` menampilkan `worker-a` dengan status `Ready` setelah heartbeat pertama.
+Di master, `kt get nodes` menampilkan `worker-a` dengan status `Ready` setelah
+heartbeat pertama. Gunakan `sudo systemctl restart kontiner-worker.service`
+di host worker untuk restart agent tersebut.
 
 ### 3. Deploy
 
@@ -77,10 +109,10 @@ kt describe box hello
 
 Tanpa master, worker juga bisa menjalankan Box dari berkas lokal: salin `hello.yaml` ke `/var/lib/kontiner/boxes/` lalu `sudo kt worker run` ([mode standalone](docs/setup-worker.md#mode-standalone-tanpa-master)).
 
-Selanjutnya: [setup master](docs/setup-master.md), [setup worker](docs/setup-worker.md), [deploy Box](docs/deploy-box.md), dan [status implementasi](tasks.md). State master saat ini disimpan di berkas; backend etcd belum tersedia.
+Selanjutnya: [setup master](docs/setup-master.md), [setup worker](docs/setup-worker.md), [deploy Box](docs/deploy-box.md), dan [status implementasi](tasks.md). Master memakai etcd embedded secara default.
 
 
-Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples): `web.yaml` (stateless, 2 replika, Service + Ingress) dan `redis.yaml` (stateful; volume `redis-data` dibuat otomatis saat apply).
+Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples), termasuk `web.yaml` (stateless), `redis.yaml` (stateful), dan [PostgreSQL active/passive](scripts/samples/postgres-active-passive.md) dengan streaming replication dan failover manual.
 
 ### Melihat resource
 
@@ -96,6 +128,8 @@ Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples): `web.ya
 | `volumes` | `volume`, `vol` |
 | `instances` | `instance`, `inst` |
 | `operations` | `operation`, `op`, `ops` |
+| `external-secrets` | `external-secret`, `externalsecret`, `externalsecrets`, `es` |
+| `secrets` | `secret` |
 
 Contoh: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt delete bx shop`. Identitas deployer (CI) hanya melihat resource milik Box yang boleh ia pakai.
 

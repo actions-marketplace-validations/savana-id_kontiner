@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"github.com/savana-id/kontiner/internal/ca"
 	"github.com/savana-id/kontiner/internal/store"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/savana-id/kontiner/internal/deploy"
@@ -55,6 +57,10 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 	}
 	if !id.MayUseBox(b.Box) {
 		forbiddenBox(w, id, b.Box)
+		return
+	}
+	if b.APIAccess != nil && (id.Role != ca.RoleOperator || !master.PluginBox(b.Box) || master.SystemBox(b.APIAccess.Boxes[0])) {
+		writeErr(w, http.StatusForbidden, CodeForbidden, "only operators can grant Box API access to a non-system target")
 		return
 	}
 	if r.URL.Query().Get("dryRun") == "true" {
@@ -249,4 +255,55 @@ func (s *Server) visibleOperation(w http.ResponseWriter, r *http.Request, id Ide
 		return operation.Operation{}, false
 	}
 	return op, true
+}
+
+// patchWorkload serves PATCH /api/v1/boxes/{name}/workloads/{workload}: a
+// JSON merge patch (RFC 7386) on the workload's spec, applied as a new
+// revision of the Box. If-Match: REVISION refuses the change (412) when the
+// Box moved on; Idempotency-Key works as for apply.
+func (s *Server) patchWorkload(w http.ResponseWriter, r *http.Request, id Identity) {
+	box, workload := r.PathValue("name"), r.PathValue("workload")
+	if !id.MayUseBox(box) {
+		forbiddenBox(w, id, box)
+		return
+	}
+	var ifRev int64
+	if v := strings.Trim(r.Header.Get("If-Match"), `" `); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			writeErr(w, http.StatusBadRequest, CodeInvalid, "If-Match must be a Box revision number")
+			return
+		}
+		ifRev = n
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if len(key) > 128 {
+		writeErr(w, http.StatusBadRequest, CodeInvalid, "Idempotency-Key is longer than 128 characters")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, manifest.MaxBytes+1))
+	if err != nil || len(body) > manifest.MaxBytes {
+		writeErr(w, http.StatusBadRequest, CodeInvalid, "patch body too large or unreadable")
+		return
+	}
+	res, err := s.M.PatchWorkload(box, workload, body, ifRev, key, id.Caller())
+	var inv *manifest.Error
+	switch {
+	case errors.As(err, &inv):
+		var b InvalidManifest
+		b.Error.Code, b.Error.Message, b.Error.Problems = CodeInvalid, "the patched workload is invalid", inv.Problems
+		writeJSON(w, http.StatusBadRequest, b)
+	case errors.Is(err, master.ErrInvalidPatch):
+		writeErr(w, http.StatusBadRequest, CodeInvalid, err.Error())
+	case errors.Is(err, master.ErrStaleRevision):
+		writeErr(w, http.StatusPreconditionFailed, CodeConflict, err.Error())
+	case errors.Is(err, operation.ErrTargetBusy):
+		writeErr(w, http.StatusConflict, CodeConflict, "another operation is in progress for box "+box+"; wait for it or abort it")
+	case errors.Is(err, operation.ErrIdempotencyMismatch):
+		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
+	case err != nil:
+		fromError(w, err)
+	default:
+		writeJSON(w, http.StatusAccepted, ApplyResponse{Result: result(res.Operation, res.Box), Changed: res.Changed})
+	}
 }

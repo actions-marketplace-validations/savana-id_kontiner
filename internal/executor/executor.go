@@ -35,6 +35,7 @@ import (
 	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/quantity"
 	"github.com/savana-id/kontiner/internal/runtime"
+	"github.com/savana-id/kontiner/internal/secretenv"
 	"github.com/savana-id/kontiner/internal/volume"
 	"golang.org/x/sys/unix"
 )
@@ -86,6 +87,7 @@ type Config struct {
 	// Net, when set, gives every instance an internal IP on the worker's
 	// bridge; nil leaves instances with only loopback.
 	Net        Network
+	Material   materialSource
 	LogOptions logbuf.Options
 	Log        io.Writer
 }
@@ -114,6 +116,8 @@ type inst struct {
 	done     chan struct{} // closed when the instance is torn down
 	// cleanupErr keeps a failed teardown so Stop can retry it.
 	cleanupErr error
+	material   *instanceMaterial
+	envPipe    *secretEnvPipe
 	// reason is the terminal reason without the teardown note.
 	reason string
 }
@@ -278,6 +282,9 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 	defer close(in.done)
 	id := in.a.InstanceID
 	cmd, logs, err := e.prepare(ctx, in)
+	if in.envPipe != nil {
+		defer in.envPipe.close()
+	}
 	if err == nil {
 		e.mu.Lock()
 		if in.stopping {
@@ -285,6 +292,7 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 		} else if err = cmd.Start(); err == nil {
 			in.started = true
 			in.st.Phase = instance.PhaseRunning
+			in.st.Reason = ""
 		}
 		e.mu.Unlock()
 	}
@@ -296,10 +304,16 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 		e.finish(in, nil, err)
 		return
 	}
+	if in.envPipe != nil {
+		in.envPipe.start()
+	}
 	go e.readiness(ctx, in)
+	materialDone := make(chan struct{})
+	go func() { defer close(materialDone); e.refreshMaterial(ctx, in) }()
 	werr := cmd.Wait()
 	close(in.exited)
 	in.cancel() // stop the readiness probe
+	<-materialDone
 	logs.Close()
 	exit := exitStatus(cmd, werr)
 	fmt.Fprintf(e.cfg.Log, "executor: %s exited (%s)\n", id, describeExit(exit, werr))
@@ -386,6 +400,9 @@ func (e *Executor) cleanup(ctx context.Context, in *inst) error {
 	if err := e.cfg.RootFS.Discard(ctx, filepath.Join(e.dir(id), "rootfs")); err != nil {
 		errs = append(errs, fmt.Errorf("discard rootfs: %w", err))
 	}
+	if err := cleanupMaterial(filepath.Join(e.dir(id), "material")); err != nil {
+		errs = append(errs, err)
+	}
 	if e.cfg.Net != nil {
 		// The container is gone, and its address with it: free the lease.
 		if err := e.cfg.Net.Detach(ctx, id); err != nil {
@@ -405,8 +422,8 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	}
 	spec := a.Spec
 	switch {
-	case len(spec.Secrets) > 0:
-		return nil, nil, errors.New("secrets are not supported by this worker yet")
+	case (len(spec.Secrets) > 0 || len(spec.SecretEnvFrom) > 0 || a.APIAccess) && e.cfg.Material == nil:
+		return nil, nil, errors.New("secrets are not supported by this worker without a control plane connection")
 	case spec.Init != nil:
 		return nil, nil, errors.New("init profiles are not supported by this worker yet")
 	case len(spec.Volumes) > 0 && e.cfg.Volumes == nil:
@@ -429,7 +446,7 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if err != nil {
 		return nil, nil, fmt.Errorf("image config: %w", err)
 	}
-	args := cfg.Args()
+	args := processArgs(cfg.Entrypoint, cfg.Cmd, spec.Command, spec.Args)
 	if len(args) == 0 {
 		return nil, nil, errors.New("image has no entrypoint or command")
 	}
@@ -462,6 +479,11 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 		return nil, nil, err
 	}
 	var mounts []runtime.Mount
+	materialMounts, err := e.prepareMaterial(ctx, in, uid, gid)
+	if err != nil {
+		return nil, nil, err
+	}
+	mounts = append(mounts, materialMounts...)
 	for _, v := range spec.Volumes {
 		gen, moved := a.VolumeGenerations[v.Name]
 		if moved {
@@ -517,8 +539,17 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if len(hostname) > 63 {
 		hostname = hostname[:63]
 	}
+	env := withPath(mergeEnv(cfg.Env, spec.Env))
+	if len(spec.SecretEnvFrom) > 0 {
+		mount, err := e.prepareSecretEnv(ctx, in, env)
+		if err != nil {
+			return nil, nil, err
+		}
+		mounts = append(mounts, mount)
+		args = append([]string{mount.Destination, secretenv.Command}, args...)
+	}
 	s, err := runtime.BuildSpec(runtime.Options{
-		ID: id, RootfsPath: rootfs, Args: args, Env: withPath(cfg.Env), Cwd: cfg.WorkingDir,
+		ID: id, RootfsPath: rootfs, Args: args, Env: env, Cwd: cfg.WorkingDir,
 		Hostname: hostname, UID: uid, GID: gid,
 		MemoryBytes: res.mem, MilliCPU: res.cpu, PidsLimit: res.pids,
 		CgroupsPath: e.cfg.CgroupParent + "/" + id, UserNS: e.cfg.UserNS, Mounts: mounts,
@@ -535,7 +566,12 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if err != nil {
 		return nil, nil, err
 	}
-	cmd := e.cfg.Runtime.RunCommand(id, bundle)
+	var cmd *exec.Cmd
+	if in.envPipe != nil {
+		cmd = e.cfg.Runtime.(envRuntime).RunCommandWithFD(id, bundle, in.envPipe.read)
+	} else {
+		cmd = e.cfg.Runtime.RunCommand(id, bundle)
+	}
 	cmd.Stdout, cmd.Stderr = logs.Stdout(), logs.Stderr()
 	return cmd, logs, nil
 }
@@ -687,6 +723,46 @@ func limits(a master.Assignment) (resources, error) {
 		r.pids = l.PIDs
 	}
 	return r, nil
+}
+
+// processArgs is the process's argv: the workload's command replaces the
+// image's ENTRYPOINT (and then drops its CMD), its args replace the CMD.
+func processArgs(entrypoint, cmd, command, args []string) []string {
+	if len(command) > 0 {
+		entrypoint, cmd = command, nil
+	}
+	if len(args) > 0 {
+		cmd = args
+	}
+	return append(append([]string{}, entrypoint...), cmd...)
+}
+
+// mergeEnv applies the workload's variables over the image's: a name set in
+// both takes the workload's value, in the image's position.
+func mergeEnv(image []string, workload []manifest.EnvVar) []string {
+	if len(workload) == 0 {
+		return image
+	}
+	set := map[string]string{}
+	for _, e := range workload {
+		set[e.Name] = e.Value
+	}
+	out := make([]string, 0, len(image)+len(workload))
+	for _, kv := range image {
+		name, _, _ := strings.Cut(kv, "=")
+		if v, ok := set[name]; ok {
+			out = append(out, name+"="+v)
+			delete(set, name)
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, e := range workload {
+		if _, ok := set[e.Name]; ok {
+			out = append(out, e.Name+"="+e.Value)
+		}
+	}
+	return out
 }
 
 func withPath(env []string) []string {

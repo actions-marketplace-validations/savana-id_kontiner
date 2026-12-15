@@ -28,11 +28,22 @@ import (
 // renewBefore: a monitoring identity closer to expiry than this is replaced.
 const renewBefore = 30 * 24 * time.Hour
 
+func runSetup(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: kt setup monitoring [flags] | kt setup PLUGIN [flags]")
+		return deploy.ExitInvalid
+	}
+	if args[0] == "monitoring" {
+		return runSetupMonitoring(args[1:], stdout, stderr)
+	}
+	return runSetupPlugin(args[0], args[1:], stdout, stderr)
+}
+
 func runSetupMonitoring(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kt setup-monitoring", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt setup monitoring", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprint(stderr, `Usage: kt setup-monitoring [--master-url https://HOST:PORT] [--grafana-port 30300] [--loki-port 30310]
+		fmt.Fprint(stderr, `Usage: kt setup monitoring [--master-url https://HOST:PORT] [--grafana-port 30300] [--loki-port 30310]
 
 Installs or upgrades the monitoring Box: Grafana Loki, Prometheus, and
 Grafana with the Kontiner datasources and dashboards. Workers then ship every

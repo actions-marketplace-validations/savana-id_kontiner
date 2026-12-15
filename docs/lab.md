@@ -13,7 +13,7 @@ yang sama dipakai untuk [uji kegagalan](testing.md).
 
 | Host | Peran | Catatan |
 | --- | --- | --- |
-| `master-1` | API, controller, etcd, registry, Vault | Container bootstrap dari image cache lokal |
+| `master-1` | API, controller, etcd, registry | Container bootstrap dari image cache lokal |
 | `w1`, `w2`, `w3` | Worker aplikasi | Btrfs untuk `/var/lib/kontiner`, cgroup v2 |
 | `ing-1` | Worker ingress (NGINX) | Dapat digabung dengan worker aplikasi di lab kecil |
 
@@ -43,7 +43,7 @@ kt node token create --ttl 1h                 # ✅ token sekali pakai, satu per
 `master init` membuat CA cluster (berlaku 10 tahun) di
 `/var/lib/kontiner/master/pki`. Backup `ca.key` secara offline. Siapa pun yang
 memegang kunci ini dapat menerbitkan identitas worker. Langkah berikutnya
-(etcd, API, registry, dan Vault sebagai container bootstrap) mengikuti
+(etcd, API, dan registry sebagai container bootstrap) mengikuti
 [setup master](setup-master.md).
 
 ## 3. Join worker
@@ -67,9 +67,9 @@ Deploy secara berurutan dan tunggu masing-masing ready:
 1. Loki (log), lalu [Box observability](../examples/observability/README.md)
    (Prometheus dan Grafana). Build image Grafana di mesin yang bisa mengakses
    grafana.com, karena plugin datasource dipasang saat build.
-2. NGINX ingress di `ing-1` dengan sertifikat TLS dari Vault.
+2. NGINX ingress di `ing-1` dengan pasangan TLS dari Secret Kontiner. Jika lab memakai Vault, pasang plugin dan tunggu sinkronisasi Secret sebelum mengaktifkan Ingress.
 
-Verifikasi: di Grafana, folder **Kontiner** berisi tujuh dashboard. Panel
+Verifikasi: di Grafana, dashboard tersedia di folder **Kontiner**. Panel
 cluster menampilkan ketiga worker dan panel "Target scrape turun" bernilai 0.
 
 ## 5. Workload uji

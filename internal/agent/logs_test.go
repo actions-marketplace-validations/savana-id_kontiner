@@ -88,8 +88,18 @@ func TestLogsThroughMaster(t *testing.T) {
 	for _, it := range out.Items {
 		lines = append(lines, strings.SplitN(it.Line, " ", 3)[2])
 	}
-	if got := strings.Join(lines, ","); got != "first 1,second 0,second 1" {
+	if got := strings.Join(lines, ","); got != "first 0,first 1,second 0,second 1" {
 		t.Errorf("merged lines = %s", got)
+	}
+	// The limit is per instance: instance 1, whose lines are all newer,
+	// does not push instance 0 out.
+	_, out = get("box=web&limit=1")
+	lines = nil
+	for _, it := range out.Items {
+		lines = append(lines, strings.SplitN(it.Line, " ", 3)[2])
+	}
+	if got := strings.Join(lines, ","); got != "second 0,second 1" {
+		t.Errorf("limit 1 per instance = %s", got)
 	}
 
 	code, out = get("instance=" + ins[0].ID)

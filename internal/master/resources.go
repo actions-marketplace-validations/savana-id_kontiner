@@ -24,6 +24,41 @@ type WorkloadSummary struct {
 	Revision  int64  `json:"revision"`
 }
 
+type ExternalSecretSummary struct {
+	Box       string `json:"box"`
+	Name      string `json:"name"`
+	VaultPath string `json:"vaultPath"`
+}
+
+// ListExternalSecrets reads the declarations from each Box's desired revision.
+func (m *Master) ListExternalSecrets() ([]ExternalSecretSummary, error) {
+	records, err := m.KV.List("boxes/")
+	if err != nil {
+		return nil, err
+	}
+	var out []ExternalSecretSummary
+	for _, item := range records {
+		var box BoxRecord
+		if err = json.Unmarshal(item.Value, &box); err != nil {
+			return nil, err
+		}
+		for _, secret := range box.Bundle.ExternalSecrets {
+			path := secret.Spec.VaultPath
+			if path == "" {
+				path = secret.Name
+			}
+			out = append(out, ExternalSecretSummary{Box: box.Name, Name: secret.Name, VaultPath: path})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Box != out[j].Box {
+			return out[i].Box < out[j].Box
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
 // ServiceSummary is one Service of one Box.
 type ServiceSummary struct {
 	Box        string `json:"box"`
@@ -259,7 +294,7 @@ func (m *Master) ListInstances() ([]InstanceSummary, error) {
 	out := make([]InstanceSummary, 0, len(s.all))
 	for _, a := range s.all {
 		is := InstanceSummary{ID: a.InstanceID, Box: a.Box, Workload: a.Workload, Revision: a.RevisionNum, Node: a.Node,
-			Phase: "Assigned", Ready: ready(a, s.nodes), Stopping: a.Stop, CreatedAt: a.CreatedAt}
+			Phase: "Assigned", Ready: ready(a, s.nodes), Stopping: a.Stop && !a.Keep, CreatedAt: a.CreatedAt}
 		if st := trusted(a, s.nodes); st != nil {
 			is.Phase, is.IP = string(st.Phase), st.IP
 		}

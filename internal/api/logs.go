@@ -49,8 +49,8 @@ type LogError struct {
 	Message  string `json:"message"`
 }
 
-// LogsResponse is the answer of GET /api/v1/logs: the newest lines of every
-// matching instance, oldest first.
+// LogsResponse is the answer of GET /api/v1/logs: the newest lines of each
+// matching instance (up to the limit per instance), oldest first.
 type LogsResponse struct {
 	Instances []string   `json:"instances"`
 	Items     []LogLine  `json:"items"`
@@ -107,7 +107,8 @@ func (s *Server) logReply(w http.ResponseWriter, r *http.Request, id Identity) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// getLogs serves GET /api/v1/logs?box=|workload=|instance=NAME[&limit=100][&since=1h].
+// getLogs serves GET /api/v1/logs?box=|workload=|instance=NAME[&limit=100][&since=1h]:
+// the newest limit lines of each matching instance, merged in time order.
 func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id Identity) {
 	q := r.URL.Query()
 	var kind, name string
@@ -229,10 +230,9 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id Identity) {
 
 	// Lines start with a fixed-width UTC timestamp, so text order is time
 	// order; the stable sort keeps each instance's own order on ties.
+	// limit is per instance (each worker applied it): a chatty instance must
+	// not push a quiet one out of a Box's logs.
 	sort.SliceStable(resp.Items, func(i, j int) bool { return stamp(resp.Items[i].Line) < stamp(resp.Items[j].Line) })
-	if len(resp.Items) > limit {
-		resp.Items = resp.Items[len(resp.Items)-limit:]
-	}
 	sort.Slice(resp.Errors, func(i, j int) bool { return resp.Errors[i].Instance < resp.Errors[j].Instance })
 	writeJSON(w, http.StatusOK, resp)
 }
