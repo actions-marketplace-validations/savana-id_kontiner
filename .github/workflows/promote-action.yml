@@ -36,9 +36,10 @@ jobs:
         run: |
           [[ $RELEASE =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::release must be a final vX.Y.Z (no pre-release)"; exit 1; }
           [[ $ACTION_TAG =~ ^v[1-9][0-9]*$ ]] || { echo "::error::action-tag must look like v1"; exit 1; }
-          assets=$(gh release view "$RELEASE" --json assets --jq '.assets[].name' | sort | tr '\n' ' ')
-          want="SHA256SUMS kontiner-deploy-linux-amd64 kontiner-deploy-linux-arm64 kt-linux-amd64 kt-linux-arm64 "
-          [[ $assets == "$want" ]] || { echo "::error::release $RELEASE assets are '$assets', want '$want'"; exit 1; }
+          assets=$(gh release view "$RELEASE" --json assets --jq '.assets[].name')
+          for asset in SHA256SUMS kontiner-deploy-linux-{amd64,arm64} kt-linux-{amd64,arm64}; do
+            grep -Fxq -- "$asset" <<< "$assets" || { echo "::error::release $RELEASE lacks $asset"; exit 1; }
+          done
           sha=$(git rev-list -n1 "refs/tags/$RELEASE")
           ok=$(gh run list --workflow action-e2e.yml --commit "$sha" --status success --json databaseId --jq length)
           [[ $ok -gt 0 ]] || { echo "::error::no successful action-e2e run for $RELEASE ($sha)"; exit 1; }

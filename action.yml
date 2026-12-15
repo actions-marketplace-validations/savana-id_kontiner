@@ -1,0 +1,88 @@
+name: Kontiner Deploy
+description: Apply a Kontiner Box manifest, wait for the rollout, and publish the operation ID and Box status.
+author: savana-id
+branding:
+  icon: upload-cloud
+  color: blue
+
+inputs:
+  manifest:
+    description: Path to the Box manifest (YAML), relative to the workspace.
+    required: true
+  kontiner-version:
+    description: >-
+      Kontiner release to run, e.g. v0.2.0. Required and explicit: the binaries
+      are downloaded from that release and verified against its SHA256SUMS
+      before they run. "latest" is not accepted.
+    required: true
+  server:
+    description: API URL, e.g. https://kontiner.example.com:8443. Requires ca-cert, client-cert, and client-key.
+    required: false
+  ca-cert:
+    description: Cluster CA certificate (PEM), from a secret.
+    required: false
+  client-cert:
+    description: Deployer client certificate (PEM) from `kt master user create NAME --role deployer`, from a secret.
+    required: false
+  client-key:
+    description: Deployer client key (PEM), from a secret.
+    required: false
+  context:
+    description: Name of a context already configured on a self-hosted runner (instead of server and credentials).
+    required: false
+  timeout:
+    description: How long to wait for the rollout. A timeout does not cancel the operation.
+    required: false
+    default: 15m
+  download-url:
+    description: >-
+      Base URL (https://) of a mirror holding the release assets (default
+      https://github.com/savana-id/kontiner/releases/download/<kontiner-version>).
+      Assets are still verified against its SHA256SUMS. A file:// mirror is
+      accepted only with env KONTINER_TRUSTED_FILE_MIRROR=true (tests, trusted runners).
+    required: false
+
+outputs:
+  operation-id:
+    description: ID of the apply operation (also set when the wait timed out).
+    value: ${{ steps.deploy.outputs.operation-id }}
+  box:
+    description: Name of the Box.
+    value: ${{ steps.deploy.outputs.box }}
+  status:
+    description: Succeeded, Failed, Aborted, Running (the wait timed out), or Error.
+    value: ${{ steps.deploy.outputs.status }}
+  timed-out:
+    description: '"true" when the wait timed out while the operation keeps running.'
+    value: ${{ steps.deploy.outputs.timed-out }}
+
+runs:
+  using: composite
+  steps:
+    - id: setup
+      shell: bash
+      env:
+        KONTINER_VERSION: ${{ inputs.kontiner-version }}
+        KONTINER_DOWNLOAD_URL: ${{ inputs.download-url }}
+      run: bash "$GITHUB_ACTION_PATH/actions/kontiner-deploy/setup.sh"
+    - id: deploy
+      shell: bash
+      env:
+        KONTINER_DEPLOY: ${{ steps.setup.outputs.kontiner-deploy }}
+        INPUT_KONTINER: ${{ steps.setup.outputs.kontiner }}
+        INPUT_MANIFEST: ${{ inputs.manifest }}
+        INPUT_SERVER: ${{ inputs.server }}
+        INPUT_CA_CERT: ${{ inputs.ca-cert }}
+        INPUT_CLIENT_CERT: ${{ inputs.client-cert }}
+        INPUT_CLIENT_KEY: ${{ inputs.client-key }}
+        INPUT_CONTEXT: ${{ inputs.context }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+      run: '"$KONTINER_DEPLOY"'
+    - id: cleanup
+      if: always()
+      shell: bash
+      env:
+        KONTINER_DIR: ${{ steps.setup.outputs.dir }}
+      run: |
+        # Remove this run's binaries (credentials are already removed by kontiner-deploy).
+        if [[ -n $KONTINER_DIR && $KONTINER_DIR == "$RUNNER_TEMP"/kontiner-deploy.* ]]; then rm -rf "$KONTINER_DIR"; fi
