@@ -10,6 +10,7 @@ import (
 func TestAPIServerCertIssueReuseRotate(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

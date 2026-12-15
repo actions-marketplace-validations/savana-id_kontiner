@@ -47,6 +47,7 @@ type cliEnv struct {
 func startAPI(t *testing.T) *cliEnv {
 	t.Helper()
 	m, err := master.Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

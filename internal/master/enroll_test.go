@@ -21,6 +21,7 @@ import (
 // node; the signed cert verifies against the CA and the node is listable.
 func TestEnrollEndToEnd(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +77,7 @@ func TestEnrollEndToEnd(t *testing.T) {
 
 func TestEnrollCNMismatch(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +97,7 @@ func TestEnrollCNMismatch(t *testing.T) {
 
 func TestEnrollDuplicateNodeRejectedBeforeRedeem(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +123,7 @@ func TestEnrollDuplicateNodeRejectedBeforeRedeem(t *testing.T) {
 
 func TestRenewRotatesAndRespectsFencing(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +160,7 @@ func TestRenewRotatesAndRespectsFencing(t *testing.T) {
 
 func TestEnrollAndReconnectEnforceVersionSkew(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +195,7 @@ func TestEnrollAndReconnectEnforceVersionSkew(t *testing.T) {
 // and key until the node first reports; nothing else can reuse it.
 func TestEnrollResumeAfterLostResponse(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +242,7 @@ func TestEnrollResumeAfterLostResponse(t *testing.T) {
 // registered completes on retry with the same key.
 func TestEnrollResumeAfterRedeemOnly(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,6 +277,7 @@ func TestEnrollResumeAfterRedeemOnly(t *testing.T) {
 // redeemed, even when the CSR's common name matches it.
 func TestEnrollRejectsInvalidNodeName(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

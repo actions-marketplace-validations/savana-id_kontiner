@@ -66,6 +66,7 @@ func (f *fakeExec) runningIDs() []string {
 func TestWorkerResyncsAfterRestore(t *testing.T) {
 	dataDir := t.TempDir()
 	m1, err := master.Bootstrap(dataDir)
+	t.Cleanup(func() { m1.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,6 +122,7 @@ func TestWorkerResyncsAfterRestore(t *testing.T) {
 		t.Fatalf("restore epoch %d, before %d", newEpoch, oldEpoch)
 	}
 	m2, err := master.Bootstrap(dataDir)
+	t.Cleanup(func() { m2.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

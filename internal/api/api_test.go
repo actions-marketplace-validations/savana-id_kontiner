@@ -29,6 +29,7 @@ type env struct {
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	m, err := master.Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,6 +292,7 @@ func TestRenewOverAPI(t *testing.T) {
 func TestStatePersistsAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
 	m, _ := master.Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err := m.Nodes.Register(cluster.Node{Name: "w1", AgentVersion: version.Version}); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +304,7 @@ func TestStatePersistsAcrossRestart(t *testing.T) {
 	}
 	m.Close()
 	m2, err := master.Bootstrap(dir)
+	t.Cleanup(func() { m2.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
