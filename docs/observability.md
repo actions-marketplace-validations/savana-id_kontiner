@@ -9,7 +9,7 @@ Kontiner menyatukan log dan metrik di Grafana. Prometheus, Grafana Loki, dan Gra
 `kt setup monitoring` adalah perintah bawaan Kontiner dan dapat dipakai tanpa memasang plugin Vault.
 
 ```sh
-kt setup monitoring --master-url https://10.0.0.5:8443
+kt setup monitoring --master-url https://10.0.0.5:9433
 ```
 
 Perintah ini memasang Box `monitoring`: Grafana Loki, Prometheus, dan Grafana dari image publik (tanpa build), masing-masing dengan volume sendiri (`loki-data`, `prometheus-data`, `grafana-data`, dibuat otomatis saat apply). Konfigurasi dikirim sebagai `files:` workload (berkas read-only di dalam container). Grafana sudah berisi datasource Prometheus dan Loki serta dashboard bawaan di folder Kontiner. Setelah selesai, perintah mencetak URL Grafana (`http://IP-WORKER:30300`), user `admin`, dan password-nya.

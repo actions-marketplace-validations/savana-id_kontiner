@@ -180,7 +180,7 @@ func New(o Options) (*Client, error) {
 	}
 	// The server is verified against the cluster CA only (never the
 	// system roots), and its certificate must name the host in the URL:
-	// for https://203.0.113.10:8443 an IP SAN of 203.0.113.10. There is no
+	// for https://203.0.113.10:9433 an IP SAN of 203.0.113.10. There is no
 	// option to skip verification, no proxy, and no redirect is followed.
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
 		Proxy: nil, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}

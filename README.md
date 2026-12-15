@@ -30,12 +30,13 @@ yang lebih baru dari master, pasang versi master dengan installer dari
 `releases/download/vX.Y.Z/install.sh` dan `--version vX.Y.Z`.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
 ```
 
 Direktori data worker node default adalah `/var/lib/kontiner`. Gunakan
 `--worker-data-dir` pada installer master atau worker jika Btrfs dipasang di
-jalur lain. Untuk instalasi tanpa terminal, teruskan token lewat environment
+jalur lain, atau `--btrfs-image 30G` untuk membuat image Btrfs di `DIR.img`
+bila host tidak punya disk Btrfs. Untuk instalasi tanpa terminal, teruskan token lewat environment
 `KONTINER_JOIN_TOKEN`. Menjalankan ulang installer worker memakai identitas
 yang sudah tersimpan. [Panduan worker](docs/setup-worker.md#instal-worker-node)
 
@@ -220,7 +221,7 @@ Di repo aplikasi: **Settings → Environments → New environment** (misalnya
 
 | Secret | Isi |
 | --- | --- |
-| `KONTINER_SERVER` | URL API, misalnya `https://kontiner.example.com:8443` atau `https://203.0.113.10:9443` |
+| `KONTINER_SERVER` | URL API, misalnya `https://kontiner.example.com:9433` atau `https://203.0.113.10:9443` |
 | `KONTINER_CA_CERT` | isi `ci/ca.crt` |
 | `KONTINER_CLIENT_CERT` | isi `ci/client.crt` |
 | `KONTINER_CLIENT_KEY` | isi `ci/client.key` |
@@ -228,7 +229,7 @@ Di repo aplikasi: **Settings → Environments → New environment** (misalnya
 Atau dengan `gh` CLI:
 
 ```sh
-gh secret set KONTINER_SERVER --env production --body https://kontiner.example.com:8443
+gh secret set KONTINER_SERVER --env production --body https://kontiner.example.com:9433
 gh secret set KONTINER_CA_CERT --env production < ci/ca.crt
 gh secret set KONTINER_CLIENT_CERT --env production < ci/client.crt
 gh secret set KONTINER_CLIENT_KEY --env production < ci/client.key

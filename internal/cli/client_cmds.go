@@ -31,7 +31,7 @@ var pollInterval = 2 * time.Second
 func connFlags(fs *flag.FlagSet) *client.Options {
 	o := &client.Options{}
 	fs.StringVar(&o.Context, "context", "", "context from the config file (default: current context)")
-	fs.StringVar(&o.Server, "server", "", "API URL, e.g. https://kontiner.lab.example:8443")
+	fs.StringVar(&o.Server, "server", "", "API URL, e.g. https://kontiner.lab.example:9433")
 	fs.StringVar(&o.CAFile, "ca-file", "", "cluster CA certificate")
 	fs.StringVar(&o.CertFile, "cert-file", "", "client certificate")
 	fs.StringVar(&o.KeyFile, "key-file", "", "client private key")

@@ -207,7 +207,7 @@ func runNode(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "enrollment token (valid %s): %s\n", *ttl, token)
 	fmt.Fprintf(stdout, "cluster CA: %s\n", ca.Fingerprint(m.CA.Cert))
-	fmt.Fprintf(stdout, "join a worker with:\n  kt node join --server https://<master>:8443 --token %s --ca-sha256 %s --name <node>\n",
+	fmt.Fprintf(stdout, "join a worker with:\n  kt node join --server https://<master>:9433 --token %s --ca-sha256 %s --name <node>\n",
 		token, ca.Fingerprint(m.CA.Cert))
 	return 0
 }

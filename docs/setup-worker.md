@@ -28,13 +28,17 @@ master atau dari [penerbitan token baru](setup-master.md#terbitkan-identitas-dan
 Token berlaku untuk satu join. Tempel token saat installer memintanya.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
 ```
 
 Installer menjalankan preflight, melakukan enrollment lewat TLS dengan CA yang
 dipin, lalu mengaktifkan
 `kontiner-worker.service`. Direktori data default adalah `/var/lib/kontiner`.
 Pakai `--worker-data-dir /mnt/btrfs/kontiner-worker` untuk mount Btrfs lain.
+Tanpa disk atau partisi Btrfs terpisah, tambahkan `--btrfs-image 30G`: installer
+membuat image Btrfs sparse di `DIR.img`, menambahkannya ke `/etc/fstab`, lalu
+me-mount-nya di direktori data. Direktori itu harus kosong. Cocok untuk lab
+dan host tunggal; untuk produksi, pakai disk Btrfs sungguhan.
 Untuk eksekusi tanpa terminal, teruskan `KONTINER_JOIN_TOKEN` ke proses
 installer, misalnya dengan `sudo --preserve-env=KONTINER_JOIN_TOKEN sh -s -- worker ...`
 setelah variabel di-export. Token dipakai saat join dan tidak disimpan di unit.
@@ -88,7 +92,7 @@ Di worker, jalankan join sebagai root. Pada contoh ini direktori volume Btrfs di
 ```sh
 sudo kt node join \
   --data-dir /var/lib/kontiner \
-  --server https://kontiner.lab.example:8443 \
+  --server https://kontiner.lab.example:9433 \
   --token "$TOKEN_ENROLLMENT" \
   --ca-sha256 "$CA_FINGERPRINT" \
   --name worker-a \

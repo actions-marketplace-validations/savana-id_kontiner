@@ -67,7 +67,7 @@ instance. Tambahkan `--vault-ca vault-ca.pem` bila Vault menggunakan CA privat.
 ```sh
 kt setup external-secret-operator-vault --box notes \
   --vault-addr https://vault.internal:8200 --vault-mount kv \
-  --api-url https://master.internal:8443 --print
+  --api-url https://master.internal:9433 --print
 ```
 
 Ambil nama Box plugin dari output manifest. Instalasi baru untuk Box `notes`

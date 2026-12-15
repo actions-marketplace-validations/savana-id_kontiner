@@ -18,7 +18,7 @@ func runMasterJoinSystemWorker(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	masterDir := fs.String("data-dir", "/var/lib/kontiner-master", "master data directory")
 	workerDir := fs.String("worker-data-dir", "/var/lib/kontiner-system-worker", "dedicated worker data directory")
-	server := fs.String("server", "https://127.0.0.1:8443", "HTTPS master URL reachable from the dedicated worker")
+	server := fs.String("server", "https://127.0.0.1:9433", "HTTPS master URL reachable from the dedicated worker")
 	cpu := fs.String("cpu", "", "allocatable CPU for the dedicated worker")
 	memory := fs.String("memory", "", "allocatable memory for the dedicated worker")
 	storeOpts := etcdFlags(fs)

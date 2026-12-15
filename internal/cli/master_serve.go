@@ -27,7 +27,7 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("kt master serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
-	listen := fs.String("listen", ":8443", "HTTPS listen address")
+	listen := fs.String("listen", ":9433", "HTTPS listen address")
 	interval := fs.Duration("reconcile-interval", 2*time.Second, "how often cluster-wide tasks run and a rollout in progress is checked again")
 	workers := fs.Int("controller-workers", 8, "how many Boxes the controller rolls out at once")
 	systemd := fs.Bool("systemd", false, "notify a systemd Type=notify service when the API is ready")
