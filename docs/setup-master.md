@@ -37,9 +37,13 @@ dan host tunggal; untuk produksi, pakai disk Btrfs sungguhan.
 Installer juga mencetak satu token enrollment serta fingerprint CA untuk
 [worker node](setup-worker.md#instal-worker-node).
 Context admin disimpan di `/etc/kontiner/admin-context.json`, dengan kredensial
-di `/etc/kontiner/admin`. Periksa node dari host master:
+di `/etc/kontiner/admin`. Bila installer dijalankan lewat `sudo`, user tersebut
+juga mendapat salinan kredensial di `~/.kontiner/credentials/master` dan context
+`master` di `~/.kontiner/config.json`. Periksa node dari host master:
 
 ```sh
+kt get nodes
+# sebagai root:
 sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
 ```
 

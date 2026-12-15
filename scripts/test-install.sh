@@ -188,7 +188,11 @@ case "$1 $2" in
 	mkdir -p "$out"
 	for f in ca.crt client.crt client.key; do printf 'test\n' > "$out/$f"; done
 	;;
-'context add') printf 'test\n' > "$KONTINER_CONFIG" ;;
+'context add')
+	cfg=${KONTINER_CONFIG:-$HOME/.kontiner/config.json}
+	printf '%s\n' "$*" > "$cfg"
+	;;
+'context remove') : > "${KONTINER_CONFIG:-$HOME/.kontiner/config.json}" ;;
 'get nodes') [ -s "$KONTINER_CONFIG" ] ;;
 'node token') printf 'enrollment token (valid 1h): test-token\ncluster CA: test-fingerprint\n' ;;
 *) exit 1 ;;
@@ -201,6 +205,7 @@ echo 0
 ID
 cat > "$work/host-tools/getent" <<'GETENT'
 #!/bin/sh
+[ "$1 $2" != "passwd ${TEST_USER:-}" ] || [ -z "${TEST_USER:-}" ] || echo "$TEST_USER:x:1000:1000::$TEST_HOME:/bin/sh"
 exit 0
 GETENT
 cat > "$work/host-tools/runuser" <<'RUNUSER'
@@ -289,6 +294,20 @@ grep -q '^restart kontiner-control-plane.target$' "$host_dir/calls" || fail "mas
 echo "$out" | grep -q '^cluster CA: test-fingerprint$' || fail "master did not print join information"
 pass 'master setup configured the target, admin context, and worker enrollment'
 
+# Run through sudo: the invoking user gets credentials and a context of their own.
+mkdir -p "$host_dir/home"
+out=$(SUDO_USER=alice TEST_USER=alice TEST_HOME="$host_dir/home" setup_host master --address 10.0.0.5 --worker-data-dir "$host_dir/data" 2>&1) ||
+	fail "master setup via sudo: $out"
+creds=$host_dir/home/.kontiner/credentials/master
+for f in ca.crt client.crt client.key; do
+	cmp -s "$creds/$f" "$host_dir/config/admin/$f" || fail "user credential $f not copied"
+done
+[ "$(stat -c %a "$creds/client.key")" = 600 ] && [ "$(stat -c %a "$creds")" = 700 ] || fail 'user credentials not private'
+grep -q "^context add master --server https://10.0.0.5:9433 --credentials $creds --use$" "$host_dir/home/.kontiner/config.json" ||
+	fail "user context: $(cat "$host_dir/home/.kontiner/config.json" 2>&1)"
+echo "$out" | grep -q 'added context master for alice' || fail "user context message: $out"
+pass 'master setup via sudo gave the invoking user a private credential copy and a context'
+
 host_dir=$work/host-worker
 mkdir -p "$host_dir"
 out=$(KONTINER_JOIN_TOKEN=test-secret setup_host worker --server https://10.0.0.5:9433 \
@@ -359,6 +378,11 @@ grep -q "^umount $data$" "$host_dir/calls" || fail 'image not unmounted'
 [ "$(cat "$host_dir/fstab")" = '# keep me' ] || fail "fstab after purge: $(cat "$host_dir/fstab")"
 grep -q '^userdel kontiner-master$' "$host_dir/calls" || fail 'user not removed'
 out=$(uninstall_host --purge --yes 2>&1) || fail "second purge: $out"
+
+host_dir=$work/host-master
+out=$(SUDO_USER=alice TEST_USER=alice TEST_HOME="$host_dir/home" uninstall_host --purge --yes 2>&1) || fail "purge via sudo: $out"
+[ ! -e "$host_dir/home/.kontiner/credentials/master" ] || fail 'user credentials left'
+[ ! -s "$host_dir/home/.kontiner/config.json" ] || fail "user context left: $(cat "$host_dir/home/.kontiner/config.json")"
 pass 'uninstall.sh stops containers, removes services and network, keeps data by default, and --purge removes data, image, and fstab entry'
 
 echo "install.sh: all checks passed with $sh_bin"
