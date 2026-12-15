@@ -10,10 +10,10 @@
 #                          (default https://github.com/savana-id/kontiner/releases)
 #
 # "latest" is resolved to one tag first; the binary and SHA256SUMS then both
-# come from that tag. Downloads use HTTPS only (TLS 1.2+, no redirect to
+# come from that tag, along with any systemd units. Downloads use HTTPS only (TLS 1.2+, no redirect to
 # plain HTTP) with curl or wget alike. The binary is replaced only after its
 # SHA-256 matches SHA256SUMS, it runs here, and it reports the tag's version;
-# on any failure the installed binary is left as it was.
+# checksum and version failures leave the installed binary as it was.
 set -eu
 
 version=${KONTINER_VERSION:-latest}
@@ -33,7 +33,7 @@ Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR]
        install.sh worker --server URL --ca-sha256 SHA256 [--name NODE] [--version vX.Y.Z] [--worker-data-dir DIR]
   --version  release to install (default: latest; env KONTINER_VERSION)
   --bin-dir  CLI install directory (default: ~/.local/bin; env KONTINER_INSTALL_DIR)
-  worker uses KONTINER_JOIN_TOKEN for the first enrollment
+  first worker setup reads the token from the terminal or KONTINER_JOIN_TOKEN
 USAGE
 }
 
@@ -64,6 +64,10 @@ master | worker)
 	bin_dir=${bin_dir:-/usr/local/bin}
 	[ "$bin_dir" = /usr/local/bin ] || die "systemd units expect /usr/local/bin/kt"
 	command -v systemctl >/dev/null 2>&1 || die "systemctl is required for service setup"
+	command -v flock >/dev/null 2>&1 || die "flock is required for service setup"
+	mkdir -p "$config_dir"
+	exec 9> "$config_dir/install.lock"
+	flock -n 9 || die "another Kontiner service installer is running"
 	;;
 esac
 
@@ -77,17 +81,36 @@ ipv4() {
 # Read a single setting without executing the EnvironmentFile as shell code.
 setting() {
 	[ -f "$1" ] || return 0
-	awk -v key="$2=" 'index($0,key)==1 { value=substr($0,length(key)+1) }
-		END { sub(/^[[:space:]]+/,"",value); sub(/[[:space:]]+$/,"",value); print value }' "$1"
+	awk -v key="$2" '
+		$0 ~ "^[[:space:]]*" key "[[:space:]]*=" { value=substr($0,index($0,"=")+1) }
+		END {
+			sub(/^[[:space:]]+/,"",value); sub(/[[:space:]]+$/,"",value)
+			quote=substr(value,1,1)
+			if (length(value)>=2 && (quote=="\"" || quote==sprintf("%c",39)) && substr(value,length(value))==quote)
+				value=substr(value,2,length(value)-2)
+			print value
+		}' "$1"
 }
 
 safe_dir() {
 	case $1 in
-	/ | *[!A-Za-z0-9_./-]* | */../* | */..) return 1 ;;
+	/ | *[!A-Za-z0-9_./-]* | *//* | */./* | */. | */../* | */..) return 1 ;;
 	/*) return 0 ;;
 	*) return 1 ;;
 	esac
 }
+
+read_join_token() (
+	[ -t 2 ] || exit 1
+	mode_before=$(stty -g </dev/tty) || exit 1
+	trap 'stty "$mode_before" </dev/tty; printf "\n" >&2' EXIT
+	trap 'exit 130' INT TERM HUP
+	printf 'Kontiner enrollment token: ' >&2
+	stty -echo </dev/tty || exit 1
+	IFS= read -r entered </dev/tty || exit 1
+	[ -n "$entered" ] || exit 1
+	printf '%s\n' "$entered"
+)
 
 if [ "$mode" = master ]; then
 	[ -z "$server$fingerprint$node_name" ] || die "--server, --ca-sha256, and --name are worker options"
@@ -123,12 +146,15 @@ if [ "$mode" != cli ]; then
 	fi
 	worker_dir=${worker_dir:-${configured_dir:-$default_worker_dir}}
 	safe_dir "$worker_dir" || die "use an absolute worker data directory without spaces or special characters"
+	if [ "$mode" = master ] && [ "${worker_dir%/}" = "${master_dir%/}" ]; then
+		die "master and system worker must use separate data directories"
+	fi
 	if systemctl is-active --quiet "$opposite" || systemctl is-enabled --quiet "$opposite"; then
 		die "$opposite already manages a worker on this host"
 	fi
 	if [ "$mode" = worker ] && [ ! -s "$worker_dir/cluster.json" ]; then
-		[ -n "$server" ] && [ -n "$fingerprint" ] && [ -n "${KONTINER_JOIN_TOKEN:-}" ] ||
-			die "first worker setup needs --server, --ca-sha256, and KONTINER_JOIN_TOKEN"
+		[ -n "$server" ] && [ -n "$fingerprint" ] || die "first worker setup needs --server and --ca-sha256"
+		[ -n "${KONTINER_JOIN_TOKEN:-}" ] || [ -t 2 ] || die "provide KONTINER_JOIN_TOKEN when installing without a terminal"
 	fi
 fi
 
@@ -210,11 +236,11 @@ tmp=$(mktemp "$bin_dir/.kt.XXXXXX") || die "cannot write to $bin_dir"
 echo "kt install: downloading $asset ($version) from $base"
 fetch "$base/SHA256SUMS" "$work/SHA256SUMS" || die "cannot download $base/SHA256SUMS"
 fetch_verified() {
-		fetch "$base/$1" "$2" || die "cannot download $base/$1"
-		want=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")
-		[ -n "$want" ] || die "SHA256SUMS has no entry for $1"
-		got=$(sha256 "$2")
-		[ "$got" = "$want" ] || die "checksum mismatch for $1: expected $want, got $got; nothing was installed"
+	fetch "$base/$1" "$2" || die "cannot download $base/$1"
+	want=$(awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")
+	[ -n "$want" ] || die "SHA256SUMS has no entry for $1"
+	got=$(sha256 "$2")
+	[ "$got" = "$want" ] || die "checksum mismatch for $1: expected $want, got $got; nothing was installed"
 }
 fetch_verified "$asset" "$tmp"
 
@@ -226,10 +252,19 @@ if [ "$mode" != cli ]; then
 	for unit in $units; do fetch_verified "$unit" "$work/$unit"; done
 	mkdir -p "$worker_dir"
 	"$tmp" worker preflight --data-dir "$worker_dir" || die "worker preflight failed; resolve the findings before installing services"
-	if [ "$mode" = worker ] && [ ! -s "$worker_dir/cluster.json" ]; then
-		set -- node join --data-dir "$worker_dir" --server "$server" --ca-sha256 "$fingerprint"
-		[ -z "$node_name" ] || set -- "$@" --name "$node_name"
-		"$tmp" "$@" || die "worker join failed; check the URL, CA fingerprint, and enrollment token"
+	if [ "$mode" = worker ]; then
+		if [ -s "$worker_dir/cluster.json" ]; then
+			echo 'kt install: using the existing worker identity and master URL'
+		else
+			if [ -z "${KONTINER_JOIN_TOKEN:-}" ]; then
+				KONTINER_JOIN_TOKEN=$(read_join_token) || die "could not read the enrollment token"
+			fi
+			export KONTINER_JOIN_TOKEN
+			set -- node join --data-dir "$worker_dir" --server "$server" --ca-sha256 "$fingerprint"
+			[ -z "$node_name" ] || set -- "$@" --name "$node_name"
+			"$tmp" "$@" || die "worker join failed; check the URL, CA fingerprint, and enrollment token"
+		fi
+		unset KONTINER_JOIN_TOKEN
 	fi
 fi
 
@@ -256,6 +291,7 @@ if [ "$mode" != cli ]; then
 	mkdir -p "$config_dir" "$unit_dir"
 	for unit in $units; do install -m 0644 "$work/$unit" "$unit_dir/$unit"; done
 	if [ "$mode" = master ]; then
+		worker_unit=kontiner-master-worker.service
 		getent passwd kontiner-master >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kontiner-master
 		if [ ! -e "$config_dir/master.env" ]; then
 			printf 'KONTINER_MASTER_LISTEN=%s:8443\nKONTINER_MASTER_ADVERTISE=%s\n' "$address" "$address" > "$work/master.env"
@@ -266,9 +302,19 @@ if [ "$mode" != cli ]; then
 				"$worker_key" "$worker_dir" "$address" "$address" > "$work/worker.env"
 			install -m 0644 "$work/worker.env" "$worker_env"
 		fi
-	elif [ ! -e "$worker_env" ]; then
-		printf '%s=%s\n' "$worker_key" "$worker_dir" > "$work/worker.env"
-		install -m 0644 "$work/worker.env" "$worker_env"
+	else
+		worker_unit=kontiner-worker.service
+		if [ ! -e "$worker_env" ]; then
+			printf '%s=%s\n' "$worker_key" "$worker_dir" > "$work/worker.env"
+			install -m 0644 "$work/worker.env" "$worker_env"
+		fi
+	fi
+	if [ "$worker_dir" != "$default_worker_dir" ]; then
+		printf '[Unit]\nRequiresMountsFor=\nRequiresMountsFor=%s\n' "$worker_dir" > "$work/20-kontiner-data-dir.conf"
+		mkdir -p "$unit_dir/$worker_unit.d"
+		install -m 0644 "$work/20-kontiner-data-dir.conf" "$unit_dir/$worker_unit.d/"
+	else
+		rm -f "$unit_dir/$worker_unit.d/20-kontiner-data-dir.conf"
 	fi
 	systemctl daemon-reload
 	systemctl enable "$service"
@@ -282,6 +328,7 @@ if [ "$mode" != cli ]; then
 		fi
 		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" context add master \
 			--server "https://$address:8443" --credentials "$admin_dir" --use >/dev/null
+		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" get nodes >/dev/null
 		echo "kt install: to check nodes, run sudo env KONTINER_CONFIG=$config_dir/admin-context.json $target get nodes"
 		join=$(runuser -u kontiner-master -- "$target" node token create --ttl 1h --data-dir "$master_dir")
 		printf '%s\n' "$join" | sed -n '1,2p'

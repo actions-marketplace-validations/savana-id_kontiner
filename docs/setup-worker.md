@@ -6,7 +6,7 @@
 - Belum: pemasangan Secret Kontiner dan profil init. Workload yang memakainya dilaporkan `Failed` dengan alasan yang jelas. Sinkronisasi dari Vault direncanakan melalui plugin terpisah.
 - Belum: `describe node`, `cordon`, `drain`, `label`.
 
-Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace dan cgroup, memasang volume, menjalankan init, dan melaporkan status ke master. Peran NGINX ingress dapat digabung dengan worker aplikasi pada cluster awal.
+Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace dan cgroup, memasang volume, menjalankan init, dan melaporkan status ke master. Peran NGINX ingress dapat digabung dengan worker node pada cluster awal.
 
 ## Prasyarat
 
@@ -16,6 +16,31 @@ Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace
 - Rentang UID/GID yang konsisten antar-worker agar volume dapat dipindah.
 - Konektivitas ke API master dan registry.
 
+## Instal worker node
+
+Gunakan tag rilis yang sama dengan master. Ganti alamat API, fingerprint CA,
+dan nama worker sesuai host. Ambil fingerprint dan token dari output installer
+master atau dari [penerbitan token baru](setup-master.md#terbitkan-identitas-dan-token-worker).
+Token berlaku untuk satu join. Tempel token saat installer memintanya.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- worker --version vX.Y.Z --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+```
+
+Installer menjalankan preflight, melakukan enrollment lewat TLS dengan CA yang
+dipin, lalu mengaktifkan
+`kontiner-worker.service`. Direktori data default adalah `/var/lib/kontiner`.
+Pakai `--worker-data-dir /mnt/btrfs/kontiner-worker` untuk mount Btrfs lain.
+Untuk eksekusi tanpa terminal, teruskan `KONTINER_JOIN_TOKEN` ke proses
+installer, misalnya dengan `sudo --preserve-env=KONTINER_JOIN_TOKEN sh -s -- worker ...`
+setelah variabel di-export. Token dipakai saat join dan tidak disimpan di unit.
+
+Menjalankan installer lagi pada direktori yang sudah join akan memakai identitas
+dan URL master yang tersimpan, lalu merestart service. Dari host dengan context
+operator, verifikasi `kt get nodes` setelah heartbeat pertama.
+
+## Setup manual
+
 ## 1. Provisioning host
 
 Pasang dependensi, lalu jalankan preflight untuk memverifikasi systemd, cgroup v2, runc, Btrfs, dan jaringan.
@@ -24,7 +49,7 @@ Pasang dependensi, lalu jalankan preflight untuk memverifikasi systemd, cgroup v
 sudo kt worker preflight --data-dir /var/lib/kontiner
 ```
 
-Perbaiki setiap temuan sebelum melanjutkan. Worker yang gagal preflight akan terlihat oleh master dengan alasan penolakan.
+Perbaiki setiap temuan sebelum melanjutkan. Installer berhenti sebelum join jika preflight gagal.
 
 ### Mode standalone (tanpa master)
 
@@ -60,8 +85,8 @@ Di worker, jalankan join sebagai root. Pada contoh ini direktori volume Btrfs di
 sudo kt node join \
   --data-dir /var/lib/kontiner \
   --server https://kontiner.lab.example:8443 \
-  --token <TOKEN_ENROLLMENT> \
-  --ca-sha256 sha256:<FINGERPRINT_CA> \
+  --token "$TOKEN_ENROLLMENT" \
+  --ca-sha256 "$CA_FINGERPRINT" \
   --name worker-a \
   --label zone=lab
 ```
@@ -89,6 +114,8 @@ sudo kt node join \
 - **Token** sekali pakai. Bisa juga lewat env `KONTINER_JOIN_TOKEN`, agar tidak tampil di daftar proses.
 
 ## Jalankan worker sebagai layanan systemd
+
+Langkah berikut memasang unit secara manual setelah worker join.
 
 Pasang binary di `/usr/local/bin/kt` dan salin [unit worker](../examples/systemd/kontiner-worker.service) dari root repositori. Unit membutuhkan hasil `kt node join` di direktori data, lalu menjalankan agent sebagai root untuk mengelola namespace, mount, dan jaringan host. `Delegate=yes` memberi worker akses ke cgroup yang didelegasikan systemd.
 
