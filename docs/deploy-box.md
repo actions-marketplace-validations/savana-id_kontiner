@@ -291,7 +291,7 @@ Setelah `v1` dipromosikan, pemanggilan action dari root memakai `uses: savana-id
 
 - Tag rilis `vX.Y.Z` menerbitkan binary CLI dan `kontiner-deploy` beserta `SHA256SUMS` (`release.yml`).
 - Tag `v1` adalah tag bergerak untuk action. Tag ini tidak memicu rilis binary.
-- Tag `v1` dipindahkan dengan langkah rilis yang disengaja: jalankan workflow **Promote action tag** (`promote-action.yml`) dengan `release: vX.Y.Z`. Workflow itu butuh persetujuan environment `action-release`, lalu:
+- Konfigurasikan **Required reviewers** pada environment `action-release` di pengaturan repo sebelum promosi pertama. Kemudian jalankan **Promote action tag** (`promote-action.yml`) dengan `release: vX.Y.Z`. Setelah disetujui, workflow akan:
   - menolak pre-release,
   - memeriksa bahwa rilis punya kelima aset (dua `kt`, dua `kontiner-deploy`, `SHA256SUMS`),
   - memeriksa bahwa `action-e2e` hijau pada commit tag itu,
