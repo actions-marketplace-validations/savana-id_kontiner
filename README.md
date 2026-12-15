@@ -7,14 +7,14 @@ Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md)
 ### Instal master
 
 Siapkan Linux dengan systemd, cgroup v2, `runc`, tooling jaringan, dan direktori
-worker di Btrfs. Ganti `vX.Y.Z` dengan tag rilis yang memuat installer layanan,
-dan `10.0.0.5` dengan IPv4 master yang bisa dijangkau worker.
+worker di Btrfs. Perintah di bawah memakai rilis terbaru, `v0.1.0`
+([semua rilis](https://github.com/savana-id/kontiner/releases)). Ganti `10.0.0.5` dengan IPv4 master yang bisa dijangkau worker.
 
 Instalasi master otomatis menjalankan `master-worker-node` di host yang sama.
 Node ini menangani Box sistem seperti monitoring dan operator Vault.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- master --version vX.Y.Z --address 10.0.0.5
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/v0.1.0/install.sh | sudo sh -s -- master --version v0.1.0 --address 10.0.0.5
 ```
 
 Installer mengaktifkan `kontiner-control-plane.target`, membuat context admin,
@@ -28,7 +28,7 @@ Ganti `sha256:CA_FINGERPRINT` dengan fingerprint dari master dan tempel token
 saat diminta:
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- worker --version vX.Y.Z --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/v0.1.0/install.sh | sudo sh -s -- worker --version v0.1.0 --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
 ```
 
 Direktori data worker node default adalah `/var/lib/kontiner`. Gunakan
@@ -133,11 +133,11 @@ Contoh: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt del
 
 ## Instal binary CLI saja
 
-Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Ganti `vX.Y.Z`
-dengan tag [rilis](https://github.com/savana-id/kontiner/releases) yang tersedia.
+Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Contoh memakai
+rilis `v0.1.0`; ganti dengan tag [rilis](https://github.com/savana-id/kontiner/releases) lain bila perlu.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sh -s -- --version vX.Y.Z
+curl -fsSL https://raw.githubusercontent.com/savana-id/kontiner/v0.1.0/install.sh | sh -s -- --version v0.1.0
 kt version
 ```
 
@@ -153,8 +153,8 @@ kt version
 Verifikasi manual tanpa installer:
 
 ```sh
-curl -fsSLO https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/kt-linux-amd64
-curl -fsSLO https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/SHA256SUMS
+curl -fsSLO https://github.com/savana-id/kontiner/releases/download/v0.1.0/kt-linux-amd64
+curl -fsSLO https://github.com/savana-id/kontiner/releases/download/v0.1.0/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify kt-linux-amd64 --repo savana-id/kontiner   # asal build (provenance)
 ```
