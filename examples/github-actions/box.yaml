@@ -1,5 +1,5 @@
-# A stateless Box deployed by examples/github-actions/deploy.yml: two
-# replicas behind a Service and an Ingress. CI changes only the image tag.
+# A stateless Box for the Action e2e lab: two replicas behind a Service and an Ingress.
+# To deploy this manifest to your cluster, set the image, hostname, and TLS reference.
 apiVersion: kontiner.io/v1alpha1
 kind: Box
 metadata:
