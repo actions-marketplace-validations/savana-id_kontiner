@@ -41,7 +41,7 @@ run() { # name [input=value ...]
 	shift
 	mkdir -p "$work/$name"
 	cp "$work/box.yaml" "$work/$name/box.yaml"
-	python3 -I scripts/run-composite.py actions/kontiner-deploy "$work/$name" \
+	python3 -I scripts/run-composite.py . "$work/$name" \
 		kontiner-version="$version" download-url="file://$work/mirror" manifest=box.yaml \
 		server="$KONTINER_LAB_SERVER" ca-cert=@"$work/lab/ci/ca.crt" \
 		client-cert=@"$work/lab/ci/client.crt" client-key=@"$work/lab/ci/client.key" \
