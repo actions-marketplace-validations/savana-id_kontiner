@@ -37,6 +37,7 @@ Usage:
   kt master init        Bootstrap the control plane (CA, token store)
   kt master serve       Run the HTTPS API (mTLS)
   kt master user create Issue an operator, deployer, or monitoring identity
+  kt master user rotate|revoke  Replace or revoke an identity (also: user revoked)
   kt master backup      Write a verified copy of the control-plane state
   kt master restore     Restore the state from a backup (master stopped)
   kt node token create  Issue a worker enrollment token
@@ -117,7 +118,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 func runMaster(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kt master <init|serve|join-system-worker|user create|backup|restore>")
+		fmt.Fprintln(stderr, "Usage: kt master <init|serve|join-system-worker|user create|rotate|revoke|revoked|backup|restore>")
 		return 2
 	}
 	switch args[0] {

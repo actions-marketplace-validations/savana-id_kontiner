@@ -107,6 +107,7 @@ func newLab(t *testing.T) *lab { return newLabWith(t, nil) }
 func newLabWith(t *testing.T, wrap func(http.Handler) http.Handler) *lab {
 	t.Helper()
 	m, err := master.Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

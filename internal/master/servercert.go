@@ -20,11 +20,25 @@ import (
 // lifetime. Starting the server is therefore also how the API certificate is
 // rotated.
 func (m *Master) APIServerCert(hosts []string, now time.Time) (certPEM, keyPEM []byte, issued bool, err error) {
+	return m.serverCert("api", hosts, now)
+}
+
+// PublicServerCert is APIServerCert for the public listener: a separate
+// certificate (pki/api-public.crt) naming only the public IP, so the
+// private names of the master are not published.
+func (m *Master) PublicServerCert(publicIP net.IP, now time.Time) (certPEM, keyPEM []byte, issued bool, err error) {
+	if publicIP == nil {
+		return nil, nil, false, errors.New("master: the public listener needs the master's public IP")
+	}
+	return m.serverCert("api-public", []string{publicIP.String()}, now)
+}
+
+func (m *Master) serverCert(base string, hosts []string, now time.Time) (certPEM, keyPEM []byte, issued bool, err error) {
 	if len(hosts) == 0 {
 		return nil, nil, false, errors.New("master: at least one API hostname or IP is required")
 	}
 	dir := pkiDir(m.DataDir)
-	certPath, keyPath := filepath.Join(dir, "api.crt"), filepath.Join(dir, "api.key")
+	certPath, keyPath := filepath.Join(dir, base+".crt"), filepath.Join(dir, base+".key")
 	certPEM, cerr := os.ReadFile(certPath)
 	keyPEM, kerr := os.ReadFile(keyPath)
 	if cerr == nil && kerr == nil && m.serverCertUsable(certPEM, keyPEM, hosts, now) {

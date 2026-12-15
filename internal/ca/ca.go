@@ -309,6 +309,10 @@ func (c *CA) issueWith(commonName string, org, dnsNames []string, ips []net.IP, 
 	return c.issueFor(commonName, org, dnsNames, ips, nil, eku, leafValidity)
 }
 
+// Backdate is how far before its issue a leaf certificate's NotBefore is
+// set, to tolerate clock skew between hosts.
+const Backdate = time.Minute
+
 func (c *CA) issueFor(commonName string, org, dnsNames []string, ips []net.IP, uris []*url.URL, eku x509.ExtKeyUsage, validity time.Duration) (certPEM, keyPEM []byte, err error) {
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -318,7 +322,7 @@ func (c *CA) issueFor(commonName string, org, dnsNames []string, ips []net.IP, u
 	if err != nil {
 		return nil, nil, err
 	}
-	now := time.Now().Add(-time.Minute)
+	now := time.Now().Add(-Backdate)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: commonName, Organization: org},

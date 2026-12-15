@@ -11,6 +11,7 @@ func TestBootstrapCreatesThenReusesCA(t *testing.T) {
 	dir := t.TempDir()
 
 	first, err := Bootstrap(dir)
+	t.Cleanup(func() { first.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,6 +26,7 @@ func TestBootstrapCreatesThenReusesCA(t *testing.T) {
 
 	first.Close()
 	second, err := Bootstrap(dir)
+	t.Cleanup(func() { second.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +40,7 @@ func TestBootstrapCreatesThenReusesCA(t *testing.T) {
 
 func TestIssueEnrollmentTokenTTLBounds(t *testing.T) {
 	m, err := Bootstrap(t.TempDir())
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +58,7 @@ func TestIssueEnrollmentTokenTTLBounds(t *testing.T) {
 func TestIssueEnrollmentTokenRedeemable(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Bootstrap(dir)
+	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +69,7 @@ func TestIssueEnrollmentTokenRedeemable(t *testing.T) {
 	// A master re-bootstrapped over the same dir can redeem the token.
 	m.Close()
 	m2, err := Bootstrap(dir)
+	t.Cleanup(func() { m2.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}

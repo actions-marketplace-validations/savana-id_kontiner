@@ -345,6 +345,9 @@ func (m *Master) reconcileCluster(now time.Time) error {
 	if err := m.reconcileRestoreHold(); err != nil {
 		errs = append(errs, fmt.Errorf("restore hold: %w", err))
 	}
+	if err := PruneRevocations(m.KV, now); err != nil {
+		errs = append(errs, fmt.Errorf("revocations: %w", err))
+	}
 	return errors.Join(errs...)
 }
 
