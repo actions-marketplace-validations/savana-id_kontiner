@@ -2,6 +2,7 @@
 # Build the release artifacts for a tag:
 #   kt-linux-{amd64,arm64}         the CLI (install.sh)
 #   kontiner-deploy-linux-{amd64,arm64}  the GitHub Action entry point
+#   kontiner-*.service, kontiner-control-plane.target  systemd units
 #   SHA256SUMS
 # Usage: scripts/dist.sh vX.Y.Z[-pre] OUTDIR
 # Binaries are static (CGO_ENABLED=0), reproducible (-trimpath, no build ID),
@@ -26,5 +27,9 @@ for arch in amd64 arm64; do
 			-o "$out/$cmd-linux-$arch" "./cmd/$cmd"
 	done
 done
-(cd "$out" && sha256sum kt-linux-amd64 kt-linux-arm64 kontiner-deploy-linux-amd64 kontiner-deploy-linux-arm64 > SHA256SUMS)
+for unit in examples/systemd/*.service examples/systemd/*.target; do
+	cp "$unit" "$out/"
+done
+(cd "$out" && sha256sum kt-linux-amd64 kt-linux-arm64 kontiner-deploy-linux-amd64 kontiner-deploy-linux-arm64 \
+	kontiner-*.service kontiner-control-plane.target > SHA256SUMS)
 cat "$out/SHA256SUMS"
