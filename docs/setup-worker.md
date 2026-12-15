@@ -19,13 +19,16 @@ Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace
 
 ## Instal worker node
 
-Gunakan tag rilis yang sama dengan master. Ganti alamat API, fingerprint CA,
+Worker tidak boleh lebih baru dari master. Bila rilis baru terbit setelah
+master dipasang, pasang worker dengan versi master: unduh installer dari
+`https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh`
+dan tambahkan `--version vX.Y.Z` (lihat `kt version` di master). Ganti alamat API, fingerprint CA,
 dan nama worker sesuai host. Ambil fingerprint dan token dari output installer
 master atau dari [penerbitan token baru](setup-master.md#terbitkan-identitas-dan-token-worker).
 Token berlaku untuk satu join. Tempel token saat installer memintanya.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- worker --version vX.Y.Z --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
 ```
 
 Installer menjalankan preflight, melakukan enrollment lewat TLS dengan CA yang
