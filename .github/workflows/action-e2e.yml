@@ -21,6 +21,10 @@ jobs:
       KONTINER_TRUSTED_FILE_MIRROR: 'true'
     steps:
       - uses: actions/checkout@v5
+      - name: Check root and subdirectory action metadata match
+        run: |
+          sed 's|"$GITHUB_ACTION_PATH/setup.sh"|"$GITHUB_ACTION_PATH/actions/kontiner-deploy/setup.sh"|' \
+            actions/kontiner-deploy/action.yml | diff -u action.yml -
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -43,7 +47,7 @@ jobs:
 
       - id: deploy
         name: Deploy the example Box
-        uses: ./actions/kontiner-deploy
+        uses: ./
         with:
           kontiner-version: ${{ env.KONTINER_VERSION }}
           download-url: file://${{ runner.temp }}/mirror
