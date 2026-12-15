@@ -1,0 +1,84 @@
+package monitoring
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/savana-id/kontiner/internal/manifest"
+)
+
+func TestManifest(t *testing.T) {
+	raw, err := Manifest(Options{GrafanaPassword: "s3cret", GrafanaPort: 30300, LokiPort: 30310,
+		MasterURL: "https://10.0.0.5:9443", CA: "CA", Cert: "CERT", Key: "KEY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := manifest.Parse(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Box != "monitoring" || len(b.Workloads) != 3 || len(b.Services) != 3 || len(b.Volumes) != 3 {
+		t.Fatalf("bundle: %+v", b)
+	}
+	ports := map[string]int{}
+	for _, s := range b.Services {
+		ports[s.Name] = s.Spec.NodePort
+	}
+	if ports["grafana"] != 30300 || ports["loki"] != 30310 || ports["prometheus"] != 0 {
+		t.Errorf("node ports: %v", ports)
+	}
+	if got := GrafanaPassword(FileContent(*b, "grafana", GrafanaINI)); got != "s3cret" {
+		t.Errorf("password read back: %q", got)
+	}
+	if FileContent(*b, "prometheus", PrometheusKey) != "KEY" {
+		t.Error("monitoring key not mounted")
+	}
+	prom := FileContent(*b, "prometheus", "/etc/prometheus/prometheus.yml")
+	if !strings.Contains(prom, `"10.0.0.5:9443"`) || !strings.Contains(prom, "job_name: kontiner") {
+		t.Errorf("prometheus config:\n%s", prom)
+	}
+	if ds := FileContent(*b, "grafana", "/etc/grafana/provisioning/datasources/kontiner.yml"); !strings.Contains(ds, "http://loki.monitoring:3100") {
+		t.Errorf("datasources:\n%s", ds)
+	}
+	dash := 0
+	for _, w := range b.Workloads {
+		for _, f := range w.Spec.Files {
+			if strings.HasPrefix(f.Path, "/etc/grafana/dashboards/kontiner/") {
+				dash++
+			}
+		}
+	}
+	if dash < 7 {
+		t.Errorf("%d dashboards provisioned", dash)
+	}
+	if FileContent(*b, "grafana", "/etc/grafana/dashboards/kontiner/kontiner-vault-demo.json") == "" {
+		t.Error("Vault demo dashboard not provisioned")
+	}
+	// Same input, same manifest: re-running setup is a no-op apply.
+	again, _ := Manifest(Options{GrafanaPassword: "s3cret", GrafanaPort: 30300, LokiPort: 30310,
+		MasterURL: "https://10.0.0.5:9443", CA: "CA", Cert: "CERT", Key: "KEY"})
+	if !bytes.Equal(raw, again) {
+		t.Error("manifest is not deterministic")
+	}
+}
+
+func TestManifestWithoutMaster(t *testing.T) {
+	raw, err := Manifest(Options{GrafanaPassword: "pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("job_name: kontiner")) {
+		t.Error("scrapes the master without an identity")
+	}
+	for _, o := range []Options{
+		{GrafanaPassword: ""},
+		{GrafanaPassword: "a\nb"},
+		{GrafanaPassword: "pw", MasterURL: "http://10.0.0.5:9443", CA: "x", Cert: "x", Key: "x"},
+		{GrafanaPassword: "pw", MasterURL: "https://10.0.0.5:9443"},
+	} {
+		if _, err := Manifest(o); err == nil {
+			t.Errorf("accepted %+v", o)
+		}
+	}
+}

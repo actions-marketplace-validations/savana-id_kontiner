@@ -14,7 +14,7 @@ import (
 )
 
 // Front configures the registry's public HTTPS endpoint on a worker
-// (written by `kontiner registry init`).
+// (written by `kt registry init`).
 type Front struct {
 	// Listen is the host address, e.g. ":5000".
 	Listen   string `json:"listen"`

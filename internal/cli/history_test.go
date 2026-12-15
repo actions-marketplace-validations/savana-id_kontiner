@@ -14,23 +14,55 @@ import (
 
 func TestLogsHistory(t *testing.T) {
 	const instance = `id"\part`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if r.URL.Path != "/loki/api/v1/query_range" || query.Get("query") != `{workload="notes"} | instance="id\"\\part"` ||
-			query.Get("limit") != "2" || query.Get("direction") != "backward" || query.Get("start") == "" || query.Get("end") == "" {
-			t.Errorf("unexpected request: %s", r.URL)
-		}
-		fmt.Fprint(w, `{"status":"success","data":{"resultType":"streams","result":[
+	for _, tc := range []struct {
+		args  []string
+		query string
+	}{
+		{[]string{"logs", "ins", instance}, `{workload=~".+"} | instance="id\"\\part"`},
+		{[]string{"logs", "wk", "notes"}, `{workload="notes"}`},
+		{[]string{"logs", "notes"}, `{box="notes"}`},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			query := r.URL.Query()
+			if r.URL.Path != "/loki/api/v1/query_range" || query.Get("query") != tc.query ||
+				query.Get("limit") != "2" || query.Get("direction") != "backward" || query.Get("start") == "" || query.Get("end") == "" {
+				t.Errorf("%v: unexpected request: %s", tc.args, r.URL)
+			}
+			fmt.Fprint(w, `{"status":"success","data":{"resultType":"streams","result":[
 			{"stream":{"worker":"b"},"values":[["2000000000","newest"]]},
 			{"stream":{"worker":"a"},"values":[["1000000000","oldest",{"instance":"i1"}]]}
 		]}}`)
-	}))
-	defer server.Close()
+		}))
+		var stdout, stderr bytes.Buffer
+		code := Run(append(tc.args, "--loki-url", server.URL, "--limit", "2"), &stdout, &stderr)
+		server.Close()
+		if code != 0 || stdout.String() != "oldest\nnewest\n" || stderr.Len() != 0 {
+			t.Fatalf("%v: code=%d stdout=%q stderr=%q", tc.args, code, &stdout, &stderr)
+		}
+	}
+}
 
-	var stdout, stderr bytes.Buffer
-	code := Run([]string{"logs", "notes", "--loki-url", server.URL, "--limit", "2", "--instance", instance}, &stdout, &stderr)
-	if code != 0 || stdout.String() != "oldest\nnewest\n" || stderr.Len() != 0 {
-		t.Fatalf("code=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+func TestLogTarget(t *testing.T) {
+	for _, tc := range []struct {
+		args       string
+		kind, name string
+		rest       int
+	}{
+		{"redis", "box", "redis", 0},
+		{"redis --limit 5", "box", "redis", 2},
+		{"bx redis", "box", "redis", 0},
+		{"wk redis", "workload", "redis", 0},
+		{"workload redis", "workload", "redis", 0},
+		{"wl redis", "workload", "redis", 0},
+		{"ins redis-redis-1", "instance", "redis-redis-1", 0},
+		{"instance redis-redis-1 --since 5m", "instance", "redis-redis-1", 2},
+		{"wk --limit 5", "box", "wk", 2}, // a Box named wk
+		{"--local-dir /x", "", "", 2},
+	} {
+		kind, name, rest := logTarget(strings.Fields(tc.args))
+		if kind != tc.kind || name != tc.name || len(rest) != tc.rest {
+			t.Errorf("%q: %s %s %v", tc.args, kind, name, rest)
+		}
 	}
 }
 
@@ -59,5 +91,17 @@ func TestLogsOutageAllowsExplicitLocalRead(t *testing.T) {
 	code = Run([]string{"logs", "--local-dir", dir, "--since", "1h"}, &stdout, &stderr)
 	if code != 0 || stdout.String() != line || stderr.Len() != 0 {
 		t.Fatalf("local read: code=%d stdout=%q stderr=%q", code, &stdout, &stderr)
+	}
+}
+
+func TestLogsWithoutServer(t *testing.T) {
+	t.Setenv("KONTINER_LOKI_URL", "")
+	t.Setenv("KONTINER_CONFIG", filepath.Join(t.TempDir(), "none.json"))
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"logs", "redis"}, &stdout, &stderr); code != 4 || !strings.Contains(stderr.String(), "context add") {
+		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	if code := Run([]string{"logs"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("no name: exit %d", code)
 	}
 }

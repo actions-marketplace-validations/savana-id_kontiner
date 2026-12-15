@@ -1,25 +1,29 @@
 # Panduan Operator Kontiner
 
-**Status** — Dokumentasi untuk arsitektur yang diusulkan. Perintah, manifest, dan alur di bawah adalah rancangan dan belum diimplementasikan. Lihat kemajuan di [tasks.md](../tasks.md).
-
 Panduan ini menjelaskan cara menyiapkan dan mengoperasikan cluster Kontiner kecil. Untuk latar belakang arsitektur lengkap, baca [DESIGN.md](../DESIGN.md).
+
+Mulai dari [instalasi master](../README.md#instal-master), lalu [tambahkan worker node](../README.md#tambah-worker-node) untuk menjalankan workload aplikasi. Status fitur dan uji penerimaan dilacak di [tasks.md](../tasks.md).
 
 ## Daftar isi
 
 1. [Konsep](concepts.md) — model objek: Box, Workload, Revision, Instance, Volume, Service, Ingress, Operation.
-2. [Setup master](setup-master.md) — bootstrap control plane dan penerbitan token enrollment.
-3. [Setup worker node](setup-worker.md) — provisioning host dan join ke cluster.
+2. [Setup master](setup-master.md) — instalasi bundle systemd, worker sistem, dan token enrollment.
+3. [Setup worker node](setup-worker.md) — prasyarat host, installer, dan join manual.
 4. [Deploy sebuah Box](deploy-box.md) — menulis manifest, apply, rollback, dan delete.
-5. [Jaringan dan Service](networking.md) — Service privat, DNS, NGINX Ingress, dan TLS via Vault.
+5. [Jaringan dan Service](networking.md) — Service privat, DNS, NGINX Ingress, dan TLS dari Secret Kontiner.
 6. [Observability](observability.md) — log (Loki), metrik (Prometheus), dan dashboard Grafana bawaan.
 7. [Uji kegagalan di lab](testing.md) — load balancing, worker hilang, tekanan disk, dan control plane hilang.
 8. [Deployment lab](lab.md) — topologi dan langkah membangun cluster lab dari nol.
 9. [Sertifikat dan rotasi](certificates.md) — identitas worker, perpanjangan otomatis, API, CA, dan TLS publik.
 10. [Upgrade bertahap](upgrade.md) — aturan versi master/worker, urutan upgrade, dan rollback.
 11. [SDK Go](sdk.md) — client Go publik: apply, wait, Box/workload, node, operasi.
+12. [Secret dan plugin Vault](../DESIGN.md#secret-vault-dan-inisialisasi-ala-incus) — rancangan Secret store dan External Secret Operator Vault.
 
 ## Topologi target MVP
 
-Satu master (API, scheduler, etcd), dua worker Linux (agent, runc, Btrfs), satu NGINX ingress, dan layanan infrastruktur: Vault, registry OCI privat, penyimpanan backup, serta stack observability (Prometheus, Loki, Grafana). Cluster diasumsikan saling dipercaya, memakai Btrfs lokal dan HTTP(S).
+Satu master (API, scheduler, etcd), dua worker Linux (agent, runc, Btrfs), satu NGINX ingress, registry OCI privat, penyimpanan backup, dan stack observability (Prometheus, Loki, Grafana). Vault dapat ditambahkan sebagai sumber Secret melalui plugin. Cluster diasumsikan saling dipercaya, memakai Btrfs lokal dan HTTP(S).
 
-**Semua dependensi dijalankan sebagai container OCI, bukan paket pada host.** Dependensi fondasi (etcd, API, registry, Vault) dimulai sebagai container bootstrap dari image cache lokal sebelum control plane tersedia; sisanya (Prometheus, Loki, Grafana, NGINX) dideploy sebagai Box Kontiner. Masing-masing menyimpan state pada volume Btrfs bernama dengan startup mandiri.
+etcd berjalan tertanam di proses master secara default. Di host master,
+bundle systemd juga menjalankan `master-worker-node` khusus Box sistem seperti
+monitoring dan operator Vault. Workload aplikasi dijadwalkan di worker biasa.
+Layanan stateful menyimpan data pada volume Btrfs bernama.

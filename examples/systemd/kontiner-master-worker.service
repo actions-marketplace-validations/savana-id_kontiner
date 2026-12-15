@@ -1,0 +1,27 @@
+[Unit]
+Description=Kontiner dedicated system worker on the master host
+Wants=network-online.target
+After=network-online.target kontiner-master.service
+RequiresMountsFor=/var/lib/kontiner-system-worker
+PartOf=kontiner-control-plane.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+Delegate=yes
+StateDirectory=kontiner-system-worker
+StateDirectoryMode=0700
+Environment=KONTINER_MASTER_DATA_DIR=/var/lib/kontiner-master
+Environment=KONTINER_SYSTEM_WORKER_DATA_DIR=/var/lib/kontiner-system-worker
+Environment=KONTINER_SYSTEM_WORKER_SERVER=https://127.0.0.1:8443
+Environment=KONTINER_SYSTEM_WORKER_ADVERTISE=
+EnvironmentFile=-/etc/kontiner/master.env
+EnvironmentFile=-/etc/kontiner/master-worker.env
+ExecStartPre=/usr/local/bin/kt worker preflight --data-dir=${KONTINER_SYSTEM_WORKER_DATA_DIR}
+ExecStartPre=/usr/local/bin/kt master join-system-worker --data-dir=${KONTINER_MASTER_DATA_DIR} --worker-data-dir=${KONTINER_SYSTEM_WORKER_DATA_DIR} --server=${KONTINER_SYSTEM_WORKER_SERVER}
+ExecStart=/usr/local/bin/kt worker run --systemd --data-dir=${KONTINER_SYSTEM_WORKER_DATA_DIR} --advertise=${KONTINER_SYSTEM_WORKER_ADVERTISE}
+KillMode=mixed
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s

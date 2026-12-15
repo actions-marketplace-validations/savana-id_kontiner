@@ -1,0 +1,159 @@
+// Package podnet gives every instance an internal IP. The master splits the
+// cluster's private range into one subnet per worker; each worker runs a
+// bridge with the subnet's first address as gateway and attaches every
+// instance to it with a veth pair. An instance reaches only the instances
+// of its own Box, on any worker (routes to the other workers' subnets);
+// other Boxes, the host, and other networks cannot open connections to it,
+// except through a Service's NodePort, which the agent proxies. The agent
+// also answers DNS for the names of the asking instance's own Box and
+// forwards other names to the host's resolver.
+package podnet
+
+import (
+	"fmt"
+	"net/netip"
+	"regexp"
+	"sort"
+)
+
+// DefaultClusterCIDR is the private range instances get addresses from.
+const DefaultClusterCIDR = "10.88.0.0/16"
+
+// SubnetBits is the size of each worker's block: /24, 253 instances.
+const SubnetBits = 24
+
+// Domain is the suffix of internal names: WORKLOAD.BOX resolves, and so
+// does WORKLOAD.BOX.kontiner.internal.
+const Domain = "kontiner.internal"
+
+// NodePort range for Services of type NodePort.
+const (
+	NodePortMin = 30000
+	NodePortMax = 32767
+)
+
+// Plan is what a worker needs to wire its instances: its own subnet, the
+// routes to the other workers' subnets, the internal names, and the
+// NodePorts to proxy. The master sends it with every assignment list.
+type Plan struct {
+	ClusterCIDR string `json:"clusterCIDR"`
+	Subnet      string `json:"subnet"` // this worker's block
+	Peers       []Peer `json:"peers,omitempty"`
+	// Names maps WORKLOAD.BOX to the IPs of its ready instances. An
+	// instance is only told the names of its own Box.
+	Names map[string][]string `json:"names,omitempty"`
+	// Boxes maps each Box to the IPs of all its running instances, on every
+	// worker: only instances of the same Box may connect to each other.
+	Boxes     map[string][]string `json:"boxes,omitempty"`
+	NodePorts []NodePort          `json:"nodePorts,omitempty"`
+}
+
+// Peer is another worker: its subnet is routed via its address.
+type Peer struct {
+	Node    string `json:"node"`
+	Address string `json:"address"`
+	Subnet  string `json:"subnet"`
+}
+
+// NodePort is a Service opened on every worker's address.
+type NodePort struct {
+	Port    int    `json:"port"`
+	Box     string `json:"box"`
+	Service string `json:"service"`
+	// Endpoints are IP:targetPort of the Service's ready instances.
+	Endpoints []string `json:"endpoints"`
+}
+
+// Validate checks a plan before the worker acts on it: addresses must
+// parse and stay inside the cluster range, so a bad plan never adds a
+// route or firewall rule for someone else's network.
+func (p Plan) Validate() error {
+	cluster, err := netip.ParsePrefix(p.ClusterCIDR)
+	if err != nil || !cluster.Addr().Is4() || cluster != cluster.Masked() {
+		return fmt.Errorf("cluster range %q: want an IPv4 network like %s", p.ClusterCIDR, DefaultClusterCIDR)
+	}
+	inside := func(what, s string) error {
+		sn, err := netip.ParsePrefix(s)
+		if err != nil || sn.Bits() != SubnetBits || sn != sn.Masked() || !cluster.Contains(sn.Addr()) {
+			return fmt.Errorf("%s subnet %q: want a /%d inside %s", what, s, SubnetBits, p.ClusterCIDR)
+		}
+		return nil
+	}
+	if err := inside("worker", p.Subnet); err != nil {
+		return err
+	}
+	for _, peer := range p.Peers {
+		if err := inside("peer "+peer.Node, peer.Subnet); err != nil {
+			return err
+		}
+		if a, err := netip.ParseAddr(peer.Address); err != nil || !a.Is4() || cluster.Contains(a) {
+			return fmt.Errorf("peer %s address %q: want an IPv4 host address outside %s", peer.Node, peer.Address, p.ClusterCIDR)
+		}
+	}
+	for name, ips := range p.Names {
+		if !nameRE.MatchString(name) {
+			return fmt.Errorf("internal name %q is not WORKLOAD.BOX", name)
+		}
+		for _, ip := range ips {
+			if a, err := netip.ParseAddr(ip); err != nil || !cluster.Contains(a) {
+				return fmt.Errorf("internal name %s: address %q is not inside %s", name, ip, p.ClusterCIDR)
+			}
+		}
+	}
+	for box, ips := range p.Boxes {
+		if !labelRE.MatchString(box) {
+			return fmt.Errorf("box %q is not a DNS label", box)
+		}
+		for _, ip := range ips {
+			if a, err := netip.ParseAddr(ip); err != nil || !cluster.Contains(a) {
+				return fmt.Errorf("box %s: address %q is not inside %s", box, ip, p.ClusterCIDR)
+			}
+		}
+	}
+	for _, np := range p.NodePorts {
+		if np.Port < NodePortMin || np.Port > NodePortMax {
+			return fmt.Errorf("nodePort %d of %s/%s is outside %d-%d", np.Port, np.Box, np.Service, NodePortMin, NodePortMax)
+		}
+		for _, ep := range np.Endpoints {
+			ap, err := netip.ParseAddrPort(ep)
+			if err != nil || !cluster.Contains(ap.Addr()) {
+				return fmt.Errorf("nodePort %d endpoint %q is not an address inside %s", np.Port, ep, p.ClusterCIDR)
+			}
+		}
+	}
+	return nil
+}
+
+var labelRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// nameRE is WORKLOAD.BOX: two DNS labels.
+var nameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// Name is the internal name of a workload of a Box.
+func Name(workload, box string) string { return workload + "." + box }
+
+// Gateway is the bridge address of a worker subnet: its first host.
+func Gateway(subnet netip.Prefix) netip.Addr { return subnet.Masked().Addr().Next() }
+
+// hostKey is the part of a plan that changes host state (bridge, routes,
+// firewall); names and NodePorts are applied without touching it.
+func (p Plan) hostKey() string {
+	peers := append([]Peer(nil), p.Peers...)
+	sort.Slice(peers, func(i, j int) bool { return peers[i].Subnet < peers[j].Subnet })
+	return fmt.Sprintf("%s|%s|%v", p.ClusterCIDR, p.Subnet, peers)
+}
+
+// SubnetAt returns the index-th /24 of the cluster range.
+func SubnetAt(clusterCIDR string, index int) (netip.Prefix, error) {
+	cluster, err := netip.ParsePrefix(clusterCIDR)
+	if err != nil || !cluster.Addr().Is4() || cluster.Bits() > SubnetBits {
+		return netip.Prefix{}, fmt.Errorf("cluster range %q: want IPv4 /%d or larger", clusterCIDR, SubnetBits)
+	}
+	if index < 0 || index >= 1<<(SubnetBits-cluster.Bits()) {
+		return netip.Prefix{}, fmt.Errorf("cluster range %s has no subnet #%d (it holds %d workers)", clusterCIDR, index, 1<<(SubnetBits-cluster.Bits()))
+	}
+	b := cluster.Masked().Addr().As4()
+	v := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+	v += uint32(index) << (32 - SubnetBits)
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}), SubnetBits), nil
+}

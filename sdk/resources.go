@@ -206,6 +206,7 @@ type Workload struct {
 	Name      string
 	Image     string
 	Replicas  int
+	Env       []EnvVar
 	Volumes   []string // volume names mounted
 	Instances []Instance
 }
@@ -230,8 +231,9 @@ type boxWire struct {
 		Workloads []struct {
 			Name string `json:"name"`
 			Spec struct {
-				Image    string `json:"image"`
-				Replicas int    `json:"replicas"`
+				Image    string   `json:"image"`
+				Replicas int      `json:"replicas"`
+				Env      []EnvVar `json:"env"`
 				Volumes  []struct {
 					Name string `json:"name"`
 				} `json:"volumes"`
@@ -249,7 +251,7 @@ func (c *Client) GetBox(ctx context.Context, name string) (*Box, error) {
 	b := w.Box
 	b.Members = w.Bundle.Members
 	for _, wl := range w.Bundle.Workloads {
-		x := Workload{Box: b.Name, Name: wl.Name, Image: wl.Spec.Image, Replicas: wl.Spec.Replicas}
+		x := Workload{Box: b.Name, Name: wl.Name, Image: wl.Spec.Image, Replicas: wl.Spec.Replicas, Env: wl.Spec.Env}
 		for _, v := range wl.Spec.Volumes {
 			x.Volumes = append(x.Volumes, v.Name)
 		}
@@ -303,7 +305,7 @@ type Resources struct {
 }
 
 // HeartbeatGrace is how long after its last heartbeat a node counts as
-// ready (as `kontiner get nodes` shows it).
+// ready (as `kt get nodes` shows it).
 const HeartbeatGrace = 30 * time.Second
 
 // Ready reports whether the node reported within HeartbeatGrace of now and

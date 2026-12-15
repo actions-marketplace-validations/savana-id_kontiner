@@ -21,14 +21,23 @@ import (
 )
 
 func runMasterServe(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner master serve", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	listen := fs.String("listen", ":8443", "HTTPS listen address")
-	interval := fs.Duration("reconcile-interval", 2*time.Second, "how often the Box controller runs")
+	interval := fs.Duration("reconcile-interval", 2*time.Second, "how often cluster-wide tasks run and a rollout in progress is checked again")
+	workers := fs.Int("controller-workers", 8, "how many Boxes the controller rolls out at once")
+	systemd := fs.Bool("systemd", false, "notify a systemd Type=notify service when the API is ready")
+	storeOpts := etcdFlags(fs)
 	hosts := fs.String("advertise", "", "comma-separated DNS names and IPs workers use to reach the API (required)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *systemd {
+		if err := requireSystemdSocket(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	var names []string
 	for _, h := range strings.Split(*hosts, ",") {
@@ -40,7 +49,12 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--advertise is required, e.g. --advertise kontiner.lab.example,10.0.0.5")
 		return 2
 	}
-	m, err := master.Bootstrap(*dataDir)
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	m, err := master.BootstrapWith(*dataDir, so)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -71,12 +85,23 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	defer ln.Close()
 	srv := &http.Server{
 		Handler: handler, TLSConfig: tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
 		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 	}
-	go controllerLoop(ctx, m, *interval, stderr)
+	if *workers < 1 {
+		fmt.Fprintln(stderr, "kt master serve: --controller-workers must be at least 1")
+		return 2
+	}
+	if *systemd {
+		if err := notifySystemdReady(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	go (&master.Controller{M: m, Workers: *workers, Interval: *interval, Log: stderr}).Run(ctx)
 	fmt.Fprintf(stdout, "kontiner API listening on https://%s\n", ln.Addr())
 	done := make(chan error, 1)
 	go func() { done <- srv.ServeTLS(ln, "", "") }()
@@ -102,10 +127,10 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 // CA key) for an operator, CI pipeline, or Prometheus.
 func runMasterUser(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "create" {
-		fmt.Fprintln(stderr, "Usage: kontiner master user create NAME --role operator|deployer|monitoring --out DIR")
+		fmt.Fprintln(stderr, "Usage: kt master user create NAME --role operator|deployer|monitoring --out DIR")
 		return 2
 	}
-	fs := flag.NewFlagSet("kontiner master user create", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master user create", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	role := fs.String("role", "operator", "operator (people), deployer (CI: apply and its own operations), or monitoring (Prometheus: metrics only)")
@@ -114,7 +139,7 @@ func runMasterUser(args []string, stdout, stderr io.Writer) int {
 	var boxes stringList
 	fs.Var(&boxes, "box", "deployer only: limit the identity to this Box (repeatable; default every Box)")
 	if len(args) < 2 || strings.HasPrefix(args[1], "-") {
-		fmt.Fprintln(stderr, "Usage: kontiner master user create NAME --role operator|deployer|monitoring --out DIR")
+		fmt.Fprintln(stderr, "Usage: kt master user create NAME --role operator|deployer|monitoring --out DIR")
 		return 2
 	}
 	name := args[1]
@@ -136,6 +161,12 @@ func runMasterUser(args []string, stdout, stderr io.Writer) int {
 		*validFor = ca.MaxClientValidity
 		if r == ca.RoleDeployer {
 			*validFor = 30 * 24 * time.Hour // CI identities are short-lived: rotate the secret monthly
+		}
+	}
+	for _, b := range boxes {
+		if master.SystemBox(b) {
+			fmt.Fprintf(stderr, "Box %s is a system Box: only operators may use it, so a deployer cannot be scoped to it\n", b)
+			return 2
 		}
 	}
 	certPEM, keyPEM, err := m.CA.IssueClientFor(name, r, *validFor, boxes...)
@@ -170,36 +201,19 @@ func runMasterUser(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// controllerLoop runs the Box controller until ctx ends. Errors are logged
-// once per distinct message so a persistent fault does not flood the log.
-func controllerLoop(ctx context.Context, m *master.Master, every time.Duration, log io.Writer) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	last := ""
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-t.C:
-			msg := ""
-			if err := m.Reconcile(now); err != nil {
-				msg = err.Error()
-			}
-			if msg != last && msg != "" {
-				fmt.Fprintf(log, "controller: %s\n", msg)
-			}
-			last = msg
-		}
-	}
-}
-
 func runMasterBackup(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner master backup", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master backup", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	out := fs.String("out", "", "backup file to write (mode 0600)")
+	storeOpts := etcdFlags(fs)
 	if err := fs.Parse(args); err != nil || *out == "" {
-		fmt.Fprintln(stderr, "Usage: kontiner master backup --out FILE")
+		fmt.Fprintln(stderr, "Usage: kt master backup --out FILE")
+		return 2
+	}
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	tmp := *out + ".tmp"
@@ -208,7 +222,7 @@ func runMasterBackup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	err = master.Backup(*dataDir, f)
+	err = master.BackupWith(*dataDir, so, f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -225,12 +239,18 @@ func runMasterBackup(args []string, stdout, stderr io.Writer) int {
 }
 
 func runMasterRestore(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner master restore", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
-	from := fs.String("from", "", "backup file written by `kontiner master backup`")
+	from := fs.String("from", "", "backup file written by `kt master backup`")
+	storeOpts := etcdFlags(fs)
 	if err := fs.Parse(args); err != nil || *from == "" {
-		fmt.Fprintln(stderr, "Usage: kontiner master restore --from FILE   (with the master stopped)")
+		fmt.Fprintln(stderr, "Usage: kt master restore --from FILE   (with the master stopped)")
+		return 2
+	}
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	f, err := os.Open(*from)
@@ -239,7 +259,7 @@ func runMasterRestore(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer f.Close()
-	epoch, err := master.Restore(*dataDir, f)
+	epoch, err := master.RestoreWith(*dataDir, so, f)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

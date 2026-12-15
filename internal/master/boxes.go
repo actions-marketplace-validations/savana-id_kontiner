@@ -105,6 +105,7 @@ func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (Ap
 		if err != nil {
 			return m.failApply(op, err)
 		}
+		m.notify(b.Box)
 		return res, nil
 	}
 }
@@ -230,6 +231,9 @@ func (m *Master) AbortOperation(id, reason string) (operation.Operation, error) 
 		op, err = m.Operations.Transition(id, []operation.Phase{op.Phase}, next, reason)
 		if errors.Is(err, operation.ErrPhaseChanged) {
 			continue // the controller moved it first: decide again
+		}
+		if err == nil {
+			m.notify(strings.TrimPrefix(op.Target, "box/"))
 		}
 		return op, err
 	}

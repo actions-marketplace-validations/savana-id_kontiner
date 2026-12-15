@@ -4,50 +4,76 @@ Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md)
 
 ## Quick start
 
-Cluster minimal: satu master dan satu worker Linux. Rilis biner belum dipublikasikan, jadi bangun dari source (Go 1.26+):
+### Instal master
+
+Siapkan Linux dengan systemd, cgroup v2, `runc`, tooling jaringan, dan direktori
+worker di Btrfs. Ganti `vX.Y.Z` dengan tag rilis yang memuat installer layanan,
+dan `10.0.0.5` dengan IPv4 master yang bisa dijangkau worker.
+
+Instalasi master otomatis menjalankan `master-worker-node` di host yang sama.
+Node ini menangani Box sistem seperti monitoring dan operator Vault.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- master --version vX.Y.Z --address 10.0.0.5
+```
+
+Installer mengaktifkan `kontiner-control-plane.target`, membuat context admin,
+dan mencetak token enrollment serta fingerprint CA. Direktori data worker sistem
+default adalah `/var/lib/kontiner-system-worker`. [Panduan master](docs/setup-master.md#instal-master)
+
+### Tambah worker node
+
+Tambahkan worker node di host terpisah untuk menjalankan workload aplikasi.
+Ganti `sha256:CA_FINGERPRINT` dengan fingerprint dari master dan tempel token
+saat diminta:
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- worker --version vX.Y.Z --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+```
+
+Direktori data worker node default adalah `/var/lib/kontiner`. Gunakan
+`--worker-data-dir` pada installer master atau worker jika Btrfs dipasang di
+jalur lain. Untuk instalasi tanpa terminal, teruskan token lewat environment
+`KONTINER_JOIN_TOKEN`. Menjalankan ulang installer worker memakai identitas
+yang sudah tersimpan. [Panduan worker](docs/setup-worker.md#instal-worker-node)
+
+Dari host master, verifikasi bahwa kedua node mencapai status `Ready`:
+
+```sh
+sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
+```
+
+Kelola layanan dari host masing-masing. Panduan master dan worker juga memuat
+langkah pemasangan unit secara manual dari checkout repositori.
+
+```sh
+sudo systemctl restart kontiner-control-plane.target  # master dan worker sistem
+sudo systemctl restart kontiner-master.service        # master saja
+sudo systemctl restart kontiner-worker.service        # dari host worker node
+sudo journalctl -u kontiner-master -u kontiner-master-worker -n 50 --no-pager
+```
+
+### Demo satu host dari source
+
+Demo membangun `kt` dengan Go 1.26+ dan GNU Make serta menjalankan master di
+port 9443. Jalankan dari checkout repositori:
 
 ```sh
 git clone https://github.com/savana-id/kontiner.git && cd kontiner
-make build && sudo install bin/kontiner /usr/local/bin/
-```
-
-Untuk demo satu mesin (master dan worker di host yang sama, port 9443), cukup:
-
-```sh
-scripts/setup-demo.sh up        # juga: status, down, purge; atur dengan PORT=, WORKER_DIR=, dst. (lihat kepala skrip)
+scripts/setup-demo.sh up            # juga: status, down, purge
+REDIS=1 scripts/setup-demo.sh up    # opsional: deploy Redis dan tur CLI
+POSTGRES=1 scripts/setup-demo.sh     # opsional: deploy dan uji PostgreSQL
 export KONTINER_CONFIG=~/kontiner-demo/config.json
-bin/kontiner get nodes
+bin/kt get nodes
 ```
 
-Langkah manual untuk master dan worker terpisah:
+Demo baru yang hanya mengaktifkan monitoring atau Vault memakai
+`master-worker-node`. Gunakan `SYSTEM_WORKER=1` untuk memilih mode itu secara
+eksplisit. Demo Redis/PostgreSQL satu host memakai worker biasa. [Pilihan demo](docs/setup-master.md#demo-satu-host)
 
-### 1. Master
+### Deploy
 
-```sh
-kontiner master init --data-dir /var/lib/kontiner
-kontiner master serve --data-dir /var/lib/kontiner --listen :8443 \
-  --advertise master.lab.example,10.0.0.5 &          # nama/IP yang dipakai worker; jalankan sebagai unit systemd di produksi
-kontiner master user create alice --role operator --data-dir /var/lib/kontiner --out ~/.kontiner/alice
-kontiner context add lab --server https://10.0.0.5:8443 --credentials ~/.kontiner/alice
-kontiner node token create --ttl 1h --data-dir /var/lib/kontiner   # mencetak perintah join siap salin
-```
-
-### 2. Worker
-
-Butuh systemd, cgroup v2, runc, dan direktori data di Btrfs.
-
-```sh
-sudo kontiner worker preflight
-sudo kontiner node join --server https://10.0.0.5:8443 \
-  --token <TOKEN> --ca-sha256 sha256:<FINGERPRINT> --name worker-a
-sudo kontiner worker run
-```
-
-Di master, `kontiner get nodes` menampilkan `worker-a` dengan status `Ready` setelah heartbeat pertama.
-
-### 3. Deploy
-
-Image harus bisa ditarik worker dari registry HTTPS (lihat `kontiner registry init` di [setup worker](docs/setup-worker.md)).
+Image harus bisa ditarik worker dari registry HTTPS (lihat `kt registry init` di [setup worker](docs/setup-worker.md)).
 
 ```yaml
 # hello.yaml
@@ -69,23 +95,50 @@ spec:
   readiness: { path: /ready, port: 8080 }
 ```
 
+Gunakan context demo atau context operator untuk menjalankan perintah berikut.
+Untuk memakai context admin yang dibuat installer, awali perintah `kt` dengan
+`sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json`.
+
 ```sh
-kontiner apply -f hello.yaml --dry-run     # validasi saja
-kontiner apply -f hello.yaml --wait
-kontiner describe box hello
+kt apply -f hello.yaml --dry-run     # validasi saja
+kt apply -f hello.yaml --wait
+kt describe box hello
 ```
 
-Tanpa master, worker juga bisa menjalankan Box dari berkas lokal: salin `hello.yaml` ke `/var/lib/kontiner/boxes/` lalu `sudo kontiner worker run` ([mode standalone](docs/setup-worker.md#mode-standalone-tanpa-master)).
+Tanpa master, worker juga bisa menjalankan Box dari berkas lokal: salin `hello.yaml` ke `/var/lib/kontiner/boxes/` lalu `sudo kt worker run` ([mode standalone](docs/setup-worker.md#mode-standalone-tanpa-master)).
 
-Selanjutnya: [setup master](docs/setup-master.md), [setup worker](docs/setup-worker.md), [deploy Box](docs/deploy-box.md), dan [status implementasi](tasks.md). State master saat ini disimpan di berkas; backend etcd belum tersedia.
+Selanjutnya: [setup master](docs/setup-master.md), [setup worker](docs/setup-worker.md), [deploy Box](docs/deploy-box.md), dan [status implementasi](tasks.md). Master memakai etcd embedded secara default.
 
-## Instal CLI
 
-Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Setelah rilis pertama dipublikasikan. Ganti `vX.Y.Z` dengan [rilis](https://github.com/savana-id/kontiner/releases) yang diinginkan:
+Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples), termasuk `web.yaml` (stateless), `redis.yaml` (stateful), dan [PostgreSQL active/passive](scripts/samples/postgres-active-passive.md) dengan streaming replication dan failover manual.
+
+### Melihat resource
+
+`kt get KIND` menerima nama jamak, tunggal, atau singkatan:
+
+| Kind | Juga diterima |
+|---|---|
+| `nodes` | `node`, `no` |
+| `boxes` | `box`, `bx` |
+| `workloads` | `workload`, `wl` |
+| `services` | `service`, `svc` |
+| `ingresses` | `ingress`, `ing` |
+| `volumes` | `volume`, `vol` |
+| `instances` | `instance`, `inst` |
+| `operations` | `operation`, `op`, `ops` |
+| `external-secrets` | `external-secret`, `externalsecret`, `externalsecrets`, `es` |
+| `secrets` | `secret` |
+
+Contoh: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt delete bx shop`. Identitas deployer (CI) hanya melihat resource milik Box yang boleh ia pakai.
+
+## Instal binary CLI saja
+
+Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Ganti `vX.Y.Z`
+dengan tag [rilis](https://github.com/savana-id/kontiner/releases) yang tersedia.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sh -s -- --version vX.Y.Z
-kontiner version
+kt version
 ```
 
 - Binary dipasang ke `~/.local/bin` secara default. Ubah dengan `--bin-dir DIR`.
@@ -100,10 +153,10 @@ kontiner version
 Verifikasi manual tanpa installer:
 
 ```sh
-curl -fsSLO https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/kontiner-linux-amd64
+curl -fsSLO https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/kt-linux-amd64
 curl -fsSLO https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify kontiner-linux-amd64 --repo savana-id/kontiner   # asal build (provenance)
+gh attestation verify kt-linux-amd64 --repo savana-id/kontiner   # asal build (provenance)
 ```
 
 Checksum hanya menjamin unduhan utuh. Asal artefak dibuktikan oleh attestasi build provenance GitHub, yang bisa diverifikasi dengan `gh attestation verify`.
@@ -138,7 +191,7 @@ Gunakan Go 1.26 atau versi kompatibel yang lebih baru, serta GNU Make.
 ```sh
 make help
 make check
-./bin/kontiner --help
+./bin/kt --help
 ```
 
 Jalankan `make test` untuk tes Go, `make test-race` untuk race detector, dan

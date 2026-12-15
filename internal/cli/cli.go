@@ -1,4 +1,4 @@
-// Package cli implements the kontiner command-line interface.
+// Package cli implements the kt command-line interface.
 package cli
 
 import (
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/savana-id/kontiner/internal/agent"
 	"github.com/savana-id/kontiner/internal/ca"
+	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/version"
 	"io"
 	"os"
@@ -25,31 +26,37 @@ import (
 const usage = `Kontiner manages Linux container workloads.
 
 Usage:
-  kontiner help               Show this help
-  kontiner version            Print the Kontiner version
-  kontiner logs WORKLOAD      Query historical logs in Loki
-  kontiner worker preflight   Check Linux host requirements for a worker
-  kontiner worker run         Start the worker agent (standalone: runs Box manifests from <data-dir>/boxes)
-  kontiner worker ship-logs   Replay an instance's retained logs to Loki
-  kontiner image import PATH  Add an image to the worker's cache from an OCI layout or docker archive
-  kontiner registry init      Run the private registry on this worker (also: registry user add|rotate|remove|list)
-  kontiner master init        Bootstrap the control plane (CA, token store)
-  kontiner master serve       Run the HTTPS API (mTLS)
-  kontiner master user create Issue an operator, deployer, or monitoring identity
-  kontiner master backup      Write a verified copy of the control-plane state
-  kontiner master restore     Restore the state from a backup (master stopped)
-  kontiner node token create  Issue a worker enrollment token
-  kontiner node join          Enroll this worker with a master (then: kontiner worker run)
-  kontiner context add NAME   Save an API server and identity (also: use, remove, list)
-  kontiner apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
-  kontiner operation wait ID  Follow an operation (also: get, abort)
-  kontiner get nodes          List workers
-  kontiner get boxes          List Boxes with revision, last operation, and ready instances
-  kontiner describe box NAME  Desired, last successful, and actual state
-  kontiner rollback box NAME  Re-apply the last successful (or a given) revision
-  kontiner delete box NAME    Stop a Box's instances and remove it (volumes are kept)
+  kt help               Show this help
+  kt version            Print the Kontiner version
+  kt logs NAME          Recent logs of a Box (also: logs wk NAME, logs ins ID)
+  kt worker preflight   Check Linux host requirements for a worker
+  kt worker run         Start the worker agent (standalone: runs Box manifests from <data-dir>/boxes)
+  kt worker ship-logs   Replay an instance's retained logs to Loki
+  kt image import PATH  Add an image to the worker's cache from an OCI layout or docker archive
+  kt registry init      Run the private registry on this worker (also: registry user add|rotate|remove|list)
+  kt master init        Bootstrap the control plane (CA, token store)
+  kt master serve       Run the HTTPS API (mTLS)
+  kt master user create Issue an operator, deployer, or monitoring identity
+  kt master backup      Write a verified copy of the control-plane state
+  kt master restore     Restore the state from a backup (master stopped)
+  kt node token create  Issue a worker enrollment token
+  kt node join          Enroll this worker with a master (then: kt worker run)
+  kt context add NAME   Save an API server and identity (also: use, remove, list)
+  kt apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
+  kt operation wait ID  Follow an operation (also: get, abort)
+  kt get KIND           List nodes, boxes, workloads, services, ingresses, volumes,
+                        cronjobs, instances, or operations
+                        (short names: no, bx, wl, svc, ing, vol, cj, inst, op)
+  kt describe box NAME  Desired, last successful, and actual state
+  kt rollback box NAME  Re-apply the last successful (or a given) revision
+  kt delete box NAME    Stop a Box's instances and remove it (volumes are kept)
+  kt setup monitoring   Install Loki, Prometheus, and Grafana as the monitoring Box
+  kt setup PLUGIN       Install a plugin from a trusted release descriptor
+  kt secret set|delete  Manage Box Secrets (list with kt get secrets --box BOX)
+  kt volume create NAME --node NODE
+                        Create a named volume on a chosen worker (apply creates missing ones)
 
-Run "kontiner <command> --help" for command options.
+Run "kt <command> --help" for command options.
 `
 
 // Run executes the CLI with the given arguments (excluding the program name)
@@ -80,6 +87,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runRollback(args[1:], stdout, stderr)
 	case "delete":
 		return runDelete(args[1:], stdout, stderr)
+	case "volume":
+		return runVolume(args[1:], stdout, stderr)
 	case "describe":
 		return runDescribe(args[1:], stdout, stderr)
 	case "context":
@@ -92,15 +101,19 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runMaster(args[1:], stdout, stderr)
 	case "node":
 		return runNode(args[1:], stdout, stderr)
+	case "setup":
+		return runSetup(args[1:], stdout, stderr)
+	case "secret":
+		return runSecret(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "Unknown command: %q\nRun kontiner help for usage.\n", args[0])
+		fmt.Fprintf(stderr, "Unknown command: %q\nRun kt help for usage.\n", args[0])
 		return 2
 	}
 }
 
 func runMaster(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kontiner master <init|serve|user create|backup|restore>")
+		fmt.Fprintln(stderr, "Usage: kt master <init|serve|join-system-worker|user create|backup|restore>")
 		return 2
 	}
 	switch args[0] {
@@ -108,6 +121,8 @@ func runMaster(args []string, stdout, stderr io.Writer) int {
 		return runMasterInit(args[1:], stdout, stderr)
 	case "serve":
 		return runMasterServe(args[1:], stdout, stderr)
+	case "join-system-worker":
+		return runMasterJoinSystemWorker(args[1:], stdout, stderr)
 	case "user":
 		return runMasterUser(args[1:], stdout, stderr)
 	case "backup":
@@ -115,20 +130,26 @@ func runMaster(args []string, stdout, stderr io.Writer) int {
 	case "restore":
 		return runMasterRestore(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "Unknown master command: %q\nRun kontiner help for usage.\n", args[0])
+		fmt.Fprintf(stderr, "Unknown master command: %q\nRun kt help for usage.\n", args[0])
 		return 2
 	}
 }
 
 func runMasterInit(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner master init", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt master init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	tokenTTL := fs.Duration("token-ttl", time.Hour, "validity of the first enrollment token (max 24h)")
+	storeOpts := etcdFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	m, err := master.Bootstrap(*dataDir)
+	so, err := storeOpts()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	m, err := master.BootstrapWith(*dataDir, so)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -153,10 +174,10 @@ func runNode(args []string, stdout, stderr io.Writer) int {
 		return runNodeJoin(args[1:], stdout, stderr)
 	}
 	if len(args) < 2 || args[0] != "token" || args[1] != "create" {
-		fmt.Fprintln(stderr, "Usage: kontiner node token create | kontiner node join")
+		fmt.Fprintln(stderr, "Usage: kt node token create | kt node join")
 		return 2
 	}
-	fs := flag.NewFlagSet("kontiner node token create", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt node token create", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "master data directory")
 	ttl := fs.Duration("ttl", time.Hour, "token validity")
@@ -175,14 +196,14 @@ func runNode(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "enrollment token (valid %s): %s\n", *ttl, token)
 	fmt.Fprintf(stdout, "cluster CA: %s\n", ca.Fingerprint(m.CA.Cert))
-	fmt.Fprintf(stdout, "join a worker with:\n  kontiner node join --server https://<master>:8443 --token %s --ca-sha256 %s --name <node>\n",
+	fmt.Fprintf(stdout, "join a worker with:\n  kt node join --server https://<master>:8443 --token %s --ca-sha256 %s --name <node>\n",
 		token, ca.Fingerprint(m.CA.Cert))
 	return 0
 }
 
 func runWorker(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kontiner worker <preflight|run|ship-logs>")
+		fmt.Fprintln(stderr, "Usage: kt worker <preflight|run|ship-logs|net-attach>")
 		return 2
 	}
 	switch args[0] {
@@ -192,14 +213,16 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 		return runAgent(args[1:], stdout, stderr)
 	case "ship-logs":
 		return runLogReplay(args[1:], stdout, stderr)
+	case "net-attach":
+		return runNetAttach(args[1:], os.Stdin, stderr)
 	default:
-		fmt.Fprintf(stderr, "Unknown worker command: %q\nRun kontiner help for usage.\n", args[0])
+		fmt.Fprintf(stderr, "Unknown worker command: %q\nRun kt help for usage.\n", args[0])
 		return 2
 	}
 }
 
 func runPreflight(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner worker preflight", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt worker preflight", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "output results as JSON")
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "worker data directory expected on btrfs")
@@ -226,22 +249,30 @@ func runPreflight(args []string, stdout, stderr io.Writer) int {
 }
 
 func runAgent(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kontiner worker run", flag.ContinueOnError)
+	fs := flag.NewFlagSet("kt worker run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dataDir := fs.String("data-dir", "/var/lib/kontiner", "worker data directory expected on btrfs")
 	name := fs.String("name", "", "worker node name")
 	standaloneFlag := fs.Bool("standalone", false, "run without a master even if this worker joined one (default: standalone only when not joined)")
 	metricsListen := fs.String("metrics-listen", "", "private address for the optional Prometheus /metrics endpoint")
+	systemd := fs.Bool("systemd", false, "notify a systemd Type=notify service after local worker initialization")
 	advertise := fs.String("advertise", "", "address other nodes and the ingress reach this worker on (default: the local IP used to reach the master)")
 	interval := fs.Duration("sync-interval", 2*time.Second, "how often to sync with the master")
 	allowNonBtrfs := fs.Bool("allow-non-btrfs", false, "lab/dev only: start with the data dir on a non-btrfs filesystem (volumes are plain directories; no snapshots or moves)")
 	userNS := fs.Bool("userns", true, "run workloads in a user namespace (container 0-65535 = host 100000-165535)")
+	network := fs.Bool("network", true, "connected mode: give every instance an internal IP on the kontiner0 bridge, internal DNS, and NodePorts")
 	boxesDir := fs.String("boxes", "", "standalone mode: directory of Box manifests to run (default <data-dir>/boxes)")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
 		}
 		return 2
+	}
+	if *systemd {
+		if err := requireSystemdSocket(); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	joined := false
 	if info, err := agent.LoadCluster(*dataDir); err == nil {
@@ -267,7 +298,22 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 	if node == "" {
 		node = w.State.NodeID
 	}
-	exs, err := newExecutors(ctx, executorOptions{DataDir: *dataDir, Node: node, UserNS: *userNS, AllowNonBtrfs: *allowNonBtrfs, Log: stdout})
+	var pn *podnet.Network
+	if connected && *network {
+		if pn, err = newPodNetwork(ctx, *dataDir, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	var connection *agent.Master
+	if connected {
+		connection, err = agent.ConnectMaster(*dataDir)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	exs, err := newExecutors(ctx, executorOptions{DataDir: *dataDir, Node: node, UserNS: *userNS, AllowNonBtrfs: *allowNonBtrfs, Log: stdout, Net: pn, Material: connection})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -277,7 +323,9 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 	go func() { bootErr <- runBootstrap(ctx, *dataDir, node, exs, stdout) }()
 	if connected {
 		moves := &agent.MoveCleanup{Store: exs.Volumes, Snap: exs.Snap}
-		go func() { syncErr <- runConnected(ctx, *dataDir, *advertise, *interval, ex, moves, stdout) }()
+		go func() {
+			syncErr <- runConnected(ctx, connection, *dataDir, *advertise, *interval, ex, moves, pn, stdout)
+		}()
 	} else {
 		dir := *boxesDir
 		if dir == "" {
@@ -287,6 +335,9 @@ func runAgent(args []string, stdout, stderr io.Writer) int {
 		go func() { syncErr <- c.Run(ctx) }()
 	}
 	agentErr := make(chan error, 1)
+	if *systemd {
+		w.OnReady = notifySystemdReady
+	}
 	go func() { agentErr <- w.Run(ctx, stdout) }()
 	select {
 	case err = <-syncErr:

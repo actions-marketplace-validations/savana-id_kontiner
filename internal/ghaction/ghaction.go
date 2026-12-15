@@ -1,5 +1,5 @@
 // Package ghaction implements the kontiner-deploy GitHub Action: it runs
-// `kontiner apply -f MANIFEST --wait --output json` with the server and
+// `kt apply -f MANIFEST --wait --output json` with the server and
 // credentials from repository secrets, then publishes the operation ID and Box
 // status as step outputs and as a job summary.
 //
@@ -29,13 +29,13 @@ import (
 // Inputs are the action inputs.
 type Inputs struct {
 	Manifest   string        // path to the Box manifest, relative to the workspace
-	Context    string        // optional kontiner context name
+	Context    string        // optional kt context name
 	Server     string        // API URL, e.g. https://kontiner.lab.example
 	CACert     string        // PEM: cluster CA
 	ClientCert string        // PEM: CI client certificate
 	ClientKey  string        // PEM: CI client key
 	Timeout    time.Duration // how long to wait; the operation continues after
-	Kontiner   string        // CLI binary; default "kontiner"
+	Kontiner   string        // CLI binary; default "kt"
 }
 
 // raw returns INPUT_<NAME>, accepting both the runner's own spelling for
@@ -65,7 +65,7 @@ func ReadInputs(getenv func(string) string) (Inputs, error) {
 		Kontiner:   input(getenv, "kontiner"),
 	}
 	if in.Kontiner == "" {
-		in.Kontiner = "kontiner"
+		in.Kontiner = "kt"
 	}
 	if in.Manifest == "" {
 		return Inputs{}, errors.New("input manifest is required")
@@ -174,10 +174,10 @@ func Run(ctx context.Context, in Inputs, env Env, run Runner) Outcome {
 	case deploy.ExitUnreachable:
 		return fail(env, "the Kontiner API could not be reached, or refused this identity (expired certificate, wrong role, or a Box outside its scope); see the error above")
 	case deploy.ExitConflict:
-		return fail(env, "another operation is in progress on this Box; nothing was applied (see `kontiner operation get`, or retry later)")
+		return fail(env, "another operation is in progress on this Box; nothing was applied (see `kt operation get`, or retry later)")
 	case deploy.ExitSucceeded, deploy.ExitFailed, deploy.ExitTimeout:
 	default:
-		return fail(env, fmt.Sprintf("kontiner apply exited with unexpected code %d", code))
+		return fail(env, fmt.Sprintf("kt apply exited with unexpected code %d", code))
 	}
 	res, err := deploy.Parse(stdout)
 	if err != nil {
@@ -192,7 +192,7 @@ func Run(ctx context.Context, in Inputs, env Env, run Runner) Outcome {
 		}
 	case deploy.ExitTimeout:
 		o.TimedOut, o.Status, o.ExitCode = true, "Running", 1
-		command(env.Log, "error", fmt.Sprintf("Timed out after %s; operation %s keeps running. Follow it with: kontiner operation wait %s",
+		command(env.Log, "error", fmt.Sprintf("Timed out after %s; operation %s keeps running. Follow it with: kt operation wait %s",
 			in.Timeout, res.OperationID, res.OperationID))
 	default:
 		o.ExitCode = 1
@@ -305,7 +305,7 @@ func (o Outcome) summary() string {
 		fmt.Fprintf(&b, "**Reason:** %s\n\n", cell(r.Reason))
 	}
 	if o.TimedOut {
-		fmt.Fprintf(&b, "The wait timed out; the operation is still running. Follow it with `kontiner operation wait %s`.\n\n", cell(r.OperationID))
+		fmt.Fprintf(&b, "The wait timed out; the operation is still running. Follow it with `kt operation wait %s`.\n\n", cell(r.OperationID))
 	}
 	if len(r.Members) > 0 {
 		b.WriteString("| Kind | Name | Phase | Reason |\n| --- | --- | --- | --- |\n")

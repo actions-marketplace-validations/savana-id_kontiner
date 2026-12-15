@@ -155,10 +155,24 @@ func All() []Dashboard {
 			},
 		},
 		{
+			UID: "kontiner-vault-demo", Title: "Kontiner / Demo Vault", Tags: []string{"kontiner", "vault", "demo"},
+			Panels: []Panel{
+				{Title: "Verifikasi env saat startup", Type: "logs", DS: Loki, W: 12, H: 9,
+					Description: "Hasil pemeriksaan dua variabel Vault oleh workload check-env. Pemeriksaan berjalan setiap kali instance dibuat.",
+					Targets:     []Target{{Expr: `{box="vault-demo", workload="check-env"} |= "vault env check:"`}}},
+				{Title: "Sinkronisasi diterapkan", Type: "logs", DS: Loki, W: 12, H: 9,
+					Description: "Versi Vault yang berhasil disimpan oleh Kontiner. Operator mencatatnya saat ada pembaruan Secret.",
+					Targets:     []Target{{Expr: `{box=~"plugin-.+", workload="operator"} |= "secret sync applied: target_box=vault-demo "`}}},
+				{Title: "Sinkronisasi tertunda", Type: "logs", DS: Loki, W: 24, H: 9,
+					Description: "Kegagalan yang dicatat operator sebelum mencoba lagi. Saat startup, operator dapat menunggu Box demo tersedia.",
+					Targets:     []Target{{Expr: `{box=~"plugin-.+", workload="operator"} |= "secret sync delayed: target_box=vault-demo "`}}},
+			},
+		},
+		{
 			UID: "kontiner-logs", Title: "Kontiner / Log", Tags: []string{"kontiner", "logs"},
 			Vars: []Var{workloadVar},
 			Panels: []Panel{
-				{Title: "Log workload", Type: "logs", DS: Loki, W: 24, H: 20, Description: "Log historis dari Loki. Saat Loki tidak tersedia, gunakan `kontiner logs --local-dir` di worker.",
+				{Title: "Log workload", Type: "logs", DS: Loki, W: 24, H: 20, Description: "Log historis dari Loki. Saat Loki tidak tersedia, `kt logs NAME` membaca log terbaru dari worker.",
 					Targets: []Target{{Expr: `{workload=~"${workload:regex}"}`}}},
 			},
 		},

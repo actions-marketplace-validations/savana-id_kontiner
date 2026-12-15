@@ -2,7 +2,7 @@
 
 **Status** — Rancangan. Lihat [DESIGN.md](../DESIGN.md) untuk detail arsitektur.
 
-Kontiner mengelola workload container Linux pada cluster kecil. Operator berinteraksi lewat CLI `kontiner` yang berbicara ke API master. Objek berikut adalah satuan yang dikelola.
+Kontiner mengelola workload container Linux pada cluster kecil. Operator berinteraksi lewat CLI `kt` yang berbicara ke API master. Objek berikut adalah satuan yang dikelola.
 
 ## Model objek
 

@@ -2,7 +2,7 @@
 //
 // Connection settings come from flags, falling back to a named context in the
 // config file (~/.kontiner/config.json). A context points at a credentials
-// directory as written by `kontiner master user create --out DIR`
+// directory as written by `kt master user create --out DIR`
 // (ca.crt, client.crt, client.key).
 package client
 
@@ -103,7 +103,7 @@ type Options struct {
 }
 
 // ErrNoServer means neither flags nor a context name the API.
-var ErrNoServer = errors.New("no API server: pass --server or add a context with `kontiner context add`")
+var ErrNoServer = errors.New("no API server: pass --server or add a context with `kt context add`")
 
 // Resolve fills Options from the config file.
 func (o Options) Resolve() (Options, error) {

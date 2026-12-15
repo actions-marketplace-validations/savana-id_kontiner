@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"github.com/savana-id/kontiner/internal/cluster"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -11,11 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/savana-id/kontiner/internal/agent"
 	"github.com/savana-id/kontiner/internal/api"
 	"github.com/savana-id/kontiner/internal/ca"
 	"github.com/savana-id/kontiner/internal/deploy"
 	"github.com/savana-id/kontiner/internal/master"
 	"github.com/savana-id/kontiner/internal/operation"
+	"github.com/savana-id/kontiner/internal/version"
 )
 
 const cliManifest = `apiVersion: kontiner.io/v1alpha1
@@ -103,7 +107,7 @@ func TestApplyWaitContract(t *testing.T) {
 	// Timeout: exit 3, Result printed, operation still running.
 	code, out, stderr := run("apply", "-f", file, "--wait", "--timeout", "50ms", "--output", "json")
 	res, err := deploy.Parse([]byte(out))
-	if code != deploy.ExitTimeout || err != nil || res.Phase != "Pending" || !strings.Contains(stderr, "kontiner operation wait "+res.OperationID) {
+	if code != deploy.ExitTimeout || err != nil || res.Phase != "Pending" || !strings.Contains(stderr, "kt operation wait "+res.OperationID) {
 		t.Fatalf("timeout: %d %q %q %v", code, out, stderr, err)
 	}
 	// Busy Box: exit 5.
@@ -259,5 +263,313 @@ func TestDeleteBoxCLI(t *testing.T) {
 	}
 	if code, _, stderr := run("delete", "box"); code != 2 || !strings.Contains(stderr, "Usage") {
 		t.Errorf("usage: %d %s", code, stderr)
+	}
+}
+
+func TestGetKindsAndAliases(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	if code, _, stderr := run("apply", "-f", filepath.Join(e.dir, "web.yaml")); code != 0 {
+		t.Fatal(stderr)
+	}
+	e.m.Reconcile(time.Now())
+	// Every spelling of a kind gives the same table.
+	for _, spellings := range [][]string{
+		{"nodes", "node", "no", "NODE"}, {"boxes", "box", "bx"}, {"workloads", "workload", "wl"},
+		{"services", "service", "svc"}, {"ingresses", "ingress", "ing"}, {"volumes", "volume", "vol"},
+		{"instances", "instance", "inst", "ins"}, {"operations", "operation", "op", "ops"},
+		{"cronjobs", "cronjob", "cj", "cron"},
+	} {
+		_, want, wantErr := run("get", spellings[0])
+		for _, s := range spellings[1:] {
+			if code, out, errOut := run("get", s); code != 0 || out != want || errOut != wantErr {
+				t.Errorf("get %s = %d %q %q; get %s = %q %q", s, code, out, errOut, spellings[0], want, wantErr)
+			}
+		}
+	}
+	if _, out, _ := run("get", "wl"); !strings.HasPrefix(out, "BOX") || !strings.Contains(out, "web") {
+		t.Errorf("workloads table: %q", out)
+	}
+	if _, out, _ := run("get", "op"); !strings.HasPrefix(out, "ID") || !strings.Contains(out, "apply-box") {
+		t.Errorf("operations table: %q", out)
+	}
+	if _, _, errOut := run("get", "svc"); !strings.Contains(errOut, "no services") {
+		t.Errorf("empty services: %q", errOut)
+	}
+	if code, _, errOut := run("get", "pods"); code != 2 || !strings.Contains(errOut, `unknown kind "pods"`) || !strings.Contains(errOut, "svc") {
+		t.Errorf("unknown kind: %d %q", code, errOut)
+	}
+	if code, out, _ := run("describe", "bx", "web"); code != 0 || !strings.Contains(out, "web") {
+		t.Errorf("describe bx: %d %q", code, out)
+	}
+	if code, out, _ := run("get", "ing", "--output", "json"); code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Errorf("json: %d %q", code, out)
+	}
+
+	// Filters: by Box (every Box-owned kind) and by Workload.
+	_, allInst, _ := run("get", "inst")
+	for _, args := range [][]string{{"get", "inst", "--box", "web"}, {"get", "ins", "-b", "web"}, {"get", "inst", "-w", "web"}, {"get", "inst", "-b", "web", "--workload", "web"}} {
+		if code, out, _ := run(args...); code != 0 || out != allInst {
+			t.Errorf("%v: %d %q, want %q", args, code, out, allInst)
+		}
+	}
+	if code, out, errOut := run("get", "inst", "--box", "other"); code != 0 || out != "" || !strings.Contains(errOut, "no instances in box other") {
+		t.Errorf("other box: %d %q %q", code, out, errOut)
+	}
+	if code, _, errOut := run("get", "wl", "-b", "nope"); code != 0 || !strings.Contains(errOut, "no workloads in box nope") {
+		t.Errorf("workloads of another box: %d %q", code, errOut)
+	}
+	_, allWl, _ := run("get", "wl")
+	if code, out, _ := run("get", "wl", "-b", "web"); code != 0 || out != allWl || !strings.Contains(out, "web") {
+		t.Errorf("workloads of box web: %d %q", code, out)
+	}
+	if code, out, _ := run("get", "wl", "-b", "web", "--output", "json"); code != 0 || !strings.Contains(out, `"box": "web"`) {
+		t.Errorf("json filter: %d %q", code, out)
+	}
+	if code, _, errOut := run("get", "wl", "--workload", "web"); code != 2 || !strings.Contains(errOut, "-workload") {
+		t.Errorf("--workload on workloads must be refused: %d %q", code, errOut)
+	}
+	if code, _, errOut := run("get", "inst", "web"); code != 2 || !strings.Contains(errOut, "--box NAME or --workload NAME") {
+		t.Errorf("positional filter: %d %q", code, errOut)
+	}
+}
+
+func TestPrintDescribe(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	raw := `{"name":"redis","revision":1,"lastOperation":"67e5fb705efea015bbd7797f","lastOperationPhase":"Failed",
+	"lastOperationReason":"workload redis: no node fits: insufficient memory",
+	"members":[{"kind":"Workload","name":"redis","phase":"Failed","reason":"no node fits"},{"kind":"Volume","name":"redis-data","phase":"Succeeded"}],
+	"instances":[],
+	"events":[{"time":"2026-12-14T11:55:00Z","operation":"67e5fb705efea015bbd7797f","message":"apply-box started by ops/alice"},
+	{"time":"2026-12-14T11:59:30Z","operation":"67e5fb705efea015bbd7797f","message":"Failed: workload redis: no node fits"}]}`
+	var b strings.Builder
+	printDescribe(&b, []byte(raw), now)
+	out := b.String()
+	for _, want := range []string{
+		"Reason:           workload redis: no node fits: insufficient memory",
+		"Workload  redis       Failed     no node fits",
+		"Volume    redis-data  Succeeded  -",
+		"Instances:\n  none",
+		"5m   67e5fb70   apply-box started by ops/alice",
+		"30s  67e5fb70   Failed: workload redis: no node fits",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestVolumeCreateCLI(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	node := "w1"
+	if err := e.m.Nodes.Register(cluster.Node{Name: node}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := run("volume", "create", "redis-data", "--node", node); code != 0 || out != "volume redis-data requested on node "+node+"\n" {
+		t.Fatalf("create: %d %q %s", code, out, stderr)
+	}
+	if code, _, stderr := run("volume", "create", "redis-data", "--node", node); code != 0 {
+		t.Errorf("repeat: %d %s", code, stderr)
+	}
+	if _, out, _ := run("get", "vol"); !strings.Contains(out, "redis-data") || !strings.Contains(out, "Creating on "+node) {
+		t.Errorf("get vol: %q", out)
+	}
+	if code, _, stderr := run("volume", "create", "redis-data", "--node", "other"); code == 0 || !strings.Contains(stderr, "not found") {
+		t.Errorf("unknown node: %d %s", code, stderr)
+	}
+	if code, _, stderr := run("volume", "create", "Bad_Name", "--node", node); code == 0 || !strings.Contains(stderr, "invalid volume name") {
+		t.Errorf("bad name: %d %s", code, stderr)
+	}
+	if code, _, stderr := run("volume", "create", "x"); code != 2 || !strings.Contains(stderr, "--node is required") {
+		t.Errorf("no node: %d %s", code, stderr)
+	}
+	volumePoll = time.Millisecond
+	if code, _, stderr := run("volume", "create", "redis-data", "--node", node, "--wait", "--timeout", "20ms"); code != 3 || !strings.Contains(stderr, "not created yet") {
+		t.Errorf("wait timeout: %d %s", code, stderr)
+	}
+}
+
+// kt logs reads recent logs from the worker through the master: no Loki
+// and no --local-dir.
+func TestLogsFromWorker(t *testing.T) {
+	e := startAPI(t)
+	t.Setenv("KONTINER_LOKI_URL", "")
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	w, data := joinWorker(t, e, "w1")
+	if code, _, stderr := run("apply", "-f", filepath.Join(e.dir, "web.yaml")); code != 0 {
+		t.Fatal(stderr)
+	}
+	e.m.Reconcile(time.Now())
+	ins, _ := e.m.ListInstances()
+	if len(ins) != 1 {
+		t.Fatalf("instances: %+v", ins)
+	}
+	id := ins[0].ID
+	logs := filepath.Join(data, "instances", id, "logs")
+	os.MkdirAll(logs, 0o700)
+	os.WriteFile(filepath.Join(logs, "console.log"), []byte("2026-01-01T00:00:00.000Z stdout: hello\n2026-01-01T00:00:01.000Z stderr: oops\n"), 0o600)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go (&agent.LogServer{API: w, Dir: filepath.Join(data, "instances")}).Run(ctx)
+
+	want := "[" + id + "] 2026-01-01T00:00:00.000Z stdout: hello\n[" + id + "] 2026-01-01T00:00:01.000Z stderr: oops\n"
+	for _, args := range [][]string{{"logs", "web"}, {"logs", "box", "web"}, {"logs", "wk", "web"}, {"logs", "workload", "web"}} {
+		if code, out, stderr := run(args...); code != 0 || out != want || stderr != "" {
+			t.Errorf("%v: %d %q %q", args, code, out, stderr)
+		}
+	}
+	if code, out, _ := run("logs", "ins", id, "--limit", "1"); code != 0 || out != "2026-01-01T00:00:01.000Z stderr: oops\n" {
+		t.Errorf("instance: %d %q", code, out)
+	}
+	if code, _, stderr := run("logs", "nope"); code != 1 || !strings.Contains(stderr, "box nope has no instances") {
+		t.Errorf("unknown box: %d %q", code, stderr)
+	}
+}
+
+// kt setup monitoring installs the monitoring Box once; a re-run keeps the
+// password and identity, so nothing changes.
+func TestSetupMonitoring(t *testing.T) {
+	e := startAPI(t)
+	defer func(p time.Duration) { pollInterval = p }(pollInterval)
+	pollInterval = 10 * time.Millisecond
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	if code, out, stderr := run("setup", "monitoring", "--print", "--master-url", "https://10.0.0.5:9443"); code != 0 || !strings.Contains(out, "kind: Box") {
+		t.Fatalf("print: %d %s %s", code, out, stderr)
+	}
+	if _, err := e.m.BoxState("monitoring"); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := e.m.ListBoxes(); len(list) != 0 {
+		t.Fatal("--print applied the Box")
+	}
+	joinWorker(t, e, "w1")
+	// Nothing reports instances ready: the wait times out, the Box is recorded.
+	code, out, stderr := run("setup", "monitoring", "--master-url", "https://10.0.0.5:9443", "--timeout", "50ms")
+	if code != deploy.ExitTimeout || !strings.Contains(out, "revision 1 recorded") {
+		t.Fatalf("first run: %d %s %s", code, out, stderr)
+	}
+	e.m.Reconcile(time.Now()) // the rollout reserves the NodePorts
+	if port, err := e.m.LokiNodePort(); err != nil || port != 30310 {
+		t.Errorf("loki node port = %d, %v", port, err)
+	}
+	_, out, _ = run("get", "boxes", "--output", "json")
+	var boxes []map[string]any
+	json.Unmarshal([]byte(out), &boxes)
+	if len(boxes) != 1 {
+		t.Fatalf("boxes: %s", out)
+	}
+	run("operation", "abort", boxes[0]["lastOperation"].(string))
+	for i := 0; i < 3; i++ {
+		e.m.Reconcile(time.Now())
+	}
+	code, out, stderr = run("setup", "monitoring", "--master-url", "https://10.0.0.5:9443", "--timeout", "50ms")
+	if !strings.Contains(out, "no changes") {
+		t.Fatalf("re-run changed the Box: %d %s %s", code, out, stderr)
+	}
+}
+
+// joinWorker enrolls a worker and sends its first heartbeat.
+func joinWorker(t *testing.T, e *cliEnv, name string) (*agent.Master, string) {
+	t.Helper()
+	tok, _ := e.m.IssueEnrollmentToken(time.Hour)
+	data := t.TempDir()
+	if err := agent.Join(context.Background(), agent.JoinOptions{Server: e.url, Token: tok, NodeName: name,
+		CAFinger: ca.Fingerprint(e.m.CA.Cert), Arch: "amd64", Version: version.Version, DataDir: data,
+		Allocatable: cluster.Resources{CPUMillis: 4000, MemBytes: 8 << 30}}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := agent.ConnectMaster(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ReportStatus(context.Background(), api.StatusReport{AgentVersion: version.Version, FreeDiskBytes: 50 << 30, Volumes: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	return w, data
+}
+
+// kt get cronjobs shows a Box's CronJob with its schedule and next run.
+func TestGetCronJobs(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	doc := `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: shop}
+spec: {members: [{kind: CronJob, name: backup}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: CronJob
+metadata: {name: backup}
+spec:
+  schedule: "0 2 * * *"
+  timeZone: Asia/Jakarta
+  job:
+    image: registry.lab.example/backup:1
+    command: [/bin/sh, -c, "echo backup"]
+    resources: {requests: {cpu: 100m, memory: 32Mi}}
+`
+	path := filepath.Join(t.TempDir(), "shop.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run("apply", "-f", path); code != 0 {
+		t.Fatal(stderr)
+	}
+	e.m.Reconcile(time.Now())
+	code, out, stderr := run("get", "cj")
+	if code != 0 || !strings.HasPrefix(out, "BOX") || !strings.Contains(out, "backup") ||
+		!strings.Contains(out, "0 2 * * * (Asia/Jakarta)") || !strings.Contains(out, " in ") {
+		t.Fatalf("get cj = %d %q %q", code, out, stderr)
+	}
+}
+
+func TestGetExternalSecretsAndSecrets(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	doc := `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: notes}
+spec: {members: [{kind: ExternalSecret, name: app-config}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: ExternalSecret
+metadata: {name: app-config}
+spec: {}
+`
+	path := filepath.Join(e.dir, "external-secret.yaml")
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := run("apply", "-f", path); code != 0 {
+		t.Fatal(stderr)
+	}
+	for _, alias := range []string{"externalsecret", "external-secret", "external-secrets", "es"} {
+		if code, out, stderr := run("get", alias, "-b", "notes", "--output", "json"); code != 0 || !strings.Contains(out, `"vaultPath": "app-config"`) {
+			t.Fatalf("get %s = %d %q %q", alias, code, out, stderr)
+		}
+	}
+	if code, out, stderr := run("get", "secret", "-b", "notes"); code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Fatalf("a declaration should not appear as a stored Secret: %d %q %q", code, out, stderr)
+	}
+	if code, _, stderr := run("secret", "set", "notes", "app-config", "--from-literal", "TOKEN=private-value"); code != 0 {
+		t.Fatal(stderr)
+	}
+	for _, args := range [][]string{{"get", "secret"}, {"get", "secrets", "--box", "notes"}, {"get", "secret", "-b", "notes", "--output", "text"}} {
+		if code, out, stderr := run(args...); code != 0 || !strings.Contains(out, "app-config") || !strings.Contains(out, "TOKEN") || strings.Contains(out, "private-value") {
+			t.Fatalf("%v = %d %q %q", args, code, out, stderr)
+		}
 	}
 }

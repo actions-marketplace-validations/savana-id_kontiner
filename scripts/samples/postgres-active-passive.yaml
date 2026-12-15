@@ -1,0 +1,101 @@
+# Lab PostgreSQL 17. Setup credentials and failover:
+# scripts/samples/postgres-active-passive.md
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: postgres-ha}
+spec:
+  members:
+    - {kind: Workload, name: pg-primary}
+    - {kind: Workload, name: pg-standby}
+    - {kind: Volume, name: pg-primary-data}
+    - {kind: Volume, name: pg-standby-data}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: pg-primary}
+spec:
+  image: docker.io/library/postgres:17-bookworm
+  user: postgres
+  replicas: 1
+  resources:
+    requests: {cpu: 250m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi, pids: 128}
+  volumes:
+    - {name: pg-primary-data, mountPath: /var/lib/postgresql/data}
+  secrets:
+    - {ref: pg-credentials, mountPath: /run/secrets/postgres}
+  env:
+    - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+    - {name: POSTGRES_PASSWORD_FILE, value: /run/secrets/postgres/admin_password}
+    - {name: POSTGRES_INITDB_ARGS, value: "--auth-local=peer --auth-host=scram-sha-256"}
+  command: [/bin/bash, -ec]
+  args:
+    - |
+      if [[ -s "$PGDATA/PG_VERSION" && ! -f "$PGDATA/.replication-initialized" ]]; then
+        echo 'PostgreSQL initialization was incomplete. Inspect the primary volume before retrying.' >&2
+        exit 1
+      fi
+      exec docker-entrypoint.sh postgres -c 'listen_addresses=*' \
+        -c wal_level=replica -c max_wal_senders=5 -c wal_keep_size=256MB
+  files:
+    - path: /docker-entrypoint-initdb.d/10-replication.sh
+      content: |
+        replication_password=$(cat /run/secrets/postgres/replication_password)
+        case "$replication_password" in
+          ''|*[!0123456789abcdef]*) echo 'Use a hex replication password.' >&2; exit 1 ;;
+        esac
+        KT_REPLICATION_PASSWORD="$replication_password" docker_process_sql <<'SQL'
+        \getenv repl_password KT_REPLICATION_PASSWORD
+        CREATE ROLE replicator WITH LOGIN REPLICATION PASSWORD :'repl_password';
+        SQL
+        unset replication_password
+        printf '\nhost replication replicator 10.88.0.0/16 scram-sha-256\n' >> "$PGDATA/pg_hba.conf"
+        touch "$PGDATA/.replication-initialized"
+  progressDeadline: 10m
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: pg-standby}
+spec:
+  image: docker.io/library/postgres:17-bookworm
+  user: postgres
+  replicas: 1
+  resources:
+    requests: {cpu: 250m, memory: 128Mi}
+    limits: {cpu: "1", memory: 512Mi, pids: 128}
+  volumes:
+    - {name: pg-standby-data, mountPath: /var/lib/postgresql/data}
+  secrets:
+    - {ref: pg-credentials, mountPath: /run/secrets/postgres}
+  env:
+    - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+  command: [/bin/bash, -ec]
+  args:
+    - |
+      umask 077
+      replication_password=$(cat /run/secrets/postgres/replication_password)
+      case "$replication_password" in
+        ''|*[!0123456789abcdef]*) echo 'Use a hex replication password.' >&2; exit 1 ;;
+      esac
+      passfile=/dev/shm/kontiner-postgres.pgpass
+      printf 'pg-primary:5432:replication:replicator:%s\n' "$replication_password" > "$passfile"
+      unset replication_password
+      upstream="host=pg-primary port=5432 user=replicator passfile=$passfile connect_timeout=5"
+
+      if [[ ! -e "$PGDATA" ]]; then
+        timeout 180s /bin/bash -ec 'until pg_isready -q -h pg-primary -p 5432 -t 2; do sleep 2; done'
+        staging=$(mktemp -d "$PGDATA.seed.XXXXXX")
+        trap 'rm -rf -- "$staging"' EXIT
+        pg_basebackup --dbname="$upstream" --pgdata="$staging" \
+          --wal-method=stream --checkpoint=fast --no-password
+        printf "\nprimary_conninfo = '%s'\n" "$upstream" >> "$staging/postgresql.auto.conf"
+        touch "$staging/standby.signal"
+        mv -T -- "$staging" "$PGDATA"
+        trap - EXIT
+      elif [[ ! -s "$PGDATA/PG_VERSION" ]]; then
+        echo 'The standby data directory exists without a valid PG_VERSION. Inspect the volume before retrying.' >&2
+        exit 1
+      fi
+      exec postgres -D "$PGDATA" -c 'listen_addresses=*' \
+        -c wal_level=replica -c max_wal_senders=5 -c wal_keep_size=256MB -c hot_standby=on
+  progressDeadline: 10m

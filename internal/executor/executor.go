@@ -30,9 +30,12 @@ import (
 	"github.com/savana-id/kontiner/internal/image"
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/logbuf"
+	"github.com/savana-id/kontiner/internal/manifest"
 	"github.com/savana-id/kontiner/internal/master"
+	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/quantity"
 	"github.com/savana-id/kontiner/internal/runtime"
+	"github.com/savana-id/kontiner/internal/secretenv"
 	"github.com/savana-id/kontiner/internal/volume"
 	"golang.org/x/sys/unix"
 )
@@ -81,8 +84,19 @@ type Config struct {
 	// CgroupParent holds each instance's cgroup (default /kontiner), so
 	// executors sharing a host keep their cgroups apart.
 	CgroupParent string
-	LogOptions   logbuf.Options
-	Log          io.Writer
+	// Net, when set, gives every instance an internal IP on the worker's
+	// bridge; nil leaves instances with only loopback.
+	Net        Network
+	Material   materialSource
+	LogOptions logbuf.Options
+	Log        io.Writer
+}
+
+// Network attaches instances to the worker's instance network
+// (podnet.Network).
+type Network interface {
+	Attach(id, box, dir string) (podnet.Attachment, error)
+	Detach(ctx context.Context, id string) error
 }
 
 // Executor implements agent.Executor.
@@ -102,6 +116,8 @@ type inst struct {
 	done     chan struct{} // closed when the instance is torn down
 	// cleanupErr keeps a failed teardown so Stop can retry it.
 	cleanupErr error
+	material   *instanceMaterial
+	envPipe    *secretEnvPipe
 	// reason is the terminal reason without the teardown note.
 	reason string
 }
@@ -266,6 +282,9 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 	defer close(in.done)
 	id := in.a.InstanceID
 	cmd, logs, err := e.prepare(ctx, in)
+	if in.envPipe != nil {
+		defer in.envPipe.close()
+	}
 	if err == nil {
 		e.mu.Lock()
 		if in.stopping {
@@ -273,6 +292,7 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 		} else if err = cmd.Start(); err == nil {
 			in.started = true
 			in.st.Phase = instance.PhaseRunning
+			in.st.Reason = ""
 		}
 		e.mu.Unlock()
 	}
@@ -284,10 +304,16 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 		e.finish(in, nil, err)
 		return
 	}
+	if in.envPipe != nil {
+		in.envPipe.start()
+	}
 	go e.readiness(ctx, in)
+	materialDone := make(chan struct{})
+	go func() { defer close(materialDone); e.refreshMaterial(ctx, in) }()
 	werr := cmd.Wait()
 	close(in.exited)
 	in.cancel() // stop the readiness probe
+	<-materialDone
 	logs.Close()
 	exit := exitStatus(cmd, werr)
 	fmt.Fprintf(e.cfg.Log, "executor: %s exited (%s)\n", id, describeExit(exit, werr))
@@ -374,6 +400,15 @@ func (e *Executor) cleanup(ctx context.Context, in *inst) error {
 	if err := e.cfg.RootFS.Discard(ctx, filepath.Join(e.dir(id), "rootfs")); err != nil {
 		errs = append(errs, fmt.Errorf("discard rootfs: %w", err))
 	}
+	if err := cleanupMaterial(filepath.Join(e.dir(id), "material")); err != nil {
+		errs = append(errs, err)
+	}
+	if e.cfg.Net != nil {
+		// The container is gone, and its address with it: free the lease.
+		if err := e.cfg.Net.Detach(ctx, id); err != nil {
+			errs = append(errs, fmt.Errorf("network: %w", err))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -387,8 +422,8 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	}
 	spec := a.Spec
 	switch {
-	case len(spec.Secrets) > 0:
-		return nil, nil, errors.New("secrets are not supported by this worker yet")
+	case (len(spec.Secrets) > 0 || len(spec.SecretEnvFrom) > 0 || a.APIAccess) && e.cfg.Material == nil:
+		return nil, nil, errors.New("secrets are not supported by this worker without a control plane connection")
 	case spec.Init != nil:
 		return nil, nil, errors.New("init profiles are not supported by this worker yet")
 	case len(spec.Volumes) > 0 && e.cfg.Volumes == nil:
@@ -411,7 +446,7 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if err != nil {
 		return nil, nil, fmt.Errorf("image config: %w", err)
 	}
-	args := cfg.Args()
+	args := processArgs(cfg.Entrypoint, cfg.Cmd, spec.Command, spec.Args)
 	if len(args) == 0 {
 		return nil, nil, errors.New("image has no entrypoint or command")
 	}
@@ -435,11 +470,20 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if err := e.cfg.RootFS.Prepare(ctx, dig, rootfs); err != nil {
 		return nil, nil, fmt.Errorf("rootfs: %w", err)
 	}
-	uid, gid, err := resolveUser(rootfs, cfg.User)
+	user := cfg.User
+	if spec.User != "" {
+		user = spec.User
+	}
+	uid, gid, err := resolveUser(rootfs, user)
 	if err != nil {
 		return nil, nil, err
 	}
 	var mounts []runtime.Mount
+	materialMounts, err := e.prepareMaterial(ctx, in, uid, gid)
+	if err != nil {
+		return nil, nil, err
+	}
+	mounts = append(mounts, materialMounts...)
 	for _, v := range spec.Volumes {
 		gen, moved := a.VolumeGenerations[v.Name]
 		if moved {
@@ -471,6 +515,22 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 		}
 		mounts = append(mounts, volume.BindMount(vp, v.MountPath, false))
 	}
+	fileMounts, err := e.writeFiles(dir, spec.Files)
+	if err != nil {
+		return nil, nil, fmt.Errorf("files: %w", err)
+	}
+	mounts = append(mounts, fileMounts...)
+	var hooks []runtime.Hook
+	if e.cfg.Net != nil {
+		att, err := e.cfg.Net.Attach(id, a.Box, dir)
+		if err != nil {
+			return nil, nil, fmt.Errorf("network: %w", err)
+		}
+		hooks = append(hooks, runtime.Hook{Path: att.HookArgs[0], Args: att.HookArgs})
+		mounts = append(mounts, runtime.Mount{Destination: "/etc/resolv.conf", Type: "bind", Source: att.ResolvConf,
+			Options: []string{"bind", "ro", "nosuid", "nodev", "noexec"}})
+		e.set(in, func(st *agent.ExecStatus) { st.IP = att.IP.Addr().String() })
+	}
 	res, err := limits(a)
 	if err != nil {
 		return nil, nil, err
@@ -479,11 +539,21 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if len(hostname) > 63 {
 		hostname = hostname[:63]
 	}
+	env := withPath(mergeEnv(cfg.Env, spec.Env))
+	if len(spec.SecretEnvFrom) > 0 {
+		mount, err := e.prepareSecretEnv(ctx, in, env)
+		if err != nil {
+			return nil, nil, err
+		}
+		mounts = append(mounts, mount)
+		args = append([]string{mount.Destination, secretenv.Command}, args...)
+	}
 	s, err := runtime.BuildSpec(runtime.Options{
-		ID: id, RootfsPath: rootfs, Args: args, Env: withPath(cfg.Env), Cwd: cfg.WorkingDir,
+		ID: id, RootfsPath: rootfs, Args: args, Env: env, Cwd: cfg.WorkingDir,
 		Hostname: hostname, UID: uid, GID: gid,
 		MemoryBytes: res.mem, MilliCPU: res.cpu, PidsLimit: res.pids,
 		CgroupsPath: e.cfg.CgroupParent + "/" + id, UserNS: e.cfg.UserNS, Mounts: mounts,
+		CreateRuntime: hooks,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -496,7 +566,12 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if err != nil {
 		return nil, nil, err
 	}
-	cmd := e.cfg.Runtime.RunCommand(id, bundle)
+	var cmd *exec.Cmd
+	if in.envPipe != nil {
+		cmd = e.cfg.Runtime.(envRuntime).RunCommandWithFD(id, bundle, in.envPipe.read)
+	} else {
+		cmd = e.cfg.Runtime.RunCommand(id, bundle)
+	}
 	cmd.Stdout, cmd.Stderr = logs.Stdout(), logs.Stderr()
 	return cmd, logs, nil
 }
@@ -506,11 +581,33 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 // non-root workload can write it); without one, it belongs to (mapped) root.
 func (e *Executor) ensureVolume(ctx context.Context, name, rootfs, mountPath string) error {
 	if e.cfg.Volumes.Exists(name) {
+		v, err := e.cfg.Volumes.Get(name)
+		if err != nil {
+			return fmt.Errorf("volume %s: %w", name, err)
+		}
+		if !v.Unprepared {
+			return nil
+		}
+		// Created ahead of time (kt volume create), before the image
+		// was known: give it the image's ownership now, on first mount.
+		if err := e.prepareVolume(name, rootfs, mountPath); err != nil {
+			return err
+		}
+		if err := e.cfg.Volumes.MarkPrepared(name); err != nil {
+			return fmt.Errorf("volume %s: %w", name, err)
+		}
 		return nil
 	}
 	if _, err := e.cfg.Volumes.Create(ctx, name, e.cfg.Node); err != nil {
 		return fmt.Errorf("create volume %s: %w", name, err)
 	}
+	return e.prepareVolume(name, rootfs, mountPath)
+}
+
+// prepareVolume gives a new, empty volume the owner and mode of the image's
+// mount path (or the container's root when the image lacks it), so an
+// image that runs as a non-root user can write to it.
+func (e *Executor) prepareVolume(name, rootfs, mountPath string) error {
 	path := e.cfg.Volumes.Path(name)
 	mode := os.FileMode(0o755)
 	uid, gid := 0, 0
@@ -538,6 +635,36 @@ func (e *Executor) ensureVolume(ctx context.Context, name, rootfs, mountPath str
 // workloads run in a user namespace: runc sets up the rootfs and bind mounts
 // as the namespace's root, an unprivileged host UID, which must be able to
 // reach them. Listing stays limited to the agent.
+// writeFiles writes the workload's configuration files under the instance
+// directory and returns their read-only bind mounts.
+func (e *Executor) writeFiles(dir string, files []manifest.File) ([]runtime.Mount, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	fdir := filepath.Join(dir, "files")
+	if err := os.RemoveAll(fdir); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(fdir, 0o711); err != nil {
+		return nil, err
+	}
+	if err := e.traversable(fdir); err != nil {
+		return nil, err
+	}
+	mounts := make([]runtime.Mount, 0, len(files))
+	for i, f := range files {
+		src := filepath.Join(fdir, strconv.Itoa(i))
+		// World-readable: the container's user maps to an unprivileged host
+		// ID, and the content is configuration, not a secret.
+		if err := os.WriteFile(src, []byte(f.Content), 0o444); err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, runtime.Mount{Destination: f.Path, Type: "bind", Source: src,
+			Options: []string{"bind", "ro", "nosuid", "nodev", "noexec"}})
+	}
+	return mounts, nil
+}
+
 func (e *Executor) traversable(dirs ...string) error {
 	if e.cfg.UserNS == nil {
 		return nil
@@ -596,6 +723,46 @@ func limits(a master.Assignment) (resources, error) {
 		r.pids = l.PIDs
 	}
 	return r, nil
+}
+
+// processArgs is the process's argv: the workload's command replaces the
+// image's ENTRYPOINT (and then drops its CMD), its args replace the CMD.
+func processArgs(entrypoint, cmd, command, args []string) []string {
+	if len(command) > 0 {
+		entrypoint, cmd = command, nil
+	}
+	if len(args) > 0 {
+		cmd = args
+	}
+	return append(append([]string{}, entrypoint...), cmd...)
+}
+
+// mergeEnv applies the workload's variables over the image's: a name set in
+// both takes the workload's value, in the image's position.
+func mergeEnv(image []string, workload []manifest.EnvVar) []string {
+	if len(workload) == 0 {
+		return image
+	}
+	set := map[string]string{}
+	for _, e := range workload {
+		set[e.Name] = e.Value
+	}
+	out := make([]string, 0, len(image)+len(workload))
+	for _, kv := range image {
+		name, _, _ := strings.Cut(kv, "=")
+		if v, ok := set[name]; ok {
+			out = append(out, name+"="+v)
+			delete(set, name)
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, e := range workload {
+		if _, ok := set[e.Name]; ok {
+			out = append(out, e.Name+"="+e.Value)
+		}
+	}
+	return out
 }
 
 func withPath(env []string) []string {

@@ -1,7 +1,7 @@
 // Package logship ships buffered instance logs to Grafana Loki. It attaches the
 // standard Kontiner label set, batches entries into Loki's push format, and
 // retries entries when Loki is unreachable. The local log buffer remains
-// the source of truth for replay and `kontiner logs`.
+// the source of truth for replay and `kt logs`.
 package logship
 
 import (

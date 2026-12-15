@@ -1,0 +1,27 @@
+[Unit]
+Description=Kontiner control plane
+Wants=network-online.target
+Wants=kontiner-master-worker.service
+After=network-online.target
+PartOf=kontiner-control-plane.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=kontiner-master
+Group=kontiner-master
+StateDirectory=kontiner-master
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+Environment=KONTINER_MASTER_DATA_DIR=/var/lib/kontiner-master
+Environment=KONTINER_MASTER_LISTEN=127.0.0.1:8443
+Environment=KONTINER_MASTER_ADVERTISE=localhost,127.0.0.1
+EnvironmentFile=-/etc/kontiner/master.env
+ExecStart=/usr/local/bin/kt master serve --systemd --data-dir ${KONTINER_MASTER_DATA_DIR} --listen ${KONTINER_MASTER_LISTEN} --advertise ${KONTINER_MASTER_ADVERTISE}
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

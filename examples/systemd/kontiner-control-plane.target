@@ -1,0 +1,6 @@
+[Unit]
+Description=Kontiner master and dedicated system worker
+Wants=kontiner-master.service kontiner-master-worker.service
+
+[Install]
+WantedBy=multi-user.target

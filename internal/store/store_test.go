@@ -3,18 +3,96 @@ package store
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"testing"
 )
 
-func TestCreateOnly(t *testing.T) {
-	kv := NewMemKV()
+// kvSuite is what every KV must do the same way; it runs against each
+// implementation.
+var kvSuite = map[string]func(*testing.T, KV){
+	"CreateOnly":             testCreateOnly,
+	"CASUpdate":              testCASUpdate,
+	"GetMissingAndDelete":    testGetMissingAndDelete,
+	"ListPrefixAndValueCopy": testListPrefixAndValueCopy,
+	"ConcurrentCAS":          testConcurrentCAS,
+	"DeleteSemantics":        testDeleteSemantics,
+	"ListAll":                testListAll,
+}
+
+func TestMemKV(t *testing.T) {
+	for name, f := range kvSuite {
+		t.Run(name, func(t *testing.T) { f(t, NewMemKV()) })
+	}
+}
+
+func TestFileKV(t *testing.T) {
+	for name, f := range kvSuite {
+		t.Run(name, func(t *testing.T) {
+			kv, err := OpenFileKV(filepath.Join(t.TempDir(), "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer kv.Close()
+			f(t, kv)
+		})
+	}
+}
+
+func TestEtcdKV(t *testing.T) {
+	for name, f := range kvSuite {
+		t.Run(name, func(t *testing.T) { f(t, openTestEtcd(t, t.TempDir())) })
+	}
+}
+
+// openTestEtcd starts an embedded etcd in dir, closed when the test ends.
+func openTestEtcd(t *testing.T, dir string) *EtcdKV {
+	t.Helper()
+	kv, err := OpenEtcd(EtcdOptions{Dir: filepath.Join(dir, "etcd")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { kv.Close() })
+	return kv
+}
+
+// testDeleteSemantics pins Delete's contract: no check deletes or reports
+// ErrNotFound; a revision check on an absent key is a conflict.
+func testDeleteSemantics(t *testing.T, kv KV) {
+	if err := kv.Delete("gone", 0); !errors.Is(err, ErrNotFound) {
+		t.Errorf("delete absent, no check = %v, want ErrNotFound", err)
+	}
+	if err := kv.Delete("gone", 7); !errors.Is(err, ErrConflict) {
+		t.Errorf("delete absent, rev 7 = %v, want ErrConflict", err)
+	}
+	kv.Put("k", []byte("v"), -1)
+	if err := kv.Delete("k", -1); err != nil {
+		t.Errorf("delete, no check: %v", err)
+	}
+	// Put with a revision on an absent key conflicts too.
+	if _, err := kv.Put("k", []byte("v"), 3); !errors.Is(err, ErrConflict) {
+		t.Errorf("CAS on absent key = %v, want ErrConflict", err)
+	}
+}
+
+// testListAll lists every key with the empty prefix.
+func testListAll(t *testing.T, kv KV) {
+	for _, k := range []string{"a", "b/c", "zz"} {
+		kv.Put(k, []byte(k), -1)
+	}
+	all, err := kv.List("")
+	if err != nil || len(all) != 3 || string(all["b/c"].Value) != "b/c" {
+		t.Errorf("List(\"\") = %v, %v", all, err)
+	}
+}
+
+func testCreateOnly(t *testing.T, kv KV) {
 	rev, err := kv.Put("a", []byte("1"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rev != 1 {
-		t.Errorf("first rev = %d, want 1", rev)
+	if rev <= 0 {
+		t.Errorf("first rev = %d, want > 0", rev)
 	}
 	// Create-only again must conflict.
 	if _, err := kv.Put("a", []byte("2"), 0); !errors.Is(err, ErrConflict) {
@@ -22,8 +100,7 @@ func TestCreateOnly(t *testing.T) {
 	}
 }
 
-func TestCASUpdate(t *testing.T) {
-	kv := NewMemKV()
+func testCASUpdate(t *testing.T, kv KV) {
 	rev, _ := kv.Put("a", []byte("1"), 0)
 
 	// Correct revision succeeds and bumps the revision.
@@ -48,8 +125,7 @@ func TestCASUpdate(t *testing.T) {
 	}
 }
 
-func TestGetMissingAndDelete(t *testing.T) {
-	kv := NewMemKV()
+func testGetMissingAndDelete(t *testing.T, kv KV) {
 	if _, err := kv.Get("x"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Get missing = %v, want ErrNotFound", err)
 	}
@@ -65,8 +141,7 @@ func TestGetMissingAndDelete(t *testing.T) {
 	}
 }
 
-func TestListPrefixAndValueCopy(t *testing.T) {
-	kv := NewMemKV()
+func testListPrefixAndValueCopy(t *testing.T, kv KV) {
 	kv.Put("node/a", []byte("1"), 0)
 	kv.Put("node/b", []byte("2"), 0)
 	kv.Put("wl/c", []byte("3"), 0)
@@ -86,10 +161,9 @@ func TestListPrefixAndValueCopy(t *testing.T) {
 	}
 }
 
-// TestConcurrentCAS has many goroutines increment a counter via CAS with
+// testConcurrentCAS has many goroutines increment a counter via CAS with
 // retry; the final value must equal the number of successful writers.
-func TestConcurrentCAS(t *testing.T) {
-	kv := NewMemKV()
+func testConcurrentCAS(t *testing.T, kv KV) {
 	kv.Put("counter", []byte("0"), 0)
 
 	const n = 50

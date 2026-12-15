@@ -11,7 +11,7 @@ func TestRunNoArgsShowsUsage(t *testing.T) {
 	if code := Run(nil, &out, &errOut); code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
-	if !strings.Contains(out.String(), "kontiner worker preflight") {
+	if !strings.Contains(out.String(), "kt worker preflight") {
 		t.Errorf("usage missing preflight line:\n%s", out.String())
 	}
 }
