@@ -27,6 +27,10 @@ type AssignmentList struct {
 	Network *podnet.Plan `json:"network,omitempty"`
 	// Logs, when set, is where the worker ships every instance's logs.
 	Logs *LogSink `json:"logs,omitempty"`
+	// RestoreHold is set after a control-plane restore until the workers
+	// have confirmed their volume copies: do not start an instance with
+	// volumes that is not running yet, and delete no volume copy.
+	RestoreHold bool `json:"restoreHold,omitempty"`
 }
 
 // LogSink is the Loki the workers ship logs to: the monitoring Box's Loki
@@ -41,6 +45,12 @@ type InstanceReport struct {
 	FenceEpoch        uint64                  `json:"fenceEpoch"`
 	ControlPlaneEpoch int64                   `json:"controlPlaneEpoch"`
 	Instances         []master.InstanceStatus `json:"instances"`
+	// Unlisted are local instances the assignment list does not name that
+	// still run or hold volumes; Volumes are the volume copies on the node
+	// (nil: unknown). After a restore, a report with no Unlisted and known
+	// Volumes confirms the node to the restore hold.
+	Unlisted []string `json:"unlisted,omitempty"`
+	Volumes  []string `json:"volumes"`
 }
 
 // InstanceReportResult lists the instances the master rejected: the agent
@@ -74,7 +84,7 @@ func (s *Server) nodeAssignments(w http.ResponseWriter, r *http.Request, id Iden
 	if !ok {
 		return
 	}
-	items, err := s.M.NodeAssignments(id.Name)
+	items, held, err := s.M.HeldAssignments(id.Name)
 	if err != nil {
 		fromError(w, err)
 		return
@@ -92,7 +102,7 @@ func (s *Server) nodeAssignments(w http.ResponseWriter, r *http.Request, id Iden
 		fromError(w, err)
 		return
 	}
-	list := AssignmentList{FenceEpoch: epoch, ControlPlaneEpoch: s.controlPlaneEpoch(), Items: items, Volumes: vols, Network: &plan}
+	list := AssignmentList{FenceEpoch: epoch, ControlPlaneEpoch: s.controlPlaneEpoch(), Items: items, Volumes: vols, Network: &plan, RestoreHold: held}
 	if port, err := s.M.LokiNodePort(); err != nil {
 		fromError(w, err)
 		return
@@ -115,6 +125,10 @@ func (s *Server) reportInstances(w http.ResponseWriter, r *http.Request, id Iden
 	}
 	rejected, err := s.M.ReportInstances(id.Name, rep.FenceEpoch, rep.Instances, s.now())
 	if err != nil {
+		fromError(w, err)
+		return
+	}
+	if err := s.M.ConfirmAfterRestore(id.Name, rep.Unlisted, rep.Volumes, s.now()); err != nil {
 		fromError(w, err)
 		return
 	}

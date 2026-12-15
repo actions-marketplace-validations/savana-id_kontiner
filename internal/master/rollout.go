@@ -342,6 +342,9 @@ func (m *Master) reconcileCluster(now time.Time) error {
 	if err := m.collect(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := m.reconcileRestoreHold(); err != nil {
+		errs = append(errs, fmt.Errorf("restore hold: %w", err))
+	}
 	return errors.Join(errs...)
 }
 
@@ -695,7 +698,10 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 		case a.Stop:
 			stopping++
 		case currentFor(a, w) && a.APIAccess == (rec.Bundle.APIAccess != nil) &&
-			(len(a.Volumes) != 0 || nodes[a.Node].SystemWorker == systemOnly):
+			(len(a.Volumes) != 0 || (nodes[a.Node].SystemWorker == systemOnly && !evicting(nodes[a.Node]))):
+			// A stateless instance on a draining or fenced node is replaced
+			// elsewhere like an outdated one; one with volumes stays with
+			// its data.
 			cur = append(cur, a)
 		default:
 			old = append(old, a)
@@ -745,6 +751,12 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 	}
 
 	if len(w.Spec.Volumes) > 0 {
+		for _, a := range cur {
+			if evicting(nodes[a.Node]) {
+				mem.Reason += fmt.Sprintf("; instance %s stays on %s: %s", a.InstanceID, a.Node, BlockedByVolumes)
+				break
+			}
+		}
 		// Single writer: the old instance must be proven gone first.
 		for _, a := range old {
 			if err := stop(a); err != nil {
@@ -817,6 +829,14 @@ func (m *Master) place(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], c
 			return mem, "", true, nil
 		}
 		return mem, "", false, nil
+	}
+	if len(w.Spec.Volumes) > 0 {
+		if held, err := m.RestoreHoldActive(); err != nil {
+			return mem, "", false, err
+		} else if held {
+			mem.Reason += "; held after a control-plane restore until the workers confirm which volume copies they hold (kt restore status)"
+			return mem, "", false, nil
+		}
 	}
 	req, err := request(w.Spec)
 	if err != nil {

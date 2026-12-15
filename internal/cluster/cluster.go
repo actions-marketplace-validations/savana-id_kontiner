@@ -90,6 +90,24 @@ type Node struct {
 	Volumes      []string `json:"volumes,omitempty"` // named volumes present on this node
 	// StopProof is the evidence accepted at the last unfence.
 	StopProof *StopProof `json:"stopProof,omitempty"`
+	// Features are the protocol features the agent reported last (see
+	// FeatureRestoreHold).
+	Features []string `json:"features,omitempty"`
+}
+
+// FeatureRestoreHold is reported by an agent that honours the hold after a
+// control-plane restore: it does not start a held instance with volumes and
+// does not delete volume copies while the hold lasts.
+const FeatureRestoreHold = "restore-hold"
+
+// HasFeature reports whether the agent reported feature f.
+func (n Node) HasFeature(f string) bool {
+	for _, x := range n.Features {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }
 
 // StopProof is the stop evidence accepted when the node was last unfenced:
