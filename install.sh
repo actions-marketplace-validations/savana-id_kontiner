@@ -140,6 +140,25 @@ safe_dir() {
 	esac
 }
 
+# Give the user who ran sudo a copy of the admin credentials and a "master"
+# context in their own ~/.kontiner, so kt works for them without sudo. Files
+# are written as that user, never by root inside their home.
+user_context() {
+	user=${SUDO_USER:-}
+	[ -n "$user" ] && [ "$user" != root ] || return 1
+	home=$(getent passwd "$user" | cut -d: -f6)
+	[ -n "$home" ] && [ -d "$home" ] || return 1
+	creds=$home/.kontiner/credentials/master
+	runuser -u "$user" -- mkdir -p "$creds" && runuser -u "$user" -- chmod 0700 "$home/.kontiner" "$home/.kontiner/credentials" "$creds" || return 1
+	for f in ca.crt client.crt client.key; do
+		# shellcheck disable=SC2016
+		runuser -u "$user" -- sh -c 'umask 077 && cat > "$1.tmp" && mv -f "$1.tmp" "$1"' sh "$creds/$f" < "$admin_dir/$f" || return 1
+	done
+	runuser -u "$user" -- env -u KONTINER_CONFIG HOME="$home" "$target" context add master \
+		--server "https://$address:$port" --credentials "$creds" --use >/dev/null || return 1
+	echo "kt install: added context master for $user (credentials in $creds); run kt get nodes"
+}
+
 read_join_token() (
 	[ -t 2 ] || exit 1
 	mode_before=$(stty -g </dev/tty) || exit 1
@@ -383,7 +402,9 @@ if [ "$mode" != cli ]; then
 		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" context add master \
 			--server "https://$address:$port" --credentials "$admin_dir" --use >/dev/null
 		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" get nodes >/dev/null
-		echo "kt install: to check nodes, run sudo env KONTINER_CONFIG=$config_dir/admin-context.json $target get nodes"
+		if ! user_context; then
+			echo "kt install: to check nodes, run sudo env KONTINER_CONFIG=$config_dir/admin-context.json $target get nodes"
+		fi
 		join=$(runuser -u kontiner-master -- "$target" node token create --ttl 1h --data-dir "$master_dir")
 		printf '%s\n' "$join" | sed -n '1,2p'
 	else

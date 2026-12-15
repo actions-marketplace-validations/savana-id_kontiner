@@ -143,6 +143,18 @@ for unit in $units; do
 done
 systemctl daemon-reload
 systemctl reset-failed $units >/dev/null 2>&1 || true
+# On purge, drop the "master" context install.sh added for the user who ran
+# sudo, while kt is still here to do it (as that user, in their own config).
+user=${SUDO_USER:-} user_home= user_creds=
+if [ -n "$purge" ] && [ -n "$user" ] && [ "$user" != root ] && command -v getent >/dev/null 2>&1; then
+	user_home=$(getent passwd "$user" | cut -d: -f6)
+	[ -z "$user_home" ] || user_creds=$user_home/.kontiner/credentials/master
+	if [ -n "$user_creds" ] && [ -x "$bin" ] && [ -f "$user_home/.kontiner/config.json" ] &&
+		grep -q "$user_creds" "$user_home/.kontiner/config.json" 2>/dev/null; then
+		runuser -u "$user" -- env -u KONTINER_CONFIG HOME="$user_home" "$bin" context remove master >/dev/null 2>&1 &&
+			say "removed context master for $user" || true
+	fi
+fi
 if [ -e "$bin" ]; then
 	rm -f "$bin"
 	say "removed $bin"
@@ -184,6 +196,15 @@ purge_dir() {
 	fi
 }
 for dir in "$system_worker_dir" "$worker_dir" "$master_dir"; do purge_dir "$dir"; done
+
+# The credentials install.sh copied for the user who ran sudo.
+if [ -n "$user_creds" ]; then
+	creds=$user_creds
+	if [ -d "$creds" ] && [ ! -L "$creds" ]; then
+		rm -rf "$creds"
+		say "removed $creds"
+	fi
+fi
 
 rm -rf "$config_dir"
 say "removed $config_dir"

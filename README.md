@@ -40,10 +40,13 @@ bila host tidak punya disk Btrfs. Untuk instalasi tanpa terminal, teruskan token
 `KONTINER_JOIN_TOKEN`. Menjalankan ulang installer worker memakai identitas
 yang sudah tersimpan. [Panduan worker](docs/setup-worker.md#instal-worker-node)
 
-Dari host master, verifikasi bahwa kedua node mencapai status `Ready`:
+Installer yang dijalankan lewat `sudo` juga menambahkan context `master` untuk
+user tersebut (kredensial di `~/.kontiner/credentials/master`), sehingga `kt`
+bisa dipakai tanpa `sudo`. Dari host master, verifikasi bahwa kedua node
+mencapai status `Ready`:
 
 ```sh
-sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
+kt get nodes
 ```
 
 Kelola layanan dari host masing-masing. Panduan master dan worker juga memuat
@@ -99,7 +102,8 @@ spec:
 ```
 
 Gunakan context demo atau context operator untuk menjalankan perintah berikut.
-Untuk memakai context admin yang dibuat installer, awali perintah `kt` dengan
+Installer sudah menambahkan context `master` untuk user yang menjalankan `sudo`.
+Sebagai root, awali perintah `kt` dengan
 `sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json`.
 
 ```sh
@@ -160,7 +164,8 @@ systemd, serta `/usr/local/bin/kt`. Data dan `/etc/kontiner` tetap ada sehingga
 installer bisa memasang ulang dengan CA, data etcd, identitas worker, dan volume
 yang sama. Tambahkan `--purge` untuk juga menghapus direktori data (termasuk
 semua volume), image Btrfs dari `--btrfs-image` beserta entri fstab-nya,
-`/etc/kontiner`, dan user `kontiner-master`. Skrip meminta konfirmasi; tanpa
+`/etc/kontiner`, user `kontiner-master`, serta context `master` dan
+kredensialnya milik user yang menjalankan `sudo`. Skrip meminta konfirmasi; tanpa
 terminal, pakai `--purge --yes`. Penghapusan ini tidak bisa dibatalkan.
 
 ## Instal binary CLI saja
