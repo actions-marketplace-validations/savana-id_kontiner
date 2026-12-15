@@ -164,4 +164,98 @@ out=$(install --version v0.5.0 --bin-dir "$work/opt/bin" 2>&1) || fail "--bin-di
 "$sh_bin" "$root/install.sh" --help | grep -q "Usage: install.sh" || fail "--help"
 pass "--bin-dir and --help"
 
+# Exercise host setup without installing services or requiring root or Btrfs.
+# The download, version check, checksums and file writes still run normally.
+fixture=$rel/v0.6.0
+mkdir -p "$fixture" "$work/host-tools"
+cp examples/systemd/*.service examples/systemd/*.target "$fixture/"
+cat > "$fixture/kt-linux-$host" <<'KT'
+#!/bin/sh
+set -eu
+case "$*" in
+version) echo 0.6.0; exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$HOST_LOG"
+case "$1 $2" in
+'worker preflight') ;;
+'node join')
+	[ -n "${KONTINER_JOIN_TOKEN:-}" ]
+	[ "$3" = --data-dir ]
+	printf '{"nodeName":"worker-a"}\n' > "$4/cluster.json"
+	;;
+'master user')
+	for arg; do out=$arg; done
+	mkdir -p "$out"
+	for f in ca.crt client.crt client.key; do printf 'test\n' > "$out/$f"; done
+	;;
+'context add') printf 'test\n' > "$KONTINER_CONFIG" ;;
+'get nodes') [ -s "$KONTINER_CONFIG" ] ;;
+'node token') printf 'enrollment token (valid 1h): test-token\ncluster CA: test-fingerprint\n' ;;
+*) exit 1 ;;
+esac
+KT
+(cd "$fixture" && sha256sum "kt-linux-$host" kontiner-*.service kontiner-control-plane.target > SHA256SUMS)
+cat > "$work/host-tools/id" <<'ID'
+#!/bin/sh
+echo 0
+ID
+cat > "$work/host-tools/getent" <<'GETENT'
+#!/bin/sh
+exit 0
+GETENT
+cat > "$work/host-tools/runuser" <<'RUNUSER'
+#!/bin/sh
+shift 3
+exec "$@"
+RUNUSER
+cat > "$work/host-tools/systemctl" <<'SYSTEMCTL'
+#!/bin/sh
+printf '%s\n' "$*" >> "$HOST_LOG"
+case "$*" in
+'is-active --quiet kontiner-master.service'|'is-active --quiet kontiner-master-worker.service')
+	grep -q '^restart kontiner-control-plane.target$' "$HOST_LOG" ;;
+'is-active --quiet kontiner-worker.service') grep -q '^restart kontiner-worker.service$' "$HOST_LOG" ;;
+is-enabled*) exit 1 ;;
+daemon-reload|enable*|restart*) ;;
+*) exit 1 ;;
+esac
+SYSTEMCTL
+chmod 0755 "$work/host-tools/"*
+
+setup_host() {
+	# Relocate paths in the test copy only; service mode installs to fixed paths.
+	sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|/usr/local/bin|$host_dir/bin|g" \
+		"$root/install.sh" > "$host_dir/install.sh"
+	env PATH="$work/host-tools:$PATH" HOST_LOG="$host_dir/calls" CURL_CA_BUNDLE="$work/ca.pem" \
+		KONTINER_RELEASES_URL="$releases" "$sh_bin" "$host_dir/install.sh" --version v0.6.0 "$@"
+}
+
+host_dir=$work/host-master
+mkdir -p "$host_dir"
+out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$host_dir/data" 2>&1) || fail "master setup: $out"
+grep -q 'KONTINER_MASTER_LISTEN=10.0.0.5:8443' "$host_dir/config/master.env" || fail "master bind address"
+grep -q 'KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:8443' "$host_dir/config/master-worker.env" || fail "system worker server URL"
+grep -q '^restart kontiner-control-plane.target$' "$host_dir/calls" || fail "master target not started"
+[ -f "$host_dir/units/kontiner-control-plane.target" ] && [ -f "$host_dir/config/admin-context.json" ] || fail "incomplete master install"
+echo "$out" | grep -q '^cluster CA: test-fingerprint$' || fail "master did not print join information"
+pass 'master setup configured the target, admin context, and worker enrollment'
+
+host_dir=$work/host-worker
+mkdir -p "$host_dir"
+out=$(KONTINER_JOIN_TOKEN=test-secret setup_host worker --server https://10.0.0.5:8443 \
+	--ca-sha256 sha256:test-fingerprint --name worker-a --worker-data-dir "$host_dir/data" 2>&1) || fail "worker setup: $out"
+grep -q '^restart kontiner-worker.service$' "$host_dir/calls" || fail "worker service not started"
+grep -q "^RequiresMountsFor=$host_dir/data$" "$host_dir/units/kontiner-worker.service.d/20-kontiner-data-dir.conf" || fail "missing worker mount dependency"
+out=$(setup_host worker 2>&1) || fail "worker upgrade: $out"
+[ "$(grep -c '^node join ' "$host_dir/calls")" = 1 ] || fail "worker upgrade tried to enroll again"
+! grep -R test-secret "$host_dir/config" "$host_dir/units" "$host_dir/calls" || fail "worker token persisted"
+printf '\ntampered\n' >> "$fixture/kontiner-worker.service"
+before=$(grep -E '^(daemon-reload|enable |restart )' "$host_dir/calls")
+before_files=$(sha256sum "$host_dir/bin/kt" "$host_dir/units/kontiner-worker.service")
+if out=$(setup_host worker 2>&1); then fail 'accepted a tampered unit'; fi
+echo "$out" | grep -q 'checksum mismatch for kontiner-worker.service' || fail "tampered unit: $out"
+[ "$(grep -E '^(daemon-reload|enable |restart )' "$host_dir/calls")" = "$before" ] || fail "tampered unit changed services"
+[ "$(sha256sum "$host_dir/bin/kt" "$host_dir/units/kontiner-worker.service")" = "$before_files" ] || fail "tampered unit replaced installed files"
+pass 'worker setup reused enrollment, preserved its mount, and refused a tampered unit'
+
 echo "install.sh: all checks passed with $sh_bin"

@@ -11,7 +11,35 @@ Secara default, etcd berjalan di proses master dan menyimpan data di `<data-dir>
 - Btrfs dan dependensi [worker](setup-worker.md#prasyarat) pada host master untuk worker sistem.
 - Nama DNS/alamat stabil untuk endpoint API.
 
+## Instal master
+
+Ganti `vX.Y.Z` dengan tag rilis yang menyediakan installer layanan dan
+`10.0.0.5` dengan alamat IPv4 host master yang bisa dijangkau worker.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- master --version vX.Y.Z --address 10.0.0.5
+```
+
+Installer memverifikasi binary dan unit systemd dari tag yang sama, menjalankan
+preflight worker sistem, lalu menyalakan `kontiner-control-plane.target`. Master
+menginisialisasi CA dan etcd di `/var/lib/kontiner-master`. Instalasi ini otomatis
+menjalankan `master-worker-node` pada host master untuk monitoring, operator Vault,
+dan Box sistem lainnya. Worker sistem menyimpan datanya di
+`/var/lib/kontiner-system-worker` secara default. Jika Btrfs
+dipasang di tempat lain, tambahkan `--worker-data-dir /mnt/btrfs/kontiner-system-worker`.
+
+Installer juga mencetak satu token enrollment serta fingerprint CA untuk
+[worker node](setup-worker.md#instal-worker-node).
+Context admin disimpan di `/etc/kontiner/admin-context.json`, dengan kredensial
+di `/etc/kontiner/admin`. Periksa node dari host master:
+
+```sh
+sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
+```
+
 ## Jalankan master sebagai layanan systemd
+
+Bagian ini menjelaskan pemasangan unit dari checkout dan migrasi dari proses manual.
 
 Pasang `kt` di `/usr/local/bin/kt`, lalu jalankan dari root repositori. Unit memakai akun layanan `kontiner-master`. systemd menyiapkan direktori privat `/var/lib/kontiner-master` untuk state, dan `kt master serve` menginisialisasi CA serta etcd pada start pertama.
 
@@ -57,7 +85,7 @@ sudo journalctl -u kontiner-master -n 50 --no-pager
 
 Gunakan `sudo systemctl restart kontiner-control-plane.target` untuk
 merestart master dan worker sistem bersama, atau `sudo systemctl stop
-kontiner-control-plane.target` untuk menghentikan keduanya. Worker aplikasi tetap
+kontiner-control-plane.target` untuk menghentikan keduanya. Worker node tetap
 dikelola oleh `kontiner-worker.service` di host masing-masing. Jika hanya master
 yang perlu direstart, gunakan `sudo systemctl restart kontiner-master`.
 
@@ -77,7 +105,11 @@ Controller Box berjalan di proses yang sama. `--controller-workers` (default 8) 
 
 ## Terbitkan identitas dan token worker
 
-Jalankan dari host master. Sesuaikan `master_dir` dengan konfigurasi unit. Contoh ini menyerahkan direktori kredensial operator kepada pengguna terminal saat ini.
+Installer sudah membuat satu identitas admin dan menerbitkan satu token join.
+Jalankan perintah di bawah dari host master untuk membuat identitas operator
+tambahan atau menerbitkan token baru. Sesuaikan `master_dir` dengan konfigurasi
+unit. Contoh ini menyerahkan direktori kredensial operator kepada pengguna
+terminal saat ini.
 
 ```sh
 master_dir=/var/lib/kontiner-master
@@ -109,7 +141,7 @@ Demo gabungan pada satu host memakai worker bersama dengan `SYSTEM_WORKER=0`.
 Skrip memakai kembali identitas di `WORKER_DIR` saat melanjutkan demo. Untuk
 mencoba mode lain tanpa menghapus state lama, pilih `DEMO_DIR` dan `WORKER_DIR`
 baru setelah menghentikan demo lama. Untuk tata letak dengan worker sistem dan
-worker aplikasi yang terpisah, jalankan [worker aplikasi](setup-worker.md) di
+worker node yang terpisah, jalankan [worker node](setup-worker.md) di
 host lain.
 
 ## Backup dan pemulihan

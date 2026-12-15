@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag vMAJOR.MINOR.PATCH (or vX.Y.Z-rc.N for a pre-release) to publish
-# kt-linux-*, kontiner-deploy-linux-* (amd64, arm64), and SHA256SUMS to GitHub
+# kt-linux-*, kontiner-deploy-linux-* (amd64, arm64), systemd units and SHA256SUMS to GitHub
 # Releases. install.sh is fetched from GitHub Raw at the same tag.
 # Only full semver tags: moving action tags such as v1 never start a release.
 on:
@@ -43,6 +43,10 @@ jobs:
             dist/kt-linux-arm64
             dist/kontiner-deploy-linux-amd64
             dist/kontiner-deploy-linux-arm64
+            dist/kontiner-master.service
+            dist/kontiner-master-worker.service
+            dist/kontiner-worker.service
+            dist/kontiner-control-plane.target
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,13 +55,16 @@ jobs:
           pre=
           case "$TAG" in *-*) pre=--prerelease ;; esac
           gh release create "$TAG" dist/kt-linux-amd64 dist/kt-linux-arm64 \
-            dist/kontiner-deploy-linux-amd64 dist/kontiner-deploy-linux-arm64 dist/SHA256SUMS \
+            dist/kontiner-deploy-linux-amd64 dist/kontiner-deploy-linux-arm64 \
+            dist/kontiner-*.service dist/kontiner-control-plane.target dist/SHA256SUMS \
             --verify-tag $pre --title "Kontiner $TAG" \
             --notes "Install or upgrade the CLI (Linux amd64/arm64):
 
           \`\`\`sh
           curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh | sh -s -- --version ${TAG}
           \`\`\`
+
+          See [master installation](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#instal-master) for systemd hosts. The master installer also sets up the dedicated system worker on that host.
 
           Verify manually: \`sha256sum -c SHA256SUMS --ignore-missing\`."
 

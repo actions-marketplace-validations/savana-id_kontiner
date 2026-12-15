@@ -174,7 +174,7 @@ func startEmbedded(dir string) (*embed.Etcd, error) {
 	cfg.TickMs, cfg.ElectionMs = 10, 100
 	// Keep 10 minutes of history; older revisions are compacted.
 	cfg.AutoCompactionMode, cfg.AutoCompactionRetention = "periodic", "10m"
-	cfg.MaxRequestBytes = 8 << 20 // a Box revision holds its whole manifest
+	cfg.MaxRequestBytes = 8 << 20              // a Box revision holds its whole manifest
 	peer, _ := url.Parse("http://127.0.0.1:1") // advertised for membership, never listened on
 	client := url.URL{Scheme: "unix", Host: sock}
 	cfg.ListenPeerUrls, cfg.AdvertisePeerUrls = nil, []url.URL{*peer}
