@@ -216,7 +216,7 @@ case "$*" in
 	grep -q '^restart kontiner-control-plane.target$' "$HOST_LOG" ;;
 'is-active --quiet kontiner-worker.service') grep -q '^restart kontiner-worker.service$' "$HOST_LOG" ;;
 is-enabled*) exit 1 ;;
-daemon-reload|enable*|restart*) ;;
+daemon-reload|enable*|restart*|disable*|stop*|reset-failed*) ;;
 *) exit 1 ;;
 esac
 SYSTEMCTL
@@ -237,6 +237,38 @@ cat > "$work/host-tools/mount" <<'MOUNT'
 printf 'mount %s\n' "$*" >> "$HOST_LOG"
 : > "$1/.fake-btrfs"
 MOUNT
+# Uninstall stand-ins: nothing here may touch the real host.
+cat > "$work/host-tools/umount" <<'UMOUNT'
+#!/bin/sh
+printf 'umount %s\n' "$*" >> "$HOST_LOG"
+rm -f "$1/.fake-btrfs"
+UMOUNT
+cat > "$work/host-tools/mountpoint" <<'MOUNTPOINT'
+#!/bin/sh
+for dir; do :; done
+[ -e "$dir/.fake-btrfs" ]
+MOUNTPOINT
+cat > "$work/host-tools/runc" <<'RUNC'
+#!/bin/sh
+root=$2
+case $3 in
+list) for c in "$root"/c-*; do [ -e "$c" ] && basename "$c"; done; exit 0 ;;
+delete) printf 'runc delete %s\n' "$5" >> "$HOST_LOG"; rm -f "$root/$5" ;;
+*) exit 1 ;;
+esac
+RUNC
+cat > "$work/host-tools/nft" <<'NFT'
+#!/bin/sh
+case $1 in list) exit 0 ;; delete) printf 'nft %s\n' "$*" >> "$HOST_LOG" ;; *) exit 1 ;; esac
+NFT
+cat > "$work/host-tools/ip" <<'IP'
+#!/bin/sh
+case "$*" in 'link show kontiner0') exit 0 ;; 'link delete kontiner0') printf 'ip %s\n' "$*" >> "$HOST_LOG" ;; *) exit 1 ;; esac
+IP
+for tool in userdel groupdel; do
+	printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >> "$HOST_LOG"\n' "$tool" > "$work/host-tools/$tool"
+done
+printf '#!/bin/sh\nexit 1\n' > "$work/host-tools/btrfs"
 chmod 0755 "$work/host-tools/"*
 
 setup_host() {
@@ -298,5 +330,35 @@ rm "$data/.fake-btrfs"
 out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1) || fail "btrfs remount: $out"
 [ "$(grep -c '^mkfs.btrfs ' "$host_dir/calls")" = 1 ] && [ "$(grep -c "$data.img" "$host_dir/fstab")" = 1 ] || fail 'remount reformatted or duplicated fstab'
 pass '--btrfs-image formats once, adds one fstab entry, mounts, and refuses non-empty directories'
+
+# Uninstall the master from the --btrfs-image host above.
+uninstall_host() {
+	sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|^fstab=/etc/fstab$|fstab=$host_dir/fstab|; s|^cgroup_root=/sys/fs/cgroup$|cgroup_root=$host_dir/cgroup|; s|/usr/local/bin|$host_dir/bin|g; s|/var/lib/kontiner|$host_dir/var-kontiner|g" \
+		"$root/uninstall.sh" > "$host_dir/uninstall.sh"
+	env PATH="$work/host-tools:$PATH" HOST_LOG="$host_dir/calls" "$sh_bin" "$host_dir/uninstall.sh" "$@" </dev/null
+}
+mkdir -p "$data/runc" "$data/bootstrap/runc" "$host_dir/cgroup/kontiner/c-1" "$host_dir/cgroup/kontiner-bootstrap/c-2"
+: > "$data/runc/c-1"
+: > "$data/bootstrap/runc/c-2"
+: > "$data/volume-data"
+out=$(uninstall_host 2>&1) || fail "uninstall: $out"
+grep -q '^disable --now kontiner-master.service$' "$host_dir/calls" || fail "master not disabled: $(cat "$host_dir/calls")"
+grep -q '^runc delete c-1$' "$host_dir/calls" && grep -q '^runc delete c-2$' "$host_dir/calls" || fail 'containers not removed'
+[ ! -e "$host_dir/cgroup/kontiner" ] && [ ! -e "$host_dir/cgroup/kontiner-bootstrap" ] || fail 'cgroups left'
+grep -q '^nft delete table inet kontiner$' "$host_dir/calls" && grep -q '^nft delete table bridge kontiner$' "$host_dir/calls" &&
+	grep -q '^ip link delete kontiner0$' "$host_dir/calls" || fail 'network not removed'
+[ -z "$(ls -A "$host_dir/units")" ] && [ ! -e "$host_dir/bin/kt" ] || fail "units or binary left: $(ls -R "$host_dir/units")"
+[ -e "$data/volume-data" ] && [ -e "$data.img" ] && [ -f "$host_dir/config/master.env" ] || fail 'default uninstall removed data'
+if out=$(uninstall_host --purge 2>&1); then fail 'purged without confirmation'; fi
+echo "$out" | grep -q 'rerun with --yes' || fail "purge confirmation: $out"
+[ -e "$data/volume-data" ] || fail 'unconfirmed purge removed data'
+mkdir -p "$host_dir/var-kontiner-master"
+out=$(uninstall_host --purge --yes 2>&1) || fail "purge: $out"
+grep -q "^umount $data$" "$host_dir/calls" || fail 'image not unmounted'
+[ ! -e "$data" ] && [ ! -e "$data.img" ] && [ ! -e "$host_dir/config" ] && [ ! -e "$host_dir/var-kontiner-master" ] || fail "purge left data: $out"
+[ "$(cat "$host_dir/fstab")" = '# keep me' ] || fail "fstab after purge: $(cat "$host_dir/fstab")"
+grep -q '^userdel kontiner-master$' "$host_dir/calls" || fail 'user not removed'
+out=$(uninstall_host --purge --yes 2>&1) || fail "second purge: $out"
+pass 'uninstall.sh stops containers, removes services and network, keeps data by default, and --purge removes data, image, and fstab entry'
 
 echo "install.sh: all checks passed with $sh_bin"

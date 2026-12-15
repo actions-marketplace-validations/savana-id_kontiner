@@ -145,6 +145,24 @@ Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples), termasu
 
 Contoh: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt delete bx shop`. Identitas deployer (CI) hanya melihat resource milik Box yang boleh ia pakai.
 
+## Uninstall
+
+Dari host master atau worker, jalankan `uninstall.sh`. Untuk worker yang
+tergabung di cluster, jalankan `kt node drain NODE` dari master lebih dulu.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/uninstall.sh | sudo sh -s --
+```
+
+Secara default, skrip ini menghentikan dan menonaktifkan service, menghapus
+container yang tersisa, bridge `kontiner0` dan tabel nft `kontiner`, unit
+systemd, serta `/usr/local/bin/kt`. Data dan `/etc/kontiner` tetap ada sehingga
+installer bisa memasang ulang dengan CA, data etcd, identitas worker, dan volume
+yang sama. Tambahkan `--purge` untuk juga menghapus direktori data (termasuk
+semua volume), image Btrfs dari `--btrfs-image` beserta entri fstab-nya,
+`/etc/kontiner`, dan user `kontiner-master`. Skrip meminta konfirmasi; tanpa
+terminal, pakai `--purge --yes`. Penghapusan ini tidak bisa dibatalkan.
+
 ## Instal binary CLI saja
 
 Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Memasang rilis terbaru:
