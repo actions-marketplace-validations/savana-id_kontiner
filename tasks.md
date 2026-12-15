@@ -7,18 +7,18 @@ Referensi arsitektur: [DESIGN.md](DESIGN.md). Centang pekerjaan setelah kriteria
 - [x] **KON-0.1** Simpan desain dan backlog MVP.
 - [x] **KON-0.2** Buat repositori privat `savana-id/kontiner` dan push commit awal ke `main`.
 - [x] **KON-0.3** Siapkan modul Go dan entry point CLI. Verifikasi build dan bantuan CLI.
-- [ ] **KON-0.4** Tambahkan pemeriksaan format, vet, dan build di CI (token GitHub memerlukan scope `workflow`).
+- [x] **KON-0.4** Tambahkan pemeriksaan format, vet, dan build di CI (token GitHub memerlukan scope `workflow`).
 - [ ] **KON-0.5** Sediakan instalasi CLI Linux amd64/arm64 tanpa Go. Publikasikan binary bertag dan checksum SHA-256 sebagai aset GitHub Releases. Sediakan `install.sh` yang bisa diunduh tanpa token melalui curl dari GitHub Raw pada tag rilis, memilih arsitektur, memverifikasi checksum sebelum mengganti binary, dan memasang ke `~/.local/bin` secara default. Uji instalasi bersih tanpa login GitHub, upgrade, checksum salah, dan `kt version`.
 
 ## KON-1 · Runtime satu worker
 
 - [x] **KON-1.1** Buat preflight Linux untuk systemd, cgroup v2, runc, Btrfs, dan jaringan.
-- [ ] **KON-1.2** Sediakan provisioning worker: pasang dependensi (runc, Btrfs, systemd), jalankan preflight, dan start agent untuk menjalankan workload secara standalone (tanpa master).
-- [ ] **KON-1.3** Jalankan registry privat sebagai container OCI dengan hak push CI dan hak pull worker; sediakan image cache lokal untuk bootstrap dependensi fondasi tanpa registry.
-- [ ] **KON-1.4** Tarik image OCI berdasarkan digest dan siapkan rootfs yang dapat dibuang.
-- [ ] **KON-1.5** Jalankan proses dengan namespace, pembatas resource, dan konfigurasi keamanan default.
-- [ ] **KON-1.6** Buat volume bernama, mount ke workload, dan pertahankan data saat restart membuat instance baru.
-- [ ] **KON-1.7** Laporkan readiness, exit status, event, dan log. Uji cleanup setelah agent atau proses gagal.
+- [x] **KON-1.2** Sediakan provisioning worker: pasang dependensi (runc, Btrfs, systemd), jalankan preflight, dan start agent untuk menjalankan workload secara standalone (tanpa master).
+- [x] **KON-1.3** Jalankan registry privat sebagai container OCI dengan hak push CI dan hak pull worker; sediakan image cache lokal untuk bootstrap dependensi fondasi tanpa registry.
+- [x] **KON-1.4** Tarik image OCI berdasarkan digest dan siapkan rootfs yang dapat dibuang.
+- [x] **KON-1.5** Jalankan proses dengan namespace, pembatas resource, dan konfigurasi keamanan default.
+- [x] **KON-1.6** Buat volume bernama, mount ke workload, dan pertahankan data saat restart membuat instance baru.
+- [x] **KON-1.7** Laporkan readiness, exit status, event, dan log. Uji cleanup setelah agent atau proses gagal.
 
 ## KON-2 · Master, worker, dan pemindahan volume
 
@@ -80,13 +80,13 @@ Referensi arsitektur: [DESIGN.md](DESIGN.md). Centang pekerjaan setelah kriteria
 ## Hasil validasi 14 Desember 2026
 
 - **KON-0.1–0.3, KON-1.1.** Desain dan backlog ada di riwayat `main`. Repositori `savana-id/kontiner` kini publik. Build, bantuan CLI, dan preflight lulus. Preflight memberi peringatan Btrfs karena direktori data default belum dibuat pada host uji.
+- **KON-0.4.** Run CI GitHub 49293678507 (commit a8f06c6) lulus: gofmt, vet, test, build, serta uji installer amd64 dan arm64. Tindak lanjut: cakupan gofmt belum mencakup `sdk`.
+- **KON-1.2–1.7.** Uji smoke runc nyata di data dir Btrfs (root, runc 1.5.3, cgroup v2) lulus 14 Desember 2026, diulang setelah perbaikan pull bersamaan: `TestRuncSmoke`, `TestStandaloneSmoke`, `TestRegistrySmoke`, `TestLifecycleSmoke`. Mencakup workload tanpa master, registry bootstrap dengan push/pull terpisah, pull berdasarkan digest dengan staging dan commit atomik, isolasi dan limit, volume tetap ada setelah instance diganti, readiness, exit status, log, dan cleanup setelah kegagalan maupun restart agent.
 - **KON-4.3.** Uji lokal dengan Loki dan Grafana dalam kontainer terisolasi mengonfirmasi query historis `kt logs` dengan filter instance, dashboard log yang diprovision dengan datasource Loki, serta pembacaan log lokal melalui `--local-dir` setelah Loki dihentikan. Retensi dan kebijakan secret tercantum di [panduan observability](docs/observability.md).
 
 | Tiket terbuka | Bukti yang masih kurang atau pengujian yang gagal |
 | --- | --- |
-| KON-0.4–0.5 | Workflow dan installer ada; uji installer lokal lulus. GitHub belum memiliki run Actions atau rilis publik untuk menguji instalasi dari GitHub Raw pada amd64 dan arm64. |
-| KON-1.2–1.3, KON-1.5–1.7 | Uji smoke runc nyata di data dir Btrfs lulus 14 Desember 2026 (`TestRuncSmoke`, `TestStandaloneSmoke`, `TestRegistrySmoke`, `TestLifecycleSmoke`): workload tanpa master, registry bootstrap dengan push/pull terpisah, isolasi dan limit, volume tetap ada setelah instance diganti, readiness, exit status, log, dan cleanup setelah kegagalan maupun restart agent. Diajukan DONE di need-review.md. |
-| KON-1.4 | Pull dari registry HTTPS berdasarkan digest, impor offline, dan siklus rootfs lulus pada tes paket dan uji smoke runc nyata (diulang 14 Desember 2026 setelah perbaikan). Pull bersamaan untuk digest yang sama memakai staging masing-masing dan commit atomik, sehingga pull yang gagal tidak menghapus cache pull lain. Diajukan DONE di need-review.md. |
+| KON-0.5 | Installer ada; uji installer lokal dan di runner CI lulus. GitHub belum memiliki run Actions atau rilis publik untuk menguji instalasi dari GitHub Raw pada amd64 dan arm64. |
 | KON-2.1–2.3 | API mTLS dan join teruji dengan state berbasis file. Bootstrap dan backend etcd belum tersedia. Join belum menangani nama node yang valid tetapi membuat nama file pending melebihi batas filesystem, dan join bersamaan pada data dir yang sama belum diserialisasi. |
 | KON-2.4 | Tes yang ada mencakup operasi asinkron, progress, dan retry biasa. Balapan retry dengan request lain yang memakai key sama untuk Box berbeda (ID operasi yang kemudian hilang) sudah diperbaiki dan diuji deterministik; menunggu review. Reservasi multi-target untuk move dan fase Aborting/Aborted ada di KON-2.5. |
 | KON-2.5 | Tahap 1 selesai dan diuji: rekonsiliasi move terputus, penempatan dan mount hanya pada pemilik dan generasi terkini, reservasi workload + semua volume dengan pemulihan reservasi parsial, serta abort sebelum commit (Aborting/Aborted). Belum: replikasi Btrfs nyata antar-host, commit multi-volume dalam satu transaksi, API/CLI move, rekonsiliasi dari agent, dan uji dua worker. |
