@@ -40,7 +40,7 @@ flowchart LR
 | Master | Autentikasi, validasi manifest, penjadwalan, rekonsiliasi, autoscaling, koordinasi operasi, dan publikasi konfigurasi rute. |
 | etcd | Menyimpan desired state, revisi, penempatan, kepemilikan volume, status operasi, dan versi rute. Observasi yang berubah cepat diringkas agar tidak membebani etcd. |
 | Worker | Menjalankan runtime, mengatur cgroup dan jaringan, menarik image, memasang volume, menjalankan init, dan melaporkan status, metrik, serta endpoint. |
-| Worker ingress | Mengelola konfigurasi NGINX, TLS, dan trafik langsung ke worker aplikasi. Peran ingress dapat digabung dengan worker aplikasi pada cluster awal. |
+| Worker ingress | Mengelola konfigurasi NGINX, TLS, dan trafik langsung ke worker node. Peran ingress dapat digabung dengan worker node pada cluster awal. |
 | External Secret Operator Vault | Plugin opsional yang berjalan sebagai Box sistem. Membaca Vault KV v2 dan menyinkronkan Secret melalui API Kontiner. |
 | Registry, penyimpanan backup, dan stack observability | Layanan infrastruktur dengan data dan prosedur startup mandiri agar cluster dapat dipulihkan dari kondisi kosong. Prometheus menyimpan metrik, Grafana Loki menyimpan log, dan Grafana menyajikan dashboard bawaan, masing-masing dengan retensi mandiri. |
 

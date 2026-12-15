@@ -32,6 +32,13 @@ assignment baru.
    versi minor tetap berjalan.
 3. **Worker, satu node setiap kali.** Ulangi untuk tiap worker.
 
+Untuk host yang dipasang dengan installer layanan, jalankan ulang
+`install.sh master` dengan tag baru dan alamat yang sama. Perintah itu
+merestart bundle master dan worker sistem. Pada setiap host aplikasi, jalankan
+ulang `install.sh worker` dengan tag baru setelah node siap di-upgrade.
+Installer memakai identitas yang sudah tersimpan, sehingga token baru hanya
+diperlukan untuk worker yang belum join. [Instal master](../README.md#instal-master) · [Tambah worker node](../README.md#tambah-worker-node)
+
 ## Upgrade satu worker
 
 1. **Cek kapasitas pengganti.** Pastikan worker lain dapat menampung replika

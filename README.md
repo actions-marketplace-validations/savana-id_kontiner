@@ -4,80 +4,74 @@ Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md)
 
 ## Quick start
 
-Cluster minimal: satu master dan satu worker Linux. Rilis biner belum dipublikasikan, jadi bangun dari source (Go 1.26+):
+### Instal master
+
+Siapkan Linux dengan systemd, cgroup v2, `runc`, tooling jaringan, dan direktori
+worker di Btrfs. Ganti `vX.Y.Z` dengan tag rilis yang memuat installer layanan,
+dan `10.0.0.5` dengan IPv4 master yang bisa dijangkau worker.
+
+Instalasi master otomatis menjalankan `master-worker-node` di host yang sama.
+Node ini menangani Box sistem seperti monitoring dan operator Vault.
 
 ```sh
-git clone https://github.com/savana-id/kontiner.git && cd kontiner
-make build && sudo install bin/kt /usr/local/bin/
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- master --version vX.Y.Z --address 10.0.0.5
 ```
 
-Untuk demo satu mesin (master dan worker di host yang sama, port 9443), cukup:
+Installer mengaktifkan `kontiner-control-plane.target`, membuat context admin,
+dan mencetak token enrollment serta fingerprint CA. Direktori data worker sistem
+default adalah `/var/lib/kontiner-system-worker`. [Panduan master](docs/setup-master.md#instal-master)
+
+### Tambah worker node
+
+Tambahkan worker node di host terpisah untuk menjalankan workload aplikasi.
+Ganti `sha256:CA_FINGERPRINT` dengan fingerprint dari master dan tempel token
+saat diminta:
 
 ```sh
-scripts/setup-demo.sh up        # juga: status, down, purge; atur dengan PORT=, WORKER_DIR=, dst. (lihat kepala skrip)
-REDIS=1 scripts/setup-demo.sh up  # opsional: deploy Redis dan jalankan tur CLI
-POSTGRES=1 scripts/setup-demo.sh     # opsional: start demo, deploy dan uji PostgreSQL
-export KONTINER_CONFIG=~/kontiner-demo/config.json
-bin/kt get nodes
+curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- worker --version vX.Y.Z --server https://10.0.0.5:8443 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
 ```
 
-Untuk demo baru yang hanya memasang addon sistem, `MONITORING=1 VAULT_DEMO=1 scripts/setup-demo.sh up` otomatis memakai `master-worker-node`. Gunakan `SYSTEM_WORKER=1` untuk meminta worker sistem secara eksplisit. Demo Redis/PostgreSQL pada satu host memakai worker biasa. Unit systemd master dan worker sistem dijelaskan di [panduan host master](docs/setup-master.md#jalankan-master-sebagai-layanan-systemd).
+Direktori data worker node default adalah `/var/lib/kontiner`. Gunakan
+`--worker-data-dir` pada installer master atau worker jika Btrfs dipasang di
+jalur lain. Untuk instalasi tanpa terminal, teruskan token lewat environment
+`KONTINER_JOIN_TOKEN`. Menjalankan ulang installer worker memakai identitas
+yang sudah tersimpan. [Panduan worker](docs/setup-worker.md#instal-worker-node)
 
-### 1. Master dan worker sistem
-
-Siapkan akun layanan, direktori Btrfs untuk worker sistem, dan alamat API yang
-bisa dijangkau oleh worker dan Box operator. [Panduan setup master](docs/setup-master.md#jalankan-master-sebagai-layanan-systemd)
+Dari host master, verifikasi bahwa kedua node mencapai status `Ready`:
 
 ```sh
-sudo install -m 0644 examples/systemd/kontiner-master.service \
-  examples/systemd/kontiner-master-worker.service \
-  examples/systemd/kontiner-control-plane.target /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now kontiner-control-plane.target
+sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
 ```
 
-Target menyalakan master dan mendaftarkan `master-worker-node` secara otomatis.
-Node ini khusus Box sistem seperti monitoring dan operator Vault. Unit memakai
-`kt master serve --systemd` dan `kt worker run --systemd` untuk melaporkan bahwa
-proses masing-masing sudah siap.
+Kelola layanan dari host masing-masing. Panduan master dan worker juga memuat
+langkah pemasangan unit secara manual dari checkout repositori.
 
 ```sh
 sudo systemctl restart kontiner-control-plane.target  # master dan worker sistem
 sudo systemctl restart kontiner-master.service        # master saja
+sudo systemctl restart kontiner-worker.service        # dari host worker node
 sudo journalctl -u kontiner-master -u kontiner-master-worker -n 50 --no-pager
 ```
 
-Untuk menjalankan master secara manual, gunakan perintah berikut.
+### Demo satu host dari source
+
+Demo membangun `kt` dengan Go 1.26+ dan GNU Make serta menjalankan master di
+port 9443. Jalankan dari checkout repositori:
 
 ```sh
-kt master init --data-dir /var/lib/kontiner
-kt master serve --data-dir /var/lib/kontiner --listen :8443 \
-  --advertise master.lab.example,10.0.0.5 &
-kt master user create alice --role operator --data-dir /var/lib/kontiner --out ~/.kontiner/alice
-kt context add lab --server https://10.0.0.5:8443 --credentials ~/.kontiner/alice
-kt node token create --ttl 1h --data-dir /var/lib/kontiner   # mencetak perintah join siap salin
+git clone https://github.com/savana-id/kontiner.git && cd kontiner
+scripts/setup-demo.sh up            # juga: status, down, purge
+REDIS=1 scripts/setup-demo.sh up    # opsional: deploy Redis dan tur CLI
+POSTGRES=1 scripts/setup-demo.sh     # opsional: deploy dan uji PostgreSQL
+export KONTINER_CONFIG=~/kontiner-demo/config.json
+bin/kt get nodes
 ```
 
-### 2. Worker aplikasi
+Demo baru yang hanya mengaktifkan monitoring atau Vault memakai
+`master-worker-node`. Gunakan `SYSTEM_WORKER=1` untuk memilih mode itu secara
+eksplisit. Demo Redis/PostgreSQL satu host memakai worker biasa. [Pilihan demo](docs/setup-master.md#demo-satu-host)
 
-Worker aplikasi berjalan di host terpisah dan membutuhkan systemd, cgroup v2,
-`runc`, serta direktori data di Btrfs. Ambil token join dan fingerprint CA
-dari master, lalu jalankan di host worker. [Panduan setup worker](docs/setup-worker.md#jalankan-worker-sebagai-layanan-systemd)
-
-```sh
-sudo kt worker preflight
-sudo kt node join --server https://10.0.0.5:8443 \
-  --token "$TOKEN" --ca-sha256 "$CA_FINGERPRINT" --name worker-a
-sudo install -m 0644 examples/systemd/kontiner-worker.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now kontiner-worker.service
-```
-
-Di master, `kt get nodes` menampilkan `worker-a` dengan status `Ready` setelah
-heartbeat pertama. Gunakan `sudo systemctl restart kontiner-worker.service`
-di host worker untuk restart agent tersebut.
-
-### 3. Deploy
+### Deploy
 
 Image harus bisa ditarik worker dari registry HTTPS (lihat `kt registry init` di [setup worker](docs/setup-worker.md)).
 
@@ -100,6 +94,10 @@ spec:
     limits: { cpu: 250m, memory: 128Mi, pids: 64 }
   readiness: { path: /ready, port: 8080 }
 ```
+
+Gunakan context demo atau context operator untuk menjalankan perintah berikut.
+Untuk memakai context admin yang dibuat installer, awali perintah `kt` dengan
+`sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json`.
 
 ```sh
 kt apply -f hello.yaml --dry-run     # validasi saja
@@ -133,9 +131,10 @@ Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples), termasu
 
 Contoh: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt delete bx shop`. Identitas deployer (CI) hanya melihat resource milik Box yang boleh ia pakai.
 
-## Instal CLI
+## Instal binary CLI saja
 
-Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Setelah rilis pertama dipublikasikan. Ganti `vX.Y.Z` dengan [rilis](https://github.com/savana-id/kontiner/releases) yang diinginkan:
+Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Ganti `vX.Y.Z`
+dengan tag [rilis](https://github.com/savana-id/kontiner/releases) yang tersedia.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sh -s -- --version vX.Y.Z
