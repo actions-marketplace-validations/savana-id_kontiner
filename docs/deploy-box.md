@@ -222,14 +222,13 @@ Untuk menghapus data, hapus volume secara eksplisit: `kt volume delete notes-dat
 
 ## Deploy dari CI
 
-**Status**
-- Action composite `savana-id/kontiner/actions/kontiner-deploy` sudah ada.
-- Sudah diuji end-to-end terhadap master sungguhan dengan agent tersimulasi, memakai `scripts/test-action.sh` dan workflow `.github/workflows/action-e2e.yml`.
-- Belum diuji terhadap cluster nyata dan runner GitHub nyata, dan tag `v1` belum dirilis.
+Salin [workflow deploy](../examples/github-actions/deploy.yml) ke `.github/workflows/deploy.yml` di repo aplikasi. Simpan manifest Box di `deploy/box.yaml` dengan image yang sudah dipublikasikan ke registry yang dapat diakses node Kontiner. Setiap push ke `main` menjalankan deploy dan menunggu hasil rollout.
+
+Buat environment `production` di GitHub dan isi empat secret pada contoh di bawah. Untuk runner yang dikelola GitHub, `KONTINER_SERVER` harus berupa URL HTTPS yang dapat dijangkau dari runner. Untuk API internal, gunakan runner self-hosted yang dapat menjangkau API tersebut. Runner self-hosted juga dapat memakai input `context` yang sudah dikonfigurasi di host runner sebagai pengganti empat input koneksi.
 
 ```yaml
 - id: deploy
-  uses: savana-id/kontiner/actions/kontiner-deploy@v1
+  uses: savana-id/kontiner/actions/kontiner-deploy@v0.1.0
   with:
     kontiner-version: v0.1.0        # rilis Kontiner yang dijalankan, wajib eksplisit
     manifest: deploy/box.yaml
@@ -240,7 +239,7 @@ Untuk menghapus data, hapus volume secara eksplisit: `kt volume delete notes-dat
     timeout: 10m
 ```
 
-Contoh workflow lengkap ada di `examples/github-actions/deploy.yml`, dengan Box contoh `examples/github-actions/box.yaml`.
+Action diuji di runner GitHub terhadap master Kontiner dengan agent tersimulasi. Manifest untuk lab pengujian ada di [examples/github-actions/box.yaml](../examples/github-actions/box.yaml).
 
 Cara kerja action:
 1. Mengunduh `kt` dan `kontiner-deploy` untuk arsitektur runner (amd64 atau arm64) dari rilis `kontiner-version`.
@@ -284,11 +283,15 @@ kt master user create github-ci-hello --role deployer --box hello --valid-for 16
 
 Gunakan `concurrency` per Box di workflow. Dengan begitu push berikutnya menunggu, alih-alih gagal dengan kode 5 karena operasi lain masih berjalan.
 
-### Merilis action
+### Merilis action ke Marketplace
+
+Gunakan rilis `vX.Y.Z` yang memuat `action.yml` di root dan sudah lulus **Action e2e**. Di [GitHub Releases](https://github.com/savana-id/kontiner/releases), buka formulir rilis untuk tag tersebut, pilih **Publish this Action to the GitHub Marketplace**, lalu pilih kategori **Deployment**. Akun pemilik repo perlu menerima Marketplace Developer Agreement, dan publikasi memerlukan autentikasi dua faktor. [Dokumentasi GitHub Marketplace](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace)
+
+Setelah `v1` dipromosikan, pemanggilan action dari root memakai `uses: savana-id/kontiner@v1` dengan input yang sama seperti di atas. Gunakan SHA commit rilis sebagai ref untuk memin versi action secara tetap.
 
 - Tag rilis `vX.Y.Z` menerbitkan binary CLI dan `kontiner-deploy` beserta `SHA256SUMS` (`release.yml`).
 - Tag `v1` adalah tag bergerak untuk action. Tag ini tidak memicu rilis binary.
-- Tag `v1` dipindahkan dengan langkah rilis yang disengaja: jalankan workflow **Promote action tag** (`promote-action.yml`) dengan `release: vX.Y.Z`. Workflow itu butuh persetujuan environment `action-release`, lalu:
+- Konfigurasikan **Required reviewers** pada environment `action-release` di pengaturan repo sebelum promosi pertama. Kemudian jalankan **Promote action tag** (`promote-action.yml`) dengan `release: vX.Y.Z`. Setelah disetujui, workflow akan:
   - menolak pre-release,
   - memeriksa bahwa rilis punya kelima aset (dua `kt`, dua `kontiner-deploy`, `SHA256SUMS`),
   - memeriksa bahwa `action-e2e` hijau pada commit tag itu,
