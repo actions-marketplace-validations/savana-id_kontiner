@@ -13,11 +13,13 @@ Secara default, etcd berjalan di proses master dan menyimpan data di `<data-dir>
 
 ## Instal master
 
-Ganti `vX.Y.Z` dengan tag rilis yang menyediakan installer layanan dan
-`10.0.0.5` dengan alamat IPv4 host master yang bisa dijangkau worker.
+Perintah ini memasang rilis terbaru. Ganti `10.0.0.5` dengan alamat IPv4 host
+master yang bisa dijangkau worker. Untuk versi tertentu, pakai
+`https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh`
+dengan `--version vX.Y.Z`.
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/savana-id/kontiner/vX.Y.Z/install.sh | sudo sh -s -- master --version vX.Y.Z --address 10.0.0.5
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master --address 10.0.0.5
 ```
 
 Installer memverifikasi binary dan unit systemd dari tag yang sama, menjalankan
@@ -158,16 +160,23 @@ sudo systemctl stop kontiner-master
 sudo -u kontiner-master /usr/local/bin/kt master restore --data-dir /var/lib/kontiner-master \
   --from "$backup"
 sudo systemctl start kontiner-master
+kt restore status      # tahanan setelah restore (lihat di bawah)
 ```
 
 - Backup memverifikasi checksum dan ditulis dengan mode 0600.
 - Restore memverifikasi checksum sebelum mengganti state.
 - Restore selalu menaikkan epoch control plane di atas epoch snapshot maupun state yang diganti, sehingga assignment sebelum restore dapat dikenali sebagai usang.
 - Worker menerima epoch control plane bersama daftar assignment dan mengirimnya kembali di setiap heartbeat dan laporan instance. Setelah restore, laporan dengan epoch lama ditolak (409 `stale_epoch`). Worker lalu mengambil ulang daftar assignment dalam putaran sync yang sama: instance yang di-assign setelah backup dihentikan, instance dari state hasil restore dijalankan, dan laporan berikutnya kembali diterima. Log worker mencatat `control plane restored (epoch A -> B)`.
-- Agent versi lama belum mengirim epoch. Setelah restore, laporannya ditolak terus dan node tampil NotReady. Upgrade semua worker sebelum memakai restore.
+- **Pemeriksaan agent.** Sebelum mengganti state, restore memeriksa setiap worker yang tercatat di backup (yang pernah berjalan dan tidak fenced): versinya harus kompatibel dengan master, dan agent-nya harus mendukung tahanan restore (fitur `restore-hold`, dilaporkan agent di heartbeat). Bila tidak, restore ditolak dengan daftar node-nya. Upgrade worker itu, atau hentikan dan fence, lalu ulangi; `--force` melewati pemeriksaan bila operator sudah memastikannya. Selama tahanan, master tidak mengirim assignment bervolume ke agent tanpa fitur itu.
+- **Tahanan setelah restore.** State hasil restore bisa lebih tua dari cluster: volume yang dipindah setelah backup tercatat di node lama, instance yang dibuat setelah backup tidak dikenal. Karena itu restore memasang tahanan. Selama tahanan:
+  - controller tidak menempatkan instance bervolume baru (alasan tampil di `kt describe box`);
+  - worker tidak menjalankan instance bervolume yang belum berjalan di sana, dan tidak menghapus salinan volume apa pun (pembersihan move ditunda);
+  - workload stateless berjalan seperti biasa.
+
+  Setiap worker mengonfirmasi setelah selaras: tidak ada lagi instance yang tidak tercantum di state hasil restore yang masih berjalan atau memegang volume, dan worker melaporkan salinan volume yang ia pegang. Tahanan lepas otomatis bila semua node yang tidak fenced sudah mengonfirmasi dan salinannya cocok dengan state hasil restore. `kt restore status` menampilkan node yang ditunggu dan konflik, misalnya salinan volume di dua node, atau salinan di node selain pemilik yang tercatat. Selesaikan konflik (pertahankan salinan terbaru, hapus yang lain), fence node yang sudah hilang agar tidak ditunggu, atau lepaskan dengan `kt restore release --force` setelah memeriksanya.
 - Simpan backup terpisah untuk CA (`master/pki`), token enrollment (`master/tokens.json`), dan kunci enkripsi Secret (`master/secrets.key`, bila ada).
 
-Jadwalkan backup etcd, Vault, dan registry secara terpisah. Uji restore control plane secara terisolasi: hentikan assignment lama dan rekonsiliasi kepemilikan volume aktual sebelum mengizinkan penempatan baru. Lihat bagian pemulihan di [DESIGN.md](../DESIGN.md).
+Jadwalkan backup etcd, Vault, dan registry secara terpisah. Uji restore control plane secara terisolasi. Lihat bagian pemulihan di [DESIGN.md](../DESIGN.md).
 
 ## HA (opsional)
 

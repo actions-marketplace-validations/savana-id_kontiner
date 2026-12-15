@@ -1,12 +1,20 @@
 name: Release
 
-# Push a tag vMAJOR.MINOR.PATCH (or vX.Y.Z-rc.N for a pre-release) to publish
-# kt-linux-*, kontiner-deploy-linux-* (amd64, arm64), systemd units and SHA256SUMS to GitHub
-# Releases. install.sh is fetched from GitHub Raw at the same tag.
+# Publishes kt-linux-*, kontiner-deploy-linux-* (amd64, arm64), systemd units,
+# install.sh and SHA256SUMS to GitHub Releases for a tag vMAJOR.MINOR.PATCH (or
+# vX.Y.Z-rc.N for a pre-release). Runs when such a tag is pushed by hand, and
+# is called by auto-release.yml, which tags every merge to main (a tag pushed
+# with the workflow token does not start other workflows).
 # Only full semver tags: moving action tags such as v1 never start a release.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag (already pushed)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -18,8 +26,12 @@ jobs:
       contents: write # create the release and upload assets
       id-token: write # sign build provenance
       attestations: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -30,7 +42,7 @@ jobs:
           go vet ./...
           go test ./...
       - name: Build artifacts
-        run: scripts/dist.sh "$GITHUB_REF_NAME" dist
+        run: scripts/dist.sh "$TAG" dist
       - name: Test install.sh against the artifacts (offline, no GitHub login)
         run: |
           scripts/test-install.sh sh
@@ -47,21 +59,21 @@ jobs:
             dist/kontiner-master-worker.service
             dist/kontiner-worker.service
             dist/kontiner-control-plane.target
+            install.sh
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
           pre=
           case "$TAG" in *-*) pre=--prerelease ;; esac
           gh release create "$TAG" dist/kt-linux-amd64 dist/kt-linux-arm64 \
             dist/kontiner-deploy-linux-amd64 dist/kontiner-deploy-linux-arm64 \
-            dist/kontiner-*.service dist/kontiner-control-plane.target dist/SHA256SUMS \
+            dist/kontiner-*.service dist/kontiner-control-plane.target dist/SHA256SUMS install.sh \
             --verify-tag $pre --title "Kontiner $TAG" \
             --notes "Install or upgrade the CLI (Linux amd64/arm64):
 
           \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh | sh -s -- --version ${TAG}
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --version ${TAG}
           \`\`\`
 
           See [master installation](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#instal-master) for systemd hosts. The master installer also sets up the dedicated system worker on that host.
@@ -70,7 +82,7 @@ jobs:
 
   verify:
     # Install the published release on real amd64 and arm64 runners, without
-    # a GitHub login, from install.sh at the same tag.
+    # a GitHub login, with the install.sh published in the same release.
     needs: release
     strategy:
       matrix:
@@ -79,11 +91,11 @@ jobs:
     steps:
       - name: Install without a GitHub login
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           home=$(mktemp -d)
           env -u GH_TOKEN -u GITHUB_TOKEN HOME="$home" \
-            sh -c "curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${TAG}/install.sh | sh -s -- --version ${TAG}"
+            sh -c "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --version ${TAG}"
           test "$("$home/.local/bin/kt" version)" = "${TAG#v}"
           echo "KONTINER_BIN=$home/.local/bin/kt" >> "$GITHUB_ENV"
       - name: Verify provenance of the installed binary

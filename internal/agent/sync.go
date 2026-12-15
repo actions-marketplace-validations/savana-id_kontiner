@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/savana-id/kontiner/internal/api"
+	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/master"
 	"github.com/savana-id/kontiner/internal/podnet"
@@ -118,7 +119,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	}
 	rep := api.StatusReport{
 		FenceEpoch: s.epoch, ControlPlaneEpoch: s.cpEpoch, AgentVersion: s.Version, Address: s.Address,
-		FreeDiskBytes: free, DiskPressure: pressure,
+		FreeDiskBytes: free, DiskPressure: pressure, Features: []string{cluster.FeatureRestoreHold},
 	}
 	if s.Volumes != nil {
 		names, err := s.Volumes.Names()
@@ -168,8 +169,22 @@ func (s *Syncer) Sync(ctx context.Context) error {
 			}
 		}
 	}
+	// After a control-plane restore the master holds workloads with
+	// volumes until every worker has confirmed its copies: start none that
+	// is not already running here.
+	local := map[string]bool{}
+	for _, st := range s.Exec.Instances() {
+		if !st.Phase.Terminal() {
+			local[st.InstanceID] = true
+		}
+	}
+	held := map[string]bool{}
 	for _, a := range list.Items {
 		listed[a.InstanceID] = a
+		if list.RestoreHold && !a.Stop && len(a.Volumes) > 0 && !local[a.InstanceID] {
+			held[a.InstanceID] = true
+			continue
+		}
 		if a.Stop {
 			if err := s.Exec.Stop(ctx, a.InstanceID); err != nil {
 				errs = append(errs, fmt.Sprintf("stop %s: %v", a.InstanceID, err))
@@ -193,14 +208,38 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	}
 
 	report := api.InstanceReport{FenceEpoch: s.epoch, ControlPlaneEpoch: s.cpEpoch, Instances: s.statuses(list.Items)}
+	for i := range report.Instances {
+		if held[report.Instances[i].InstanceID] {
+			report.Instances[i].Reason = "held after a control-plane restore"
+		}
+	}
+	// What still runs (or holds volumes) here without being listed, and the
+	// volume copies held: the master's restore hold waits for both.
+	for _, st := range s.Exec.Instances() {
+		if _, ok := listed[st.InstanceID]; !ok && !(st.Phase.Terminal() && st.VolumesUnmounted) {
+			report.Unlisted = append(report.Unlisted, st.InstanceID)
+		}
+	}
+	sort.Strings(report.Unlisted)
+	report.Volumes = []string{} // no volume store: no copies
+	if s.Volumes != nil {
+		names, err := s.Volumes.Names()
+		if err != nil {
+			report.Volumes = nil // unknown: confirms nothing
+			errs = append(errs, fmt.Sprintf("list volumes: %v", err))
+		} else {
+			report.Volumes = names
+		}
+	}
 	res, err := s.API.ReportInstances(ctx, report)
 	if Fenced(err) {
 		return s.fence(ctx)
 	}
 	if err != nil {
 		errs = append(errs, fmt.Sprintf("instance report: %v", err))
-	} else {
+	} else if !list.RestoreHold {
 		// Only in step with the master: its records decide what is deleted.
+		// During a restore hold the records may be older than the copies.
 		errs = append(errs, s.cleanupMoves(ctx)...)
 	}
 	for _, r := range res.Rejected {
