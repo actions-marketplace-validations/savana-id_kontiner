@@ -226,6 +226,20 @@ Ready-made example manifests are in [`scripts/samples/`](scripts/samples), inclu
 
 Examples: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt delete bx shop`. A deployer (CI) identity only sees resources of the Boxes it is allowed to use.
 
+Give a NAME to see one object (an ID for instances and operations), and
+`-o`/`--output` to choose `text`, `json`, or `yaml`. `kt describe KIND NAME`
+works for every kind: it shows the object's spec from the Box's desired
+revision, its live status, and, for workloads and nodes, their instances.
+When two Boxes use the same name, pick one with `--box`.
+
+```sh
+kt get svc web -o yaml           # one Service
+kt describe wl web               # spec, status, and instances of a Workload
+kt describe svc web --box shop -o json
+kt describe node worker-a        # node status and the instances on it
+kt describe inst shop-web-1a2b3c4d
+```
+
 ## Uninstall
 
 On the master or worker host, run `uninstall.sh`. For a worker that has joined
