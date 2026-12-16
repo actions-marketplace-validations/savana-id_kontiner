@@ -69,7 +69,7 @@ func (m *Master) PatchWorkload(box, workload string, patch []byte, ifRevision in
 	if err := manifest.Validate(&b); err != nil {
 		return ApplyResult{}, err
 	}
-	return m.ApplyBox(&b, idempotencyKey, caller)
+	return m.applyBox(&b, idempotencyKey, caller, false)
 }
 
 // mergePatch applies an RFC 7386 JSON merge patch: objects merge key by

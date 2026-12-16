@@ -129,9 +129,10 @@ disappears mid-scrape is skipped without failing the scrape. The master exposes
 HPA status: `kontiner_hpa_cpu_utilization_ratio`,
 `kontiner_hpa_target_cpu_utilization_ratio`, `kontiner_hpa_replicas`
 (`state=current|desired`), and `kontiner_hpa_pending_replicas` (replicas that
-cannot be placed). The agent's instance list and the master's scaling
-controller are not connected to the reconciler yet, so these series stay empty
-until that integration.
+cannot be placed), labeled `workload` as `BOX/WORKLOAD`. The worker's
+`/metrics` container series are not connected to the executor yet and stay
+empty; the HPA gets its CPU samples from the worker's instance reports
+instead (see below).
 
 ### CPU HPA
 
@@ -149,6 +150,35 @@ up, bounded by min/max, and unchanged within the tolerance (default 10%).
   window (default 5 minutes).
 - Min/max changes apply at once.
 - Desired replicas that cannot be placed are reported as pending capacity.
+
+How it runs: with each sync, the worker reports every running instance's CPU
+use (cores since its previous report, from the instance cgroup's
+`cpu.stat`). Every 15 seconds the master evaluates each `horizontal`
+workload from the samples reported within the heartbeat grace and, when the
+count should change, records it as a new Box revision (caller
+`system:autoscaler`), which only starts or stops instances. A Box with an
+operation in progress is skipped until it finishes. The workload needs
+`resources.requests.cpu`.
+
+Horizontal scaling is the default. A workload with no `scaling` section
+scales when it can: stateless (no volumes), with a CPU request, and at least
+one replica. Defaults: `minReplicas: 1`, `maxReplicas: 2` (or `replicas`
+when that is higher), `targetCPUUtilization: 0.7`. Setting only some of
+these (without `mode`) also selects horizontal scaling. Use
+`scaling: {mode: manual}` for a fixed count, as for a controller that must
+run as a single instance. Kontiner's Traefik ingress and the Vault secret
+operator are already set to `manual`.
+
+Applying the same manifest again keeps the autoscaled count (bounded by the
+new min/max). When you change `replicas` in the manifest, that count
+applies as given, and the autoscaler carries on from it.
+
+```yaml
+spec:
+  replicas: 2
+  resources: {requests: {cpu: 500m, memory: 128Mi}}
+  scaling: {minReplicas: 2, maxReplicas: 10}   # target 0.7 by default
+```
 
 ### Vertical recommendations and resize
 

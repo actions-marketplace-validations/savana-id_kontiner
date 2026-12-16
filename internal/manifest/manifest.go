@@ -136,12 +136,54 @@ type Init struct {
 	Timeout string   `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 }
 
-// Scaling selects one scaling mode.
+// Defaults of horizontal scaling.
+const (
+	DefaultMinReplicas          = 1
+	DefaultMaxReplicas          = 2
+	DefaultTargetCPUUtilization = 0.7
+)
+
+// Scaling selects one scaling mode. With no mode, a workload scales
+// horizontally by default (see WorkloadSpec.Autoscale).
 type Scaling struct {
 	Mode                 string  `yaml:"mode" json:"mode"` // manual, horizontal, verticalRecommend
 	MinReplicas          int     `yaml:"minReplicas,omitempty" json:"minReplicas,omitempty"`
 	MaxReplicas          int     `yaml:"maxReplicas,omitempty" json:"maxReplicas,omitempty"`
 	TargetCPUUtilization float64 `yaml:"targetCPUUtilization,omitempty" json:"targetCPUUtilization,omitempty"`
+}
+
+// Autoscale returns the workload's horizontal scaling with its defaults
+// filled in, and whether the workload scales horizontally.
+//
+// Mode horizontal scales; manual and verticalRecommend do not. With no mode,
+// a workload that sets minReplicas, maxReplicas, or targetCPUUtilization
+// scales, and so, by default, does one that can: stateless (no volumes),
+// with a CPU request, and at least one replica. Set mode manual to keep a
+// fixed count.
+//
+// Defaults: minReplicas 1, targetCPUUtilization 0.7, and maxReplicas 2, or
+// replicas or minReplicas when that is higher.
+func (s WorkloadSpec) Autoscale() (Scaling, bool) {
+	sc := s.Scaling
+	switch sc.Mode {
+	case "manual", "verticalRecommend":
+		return sc, false
+	case "":
+		if sc == (Scaling{}) && (len(s.Volumes) > 0 || s.Resources.Requests.CPU == "" || s.Replicas < 1) {
+			return sc, false
+		}
+	}
+	sc.Mode = "horizontal"
+	if sc.MinReplicas == 0 {
+		sc.MinReplicas = DefaultMinReplicas
+	}
+	if sc.MaxReplicas == 0 {
+		sc.MaxReplicas = max(DefaultMaxReplicas, sc.MinReplicas, s.Replicas)
+	}
+	if sc.TargetCPUUtilization == 0 {
+		sc.TargetCPUUtilization = DefaultTargetCPUUtilization
+	}
+	return sc, true
 }
 
 // Rollout bounds a stateless update. MaxSurge is how many instances may run
@@ -840,15 +882,22 @@ func checkWorkload(at string, s WorkloadSpec, members map[string]bool, p *proble
 		p.add(at, "rollout settings do not apply to a workload with volumes (it always stops the old instance first)")
 	}
 	switch s.Scaling.Mode {
-	case "", "manual", "verticalRecommend":
+	case "manual", "verticalRecommend":
 		if s.Scaling.MinReplicas != 0 || s.Scaling.MaxReplicas != 0 || s.Scaling.TargetCPUUtilization != 0 {
 			p.add(at, "minReplicas, maxReplicas, and targetCPUUtilization apply only to scaling mode horizontal")
 		}
-	case "horizontal":
-		spec := hpa.Spec{MinReplicas: s.Scaling.MinReplicas, MaxReplicas: s.Scaling.MaxReplicas,
-			TargetCPUUtilization: s.Scaling.TargetCPUUtilization}
+	case "", "horizontal":
+		// Without a mode or bounds, the default applies only where it can.
+		if s.Scaling == (Scaling{}) {
+			break
+		}
+		sc, _ := s.Autoscale()
+		spec := hpa.Spec{MinReplicas: sc.MinReplicas, MaxReplicas: sc.MaxReplicas, TargetCPUUtilization: sc.TargetCPUUtilization}
 		if err := spec.Validate(len(s.Volumes)); err != nil {
 			p.add(at, "scaling: %v", err)
+		}
+		if s.Resources.Requests.CPU == "" {
+			p.add(at, "scaling mode horizontal needs resources.requests.cpu (utilization is relative to it)")
 		}
 	default:
 		p.add(at, "scaling.mode must be manual, horizontal, or verticalRecommend")

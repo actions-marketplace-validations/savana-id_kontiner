@@ -41,8 +41,9 @@ type Master struct {
 	Operations *operation.Store
 	// KV is the control-plane store backing the registries above.
 	KV store.KV
-	// Autoscaler holds HPA evaluations for metrics. Nil until the scaling
-	// controller runs; metrics then omit HPA series.
+	// Autoscaler is the horizontal autoscaler's state; the Controller
+	// drives it (ScaleWorkloads) and metrics read it. Bootstrap creates it;
+	// nil disables autoscaling and the HPA series.
 	Autoscaler *hpa.Autoscaler
 	// Vertical holds the latest vertical recommendations for display. Nil
 	// until the recommendation controller runs.
@@ -323,6 +324,7 @@ func BootstrapWith(dataDir string, o StoreOptions) (*Master, error) {
 		KV:         kv,
 		CACreated:  created,
 		Version:    version.Version,
+		Autoscaler: hpa.New(),
 	}, nil
 }
 
