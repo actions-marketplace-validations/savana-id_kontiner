@@ -214,7 +214,7 @@ func (m *Master) PutSecret(box, name, writer string, update sdk.SecretUpdate) (s
 			if err = json.Unmarshal(it.Value, &cur); err != nil {
 				return sdk.SecretMetadata{}, err
 			}
-			if writer != "" && cur.Writer != writer {
+			if writer != "" && cur.Writer != writer && cur.Writer != SelfSignedWriter {
 				return sdk.SecretMetadata{}, fmt.Errorf("Secret is managed by another writer: %w", store.ErrConflict)
 			}
 			if writer != "" && cur.Source == update.Source && cur.SourceVersion >= update.SourceVersion {
@@ -236,25 +236,33 @@ func (m *Master) PutSecret(box, name, writer string, update sdk.SecretUpdate) (s
 		case !errors.Is(getErr, store.ErrNotFound):
 			return sdk.SecretMetadata{}, getErr
 		}
-		keys := make([]string, 0, len(update.Values))
-		for k := range update.Values {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		rec := storedSecret{SecretMetadata: sdk.SecretMetadata{Name: name, Keys: keys, Source: update.Source, SourceVersion: update.SourceVersion, UpdatedAt: time.Now().UTC()},
-			Writer: writer, Ciphertext: enc.Seal(nil, nil, data, []byte(key))}
-		body, err := json.Marshal(rec)
-		if err != nil {
-			return sdk.SecretMetadata{}, err
-		}
-		if _, err = m.KV.Put(key, body, rev); errors.Is(err, store.ErrConflict) {
+		meta, err := m.writeSecret(enc, key, name, writer, update, data, rev)
+		if errors.Is(err, store.ErrConflict) {
 			continue
-		} else if err != nil {
-			return sdk.SecretMetadata{}, err
 		}
-		return rec.SecretMetadata, nil
+		return meta, err
 	}
 	return sdk.SecretMetadata{}, store.ErrConflict
+}
+
+// writeSecret stores one encrypted Secret record at store revision rev (0:
+// create only).
+func (m *Master) writeSecret(enc cipher.AEAD, key, name, writer string, update sdk.SecretUpdate, data []byte, rev int64) (sdk.SecretMetadata, error) {
+	keys := make([]string, 0, len(update.Values))
+	for k := range update.Values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	rec := storedSecret{SecretMetadata: sdk.SecretMetadata{Name: name, Keys: keys, Source: update.Source, SourceVersion: update.SourceVersion, UpdatedAt: time.Now().UTC()},
+		Writer: writer, Ciphertext: enc.Seal(nil, nil, data, []byte(key))}
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return sdk.SecretMetadata{}, err
+	}
+	if _, err = m.KV.Put(key, body, rev); err != nil {
+		return sdk.SecretMetadata{}, err
+	}
+	return rec.SecretMetadata, nil
 }
 
 func (m *Master) DeleteSecret(box, name string) error {
