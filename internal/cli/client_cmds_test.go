@@ -430,6 +430,11 @@ func TestLogsFromWorker(t *testing.T) {
 	if code, out, _ := run("logs", "ins", id, "--limit", "1"); code != 0 || out != "2026-01-01T00:00:01.000Z stderr: oops\n" {
 		t.Errorf("instance: %d %q", code, out)
 	}
+	// A bare NAME that is no Box is tried as an instance ID, as kt get
+	// instances shows it.
+	if code, out, _ := run("logs", id, "--limit", "1"); code != 0 || out != "2026-01-01T00:00:01.000Z stderr: oops\n" {
+		t.Fatalf("logs ID: code %d, out %q", code, out)
+	}
 	if code, _, stderr := run("logs", "nope"); code != 1 || !strings.Contains(stderr, "box nope has no instances") {
 		t.Errorf("unknown box: %d %q", code, stderr)
 	}

@@ -46,22 +46,23 @@ func TestLogTarget(t *testing.T) {
 	for _, tc := range []struct {
 		args       string
 		kind, name string
+		bare       bool
 		rest       int
 	}{
-		{"redis", "box", "redis", 0},
-		{"redis --limit 5", "box", "redis", 2},
-		{"bx redis", "box", "redis", 0},
-		{"wk redis", "workload", "redis", 0},
-		{"workload redis", "workload", "redis", 0},
-		{"wl redis", "workload", "redis", 0},
-		{"ins redis-redis-1", "instance", "redis-redis-1", 0},
-		{"instance redis-redis-1 --since 5m", "instance", "redis-redis-1", 2},
-		{"wk --limit 5", "box", "wk", 2}, // a Box named wk
-		{"--local-dir /x", "", "", 2},
+		{"redis", "box", "redis", true, 0},
+		{"redis --limit 5", "box", "redis", true, 2},
+		{"bx redis", "box", "redis", false, 0},
+		{"wk redis", "workload", "redis", false, 0},
+		{"workload redis", "workload", "redis", false, 0},
+		{"wl redis", "workload", "redis", false, 0},
+		{"ins redis-redis-1", "instance", "redis-redis-1", false, 0},
+		{"instance redis-redis-1 --since 5m", "instance", "redis-redis-1", false, 2},
+		{"wk --limit 5", "box", "wk", true, 2}, // a Box named wk
+		{"--local-dir /x", "", "", false, 2},
 	} {
-		kind, name, rest := logTarget(strings.Fields(tc.args))
-		if kind != tc.kind || name != tc.name || len(rest) != tc.rest {
-			t.Errorf("%q: %s %s %v", tc.args, kind, name, rest)
+		kind, name, bare, rest := logTarget(strings.Fields(tc.args))
+		if kind != tc.kind || name != tc.name || bare != tc.bare || len(rest) != tc.rest {
+			t.Errorf("%q: %s %s %v %v", tc.args, kind, name, bare, rest)
 		}
 	}
 }
