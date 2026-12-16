@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -91,16 +92,19 @@ func (n *Network) Apply(ctx context.Context, p Plan) error {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	// A worker that cannot be routed (yet) must not leave this one without
+	// its firewall, DNS, and NodePorts: the host error is returned at the
+	// end, and the wiring is tried again with the next plan.
+	var hostErr error
 	if key := p.hostKey(); key != n.hostKey {
-		if err := applyHost(ctx, n.runner, p); err != nil {
-			return err
+		if hostErr = applyHost(ctx, n.runner, p); hostErr == nil {
+			n.hostKey = key
+			fmt.Fprintf(n.log, "network: subnet %s on %s, %d peer worker(s)\n", p.Subnet, Bridge, len(p.Peers))
 		}
-		n.hostKey = key
-		fmt.Fprintf(n.log, "network: subnet %s on %s, %d peer worker(s)\n", p.Subnet, Bridge, len(p.Peers))
 	}
 	n.plan = p
 	if err := n.syncFirewallLocked(ctx); err != nil {
-		return err
+		return errors.Join(hostErr, err)
 	}
 	gw := Gateway(subnet)
 	if gw != n.gateway || n.stopDNS == nil {
@@ -110,7 +114,7 @@ func (n *Network) Apply(ctx context.Context, p Plan) error {
 		}
 		conn, err := n.listenDNS(netip.AddrPortFrom(gw, 53).String())
 		if err != nil {
-			return fmt.Errorf("dns on %s: %w", gw, err)
+			return errors.Join(hostErr, fmt.Errorf("dns on %s: %w", gw, err))
 		}
 		dctx, cancel := context.WithCancel(n.ctx)
 		n.stopDNS, n.gateway = cancel, gw
@@ -120,7 +124,7 @@ func (n *Network) Apply(ctx context.Context, p Plan) error {
 			}
 		}()
 	}
-	return n.proxy.Sync(p.NodePorts)
+	return errors.Join(hostErr, n.proxy.Sync(p.NodePorts))
 }
 
 // boxes is the Box membership the firewall and DNS enforce: the master's
