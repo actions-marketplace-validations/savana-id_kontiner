@@ -29,7 +29,7 @@ Installer langsung menyiapkan semuanya sampai siap pakai:
   me-mount-nya. Ubah ukurannya dengan `--btrfs-image 50G`, matikan dengan
   `--no-btrfs-image`, atau pakai mount Btrfs sendiri dengan `--worker-data-dir DIR`.
 - Master API berjalan di `https://ALAMAT:9433` lewat `kontiner-control-plane.target`,
-  bersama `master-worker-node` untuk Box sistem (monitoring, operator Vault).
+  bersama `master-worker-node` untuk Box sistem (monitoring, Traefik, operator Vault).
 - User admin dibuat, dan user yang menjalankan `sudo` mendapat context `master`,
   sehingga `kt get nodes` langsung jalan tanpa `sudo`.
 - Di akhir, installer mencetak **perintah siap salin untuk memasang worker
@@ -162,6 +162,14 @@ kt secret set gitea credentials \
   --from-literal db_password=$(openssl rand -hex 24) \
   --from-literal secret_key=$(openssl rand -hex 32)
 kt apply -f box.yaml --wait          # lalu buka http://WORKER_IP:30300/
+```
+
+Untuk membuka aplikasi lewat hostname dan HTTPS, pasang Traefik sekali, lalu
+tambahkan Ingress ke Box. Satu Traefik di `master-worker-node` melayani semua
+Ingress di port 80/443 ([Ingress dan TLS](docs/networking.md#ingress-publik-dan-tls)):
+
+```sh
+kt setup traefik
 ```
 
 Tanpa master, worker juga bisa menjalankan Box dari berkas lokal: salin `hello.yaml` ke `/var/lib/kontiner/boxes/` lalu `sudo kt worker run` ([mode standalone](docs/setup-worker.md#mode-standalone-tanpa-master)).

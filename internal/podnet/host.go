@@ -61,6 +61,7 @@ type Firewall struct {
 	Subnet      string              // this worker's
 	Peers       []string            // other workers' addresses
 	Boxes       map[string][]string // Box -> its instances' addresses, cluster-wide
+	Ingress     *IngressAccess      // the ingress controller's way to the backends
 }
 
 // key identifies a firewall, so an unchanged one is not reloaded.
@@ -72,6 +73,8 @@ func (f Firewall) key() string { return Ruleset(f) }
 //   - an instance reaches only instances of its own Box: on this worker
 //     (the bridge table filters frames between bridge ports) and on others
 //     (the inet table filters routed packets);
+//   - the ingress controller's instances reach the Ingress backends, on
+//     their ports only (and the backends answer them);
 //   - other workers reach this worker's instances (NodePort proxy hops),
 //     directly or through the IP-in-IP tunnel, which accepts packets only
 //     from them;
@@ -95,6 +98,23 @@ func Ruleset(f Firewall) string {
 		ips = slices.Compact(ips)
 		fmt.Fprintf(&sets, "\tset box%d {\n\t\ttype ipv4_addr\n\t\tcomment \"box %s\"\n\t\telements = { %s }\n\t}\n", i, b, strings.Join(ips, ", "))
 		fmt.Fprintf(&sameBox, "\t\tip saddr @box%d ip daddr @box%d accept\n", i, i)
+	}
+	if in := f.Ingress; in != nil && len(in.Sources) > 0 && len(in.Backends) > 0 {
+		src := slices.Compact(slices.Sorted(slices.Values(in.Sources)))
+		var dst []string
+		for _, ep := range in.Backends {
+			if ap, err := netip.ParseAddrPort(ep); err == nil {
+				dst = append(dst, fmt.Sprintf("%s . %d", ap.Addr(), ap.Port()))
+			}
+		}
+		sort.Strings(dst)
+		dst = slices.Compact(dst)
+		if len(dst) > 0 {
+			fmt.Fprintf(&sets, "\tset ingress_src {\n\t\ttype ipv4_addr\n\t\tcomment \"ingress controller\"\n\t\telements = { %s }\n\t}\n", strings.Join(src, ", "))
+			fmt.Fprintf(&sets, "\tset ingress_dst {\n\t\ttype ipv4_addr . inet_service\n\t\tcomment \"ingress backends\"\n\t\telements = { %s }\n\t}\n", strings.Join(dst, ", "))
+			sameBox.WriteString("\t\tip saddr @ingress_src ip daddr . tcp dport @ingress_dst accept\n")
+			sameBox.WriteString("\t\tip saddr . tcp sport @ingress_dst ip daddr @ingress_src accept\n")
+		}
 	}
 	elements := ""
 	if len(peers) > 0 {

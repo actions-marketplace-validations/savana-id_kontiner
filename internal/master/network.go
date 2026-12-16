@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -134,7 +135,70 @@ func (m *Master) NetworkPlan(node string) (podnet.Plan, error) {
 		}
 	}
 	sort.Slice(p.NodePorts, func(i, j int) bool { return p.NodePorts[i].Port < p.NodePorts[j].Port })
+	if err := m.ingressPlan(&p, node, s); err != nil {
+		return p, err
+	}
 	return p, nil
+}
+
+// ingressPlan adds the ingress controller's part of node's plan: its
+// HostPorts, on the workers that run it, and its way through the firewall
+// to the Ingress backends, on every worker.
+func (m *Master) ingressPlan(p *podnet.Plan, node string, s snapshot) error {
+	i := slices.IndexFunc(s.boxes, func(r BoxRecord) bool { return r.Name == IngressBox })
+	if i < 0 {
+		return nil
+	}
+	rec := s.boxes[i]
+	here := false
+	var sources []string
+	for _, a := range s.all {
+		if a.Box != IngressBox || a.Workload != IngressWorkload {
+			continue
+		}
+		if ip := runningIP(a, s.nodes); ip != "" {
+			sources = append(sources, ip)
+		}
+		here = here || (a.Node == node && !a.Stop)
+	}
+	if here {
+		for _, sv := range rec.Bundle.Services {
+			if sv.Spec.Type != manifest.ServiceTypeHostPort {
+				continue
+			}
+			hp := podnet.NodePort{Port: sv.Spec.HostPort, Box: rec.Name, Service: sv.Name, Endpoints: []string{}, ProxyProtocol: true}
+			for _, a := range s.all {
+				if a.Box == rec.Name && a.Workload == sv.Spec.Workload && rec.current(a) {
+					if ip := instanceIP(a, s.nodes); ip != "" {
+						hp.Endpoints = append(hp.Endpoints, netip.AddrPortFrom(netip.MustParseAddr(ip), uint16(sv.Spec.TargetPort)).String())
+					}
+				}
+			}
+			sort.Strings(hp.Endpoints)
+			p.HostPorts = append(p.HostPorts, hp)
+		}
+		sort.Slice(p.HostPorts, func(i, j int) bool { return p.HostPorts[i].Port < p.HostPorts[j].Port })
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	routes, err := m.buildRoutes()
+	if err != nil {
+		return err
+	}
+	in := &podnet.IngressAccess{Sources: sources, Backends: []string{}}
+	for _, r := range routes {
+		for _, b := range r.Backends {
+			if ap, err := netip.ParseAddrPort(b.Address); err == nil && ap.Addr().Is4() {
+				in.Backends = append(in.Backends, b.Address)
+			}
+		}
+	}
+	sort.Strings(in.Sources)
+	sort.Strings(in.Backends)
+	in.Backends = slices.Compact(in.Backends)
+	p.Ingress = in
+	return nil
 }
 
 // instanceIP is the internal address of a ready, running instance that a

@@ -1,6 +1,6 @@
 # Jaringan dan Service
 
-**Status** — IP internal instance, DNS internal, dan Service NodePort sudah tersedia (✅, KON-3.4/3.5). NGINX Ingress dan DNS nama Service (`*.svc.kontiner.internal`) masih rancangan; lihat [DESIGN.md](../DESIGN.md).
+**Status** — IP internal instance, DNS internal, dan Service NodePort sudah tersedia (✅, KON-3.4/3.5). Ingress dilayani satu Traefik yang dipasang dengan `kt setup traefik` (lihat [Ingress](#ingress-publik-dan-tls)); belum diuji di cluster nyata. DNS nama Service (`*.svc.kontiner.internal`) masih rancangan; lihat [DESIGN.md](../DESIGN.md).
 
 ## IP internal instance
 
@@ -73,8 +73,8 @@ spec:
   targetPort: 3000
 ```
 
-- NGINX melakukan round-robin ke backend, lalu ke port aplikasi di container.
-- Hanya generasi instance terkini yang ready masuk ke backend. Tanpa backend ready, NGINX mengembalikan HTTP 503.
+- Traefik melakukan round-robin ke backend, lalu ke port aplikasi di container.
+- Hanya instance yang ready masuk ke backend. Tanpa backend ready, Traefik mengembalikan HTTP 503.
 - DNS privat mengarahkan `notes.svc.kontiner.internal` ke alamat ingress privat (rancangan).
 
 ## Service NodePort (akses dari luar cluster)
@@ -120,14 +120,41 @@ spec:
   host: notes.lab.example
   path: /
   service: notes
-  tlsRef: kv/ingress/notes
+  tlsRef: notes-tls
 ```
 
-`tlsRef` menunjuk Secret Kontiner milik Box yang berisi sertifikat dan kunci TLS. Jika sumbernya Vault, plugin menyinkronkan pasangan itu ke Secret store. Agent ingress membaca pasangan dari Secret Kontiner dan memantau masa berlaku sertifikat. Validasi konflik hostname/path dilakukan saat apply.
+### Memasang Traefik
 
-## Pembaruan NGINX
+Satu Traefik melayani **semua** Ingress dari semua Box. Pasang sekali dari mesin operator:
 
-Perubahan rute di-coalesce, divalidasi dengan `nginx -t`, lalu reload. Konfigurasi aktif dipertahankan bila pembaruan gagal. Untuk penghentian terencana, tunggu pengakuan ingress dan drain berbatas waktu; endpoint lama tidak dipakai ulang sampai proxy menariknya.
+```sh
+kt setup traefik                     # port host 80 dan 443
+kt setup traefik --http-port 8080 --https-port 8443
+kt setup traefik --print             # tampilkan manifest tanpa apply
+```
+
+- Traefik berjalan di Box sistem `traefik` (hanya operator), di `master-worker-node` bila cluster memilikinya.
+- Worker yang menjalankan Traefik membuka port HTTP dan HTTPS di alamatnya, lalu meneruskannya ke Traefik dengan header PROXY protocol, sehingga log Traefik mencatat alamat klien asli. Arahkan DNS setiap host Ingress ke alamat worker itu.
+- Traefik membaca rutenya dari master (`GET /api/v1/ingress/traefik`, provider HTTP Traefik, mTLS dengan identitas peran `ingress` yang hanya boleh membaca rute itu). Ingress baru, backend yang berubah, dan sertifikat baru berlaku tanpa restart, dalam beberapa detik.
+- Aman dijalankan ulang: identitas dan port dari instalasi sebelumnya dipertahankan, dan Box yang tidak berubah tidak me-restart apa pun. Bila API di context Anda memakai alamat loopback, berikan `--master-url https://ALAMAT:9433`.
+
+### TLS
+
+`tlsRef` adalah nama Secret Kontiner milik Box yang sama, berisi kunci `tls.crt` dan `tls.key` (PEM). Jika sumbernya Vault, plugin menyinkronkan pasangan itu ke Secret store.
+
+- Host dengan sertifikat dilayani di HTTPS, dan HTTP untuk host itu diarahkan (301) ke HTTPS.
+- Host tanpa `tlsRef` dilayani di HTTP saja.
+- Bila Secret belum ada atau tidak berisi kedua kunci, host tetap dilayani dengan sertifikat bawaan Traefik dan master mencatat alasannya di log.
+
+Validasi konflik hostname/path dilakukan saat apply.
+
+### Jalur trafik dan isolasi
+
+Box saling terisolasi di jaringan instance. Satu-satunya pengecualian adalah Traefik: firewall setiap worker mengizinkan instance Traefik membuka koneksi ke backend Ingress (IP:port instance di balik Service yang dirujuk Ingress), dan hanya ke port itu. Backend lain dan Service tanpa Ingress tetap tidak terjangkau dari Box `traefik`.
+
+### Pengakuan konfigurasi
+
+Setiap perubahan rute menaikkan nomor generasi. Agent di worker yang menjalankan Traefik membaca dari API Traefik generasi mana yang sudah aktif, lalu mengakuinya ke master. Rollout Box dengan Ingress baru `Succeeded` setelah generasi yang merutekan Ingress itu aktif di Traefik.
 
 ## Selama move
 
@@ -135,4 +162,4 @@ Alamat Service tetap stabil saat workload berpindah worker. Endpoint lama ditari
 
 ## HA ingress (opsional)
 
-Mulai dari satu NGINX. Untuk dua NGINX, gunakan floating IP atau load balancer eksternal yang memilih ingress sehat dengan konfigurasi terbaru. Versi awal mendukung HTTP(S).
+Versi ini menjalankan satu Traefik. Untuk dua Traefik nanti, keduanya membaca rute yang sama dari master, dan floating IP atau load balancer eksternal memilih yang sehat. Versi awal mendukung HTTP(S).

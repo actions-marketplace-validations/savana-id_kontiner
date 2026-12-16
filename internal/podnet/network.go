@@ -124,7 +124,7 @@ func (n *Network) Apply(ctx context.Context, p Plan) error {
 			}
 		}()
 	}
-	return errors.Join(hostErr, n.proxy.Sync(p.NodePorts))
+	return errors.Join(hostErr, n.proxy.Sync(append(append([]NodePort(nil), p.NodePorts...), p.HostPorts...)))
 }
 
 // boxes is the Box membership the firewall and DNS enforce: the master's
@@ -148,7 +148,7 @@ func (n *Network) syncFirewallLocked(ctx context.Context) error {
 		return nil
 	}
 	boxes := n.boxesLocked()
-	f := Firewall{ClusterCIDR: n.plan.ClusterCIDR, Subnet: n.plan.Subnet, Boxes: boxes}
+	f := Firewall{ClusterCIDR: n.plan.ClusterCIDR, Subnet: n.plan.Subnet, Boxes: boxes, Ingress: n.plan.Ingress}
 	for _, peer := range n.plan.Peers {
 		f.Peers = append(f.Peers, peer.Address)
 	}

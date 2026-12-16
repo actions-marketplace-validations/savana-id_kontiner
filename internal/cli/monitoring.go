@@ -30,11 +30,14 @@ const renewBefore = 30 * 24 * time.Hour
 
 func runSetup(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kt setup monitoring [flags] | kt setup PLUGIN [flags]")
+		fmt.Fprintln(stderr, "Usage: kt setup monitoring [flags] | kt setup traefik [flags] | kt setup PLUGIN [flags]")
 		return deploy.ExitInvalid
 	}
-	if args[0] == "monitoring" {
+	switch args[0] {
+	case "monitoring":
 		return runSetupMonitoring(args[1:], stdout, stderr)
+	case "traefik":
+		return runSetupTraefik(args[1:], stdout, stderr)
 	}
 	return runSetupPlugin(args[0], args[1:], stdout, stderr)
 }

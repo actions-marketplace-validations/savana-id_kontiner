@@ -63,6 +63,17 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 		writeErr(w, http.StatusForbidden, CodeForbidden, "only operators can grant Box API access to a non-system target")
 		return
 	}
+	if b.Box != master.IngressBox {
+		for _, sv := range b.Services {
+			if sv.Spec.Type == manifest.ServiceTypeHostPort {
+				var body InvalidManifest
+				body.Error.Code, body.Error.Message = CodeInvalid, "invalid manifest"
+				body.Error.Problems = []string{fmt.Sprintf("Service %q: type HostPort is reserved for the ingress Box %q (kt setup traefik)", sv.Name, master.IngressBox)}
+				writeJSON(w, http.StatusBadRequest, body)
+				return
+			}
+		}
+	}
 	if r.URL.Query().Get("dryRun") == "true" {
 		writeJSON(w, http.StatusOK, map[string]any{"box": b.Box, "members": b.Members, "valid": true})
 		return

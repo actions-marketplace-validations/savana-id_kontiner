@@ -21,7 +21,7 @@ flowchart LR
     subgraph Workers["Worker · data plane"]
         A["Worker A · agent, runc, Btrfs"]
         B["Worker B · agent, runc, Btrfs"]
-        N[NGINX pada worker ingress]
+        N[Traefik pada master-worker-node]
         N --> A
         N --> B
         A <-->|Snapshot volume| B
@@ -40,11 +40,11 @@ flowchart LR
 | Master | Autentikasi, validasi manifest, penjadwalan, rekonsiliasi, autoscaling, koordinasi operasi, dan publikasi konfigurasi rute. |
 | etcd | Menyimpan desired state, revisi, penempatan, kepemilikan volume, status operasi, dan versi rute. Observasi yang berubah cepat diringkas agar tidak membebani etcd. |
 | Worker | Menjalankan runtime, mengatur cgroup dan jaringan, menarik image, memasang volume, menjalankan init, dan melaporkan status, metrik, serta endpoint. |
-| Worker ingress | Mengelola konfigurasi NGINX, TLS, dan trafik langsung ke worker node. Peran ingress dapat digabung dengan worker node pada cluster awal. |
+| Worker ingress | Menjalankan Traefik yang membaca rute dan TLS dari master dan meneruskan trafik langsung ke instance. Secara default perannya ada di `master-worker-node`. |
 | External Secret Operator Vault | Plugin opsional yang berjalan sebagai Box sistem. Membaca Vault KV v2 dan menyinkronkan Secret melalui API Kontiner. |
 | Registry, penyimpanan backup, dan stack observability | Layanan infrastruktur dengan data dan prosedur startup mandiri agar cluster dapat dipulihkan dari kondisi kosong. Prometheus menyimpan metrik, Grafana Loki menyimpan log, dan Grafana menyajikan dashboard bawaan, masing-masing dengan retensi mandiri. |
 
-Dependensi fondasi — etcd, API master, dan registry — dirancang sebagai container bootstrap yang dikelola langsung oleh agent dari image cache lokal sebelum control plane tersedia, memakai volume Btrfs bernama untuk datanya. Setelah control plane berjalan, Prometheus, Loki, Grafana, dan NGINX ingress berjalan sebagai Box Kontiner. Vault opsional dan dapat berjalan sebagai container di jaringan privat atau sebagai layanan Vault yang sudah tersedia di luar cluster. Setiap layanan stateful menyimpan data pada volume dan mengikuti prosedur backup serta pemulihannya sendiri.
+Dependensi fondasi — etcd, API master, dan registry — dirancang sebagai container bootstrap yang dikelola langsung oleh agent dari image cache lokal sebelum control plane tersedia, memakai volume Btrfs bernama untuk datanya. Setelah control plane berjalan, Prometheus, Loki, Grafana, dan Traefik ingress berjalan sebagai Box Kontiner. Vault opsional dan dapat berjalan sebagai container di jaringan privat atau sebagai layanan Vault yang sudah tersedia di luar cluster. Setiap layanan stateful menyimpan data pada volume dan mengikuti prosedur backup serta pemulihannya sendiri.
 
 Worker membuka koneksi mTLS ke API untuk membaca assignment, mengambil Secret untuk assignment aktif, dan mengirim status miliknya. Assignment membawa ID workload dan instance, revisi, generasi penempatan, image digest, resource, dan referensi volume serta Secret Kontiner. Controller hanya menerima status jika identitas worker, ID instance, dan generasi sama persis dengan assignment aktif. Validasi ulang saat penyimpanan status agar perubahan assignment dan laporan worker tidak saling mendahului. Gunakan transaksi compare-and-swap etcd untuk mutasi yang berkonflik, dan simpan kemajuan operasi sebelum berpindah fase. Setelah koneksi terputus, worker mengambil snapshot assignment terbaru lalu kembali mengikuti perubahan. [API etcd](https://etcd.io/docs/v3.6/learning/api/)
 
@@ -65,7 +65,7 @@ Scheduler mempertimbangkan resource request, arsitektur CPU, label, status drain
 | Operation | ID, fase, target, hasil, dan alasan gagal untuk operasi asinkron. |
 
 - **Apply dan rollback.** Apply menyimpan revisi yang diinginkan. Rollback menjalankan revisi sebelumnya dengan data volume saat ini. Untuk stateless, gunakan maksimal satu instance tambahan per rollout dan tunggu readiness sebelum menghentikan instance lama. Untuk single-writer, hentikan instance lama sebelum membuat penggantinya.
-- **Restart.** Keluarkan endpoint dari NGINX dan lakukan drain. Hentikan proses, konfirmasi cgroup kosong, lepas mount, lalu hapus instance. Buat instance dengan ID baru dari revisi yang sama, pasang kembali volume dan Secret Kontiner, jalankan init, lalu publikasikan endpoint ketika ready.
+- **Restart.** Keluarkan endpoint dari Traefik dan lakukan drain. Hentikan proses, konfirmasi cgroup kosong, lepas mount, lalu hapus instance. Buat instance dengan ID baru dari revisi yang sama, pasang kembali volume dan Secret Kontiner, jalankan init, lalu publikasikan endpoint ketika ready.
 - **Stop dan start.** Stop menyimpan desired state berhenti dan menghapus instance. Start membangun instance baru dari spec yang tersimpan.
 - **Delete.** Hapus workload dan rute. Volume memiliki siklus hidup sendiri dan penghapusannya menggunakan perintah eksplisit.
 - **Box.** Apply box membuat revisi box yang mencatat anggota dan revisi tiap objek, lalu menjalankan rollout dalam urutan Volume, Workload, Service, Ingress dan menunggu readiness anggota sebelum lanjut. Rollback box mengembalikan seluruh anggota ke revisi box sebelumnya sebagai satu operasi, mengikuti aturan rollout per objek. Delete box menghapus Workload, Service, dan Ingress anggota, sedangkan Volume tetap mengikuti siklus hidupnya sendiri dan dilepas dari box tanpa terhapus. Setiap objek tetap dapat dilihat dan dipantau sendiri, tetapi box menjadi satuan apply; mutasi langsung pada anggota milik box ditolak kecuali melalui apply atau rollback box agar revisi box dan revisi anggota tetap selaras.
@@ -99,11 +99,11 @@ Timeout heartbeat menandai node tidak terjangkau dan dapat memicu cordon. Epoch 
 
 Setiap worker menjalankan bridge lokal dan veth untuk tiap instance. Worker menyediakan port backend pada IP privat. Agent mengalokasikan port secara unik per node dan menyimpan reservasinya sampai rute lama ditarik. Firewall membatasi backend ke ingress dan jaringan internal yang diizinkan. Sediakan DNS privat yang mengarahkan nama Service ke alamat ingress privat. Gunakan segmentasi jaringan host untuk deployment awal.
 
-- **Service** mengarahkan `notes.svc.kontiner.internal:8080` ke replika ready. NGINX melakukan round-robin ke `workerIP:publishedPort`, diteruskan ke port aplikasi di container.
+- **Service** mengarahkan `notes.svc.kontiner.internal:8080` ke replika ready. Traefik melakukan round-robin ke IP internal instance pada `targetPort`.
 - **Ingress** memetakan `https://notes.lab.example/` ke Service dan menangani TLS. `tlsRef` menunjuk Secret Kontiner milik Box yang berisi sertifikat dan kunci. Jika sumbernya Vault, External Secret Operator menyinkronkan pasangan itu. Agent ingress membaca Secret, memvalidasi pasangan sebelum reload, dan memantau masa berlaku sertifikat.
-- **Publikasi endpoint.** Endpoint masuk ke backend ketika ready dan generasinya cocok dengan assignment aktif instance tersebut. Replika yang masih memiliki assignment sah tetap melayani selama rollout. Jika Service tanpa backend ready, NGINX mengembalikan HTTP 503. Normalisasi hostname, tolak konflik hostname/path dan TLSRef per hostname, serta validasi format host, path, nama Service, dan alamat backend sebelum membuat konfigurasi.
-- **Pembaruan NGINX.** Validasi konfigurasi lengkap dengan `nginx -t` di lingkungan ingress, lalu reload. Setiap ingress melaporkan versi rute dari controller setelah konfigurasi itu terverifikasi aktif. Pertahankan konfigurasi terakhir yang berfungsi jika pembaruan gagal. Untuk penghentian terencana, tunggu konfirmasi penarikan endpoint dari semua ingress yang masih melayani, lalu drain koneksi lama sebelum menghentikan instance atau menggunakan ulang port. Jika batas waktu terlampaui, tahan operasi dan tampilkan penyebabnya. Penggabungan pembaruan dapat menyusul setelah alur satu ingress teruji.
-- **HA ingress.** Awali dengan satu NGINX. Untuk dua NGINX, floating IP atau load balancer eksternal memilih ingress yang sehat dan telah menerapkan konfigurasi yang dibutuhkan. NGINX memilih replika aplikasi. Versi awal mendukung HTTP(S). [NGINX upstream](https://nginx.org/en/docs/http/ngx_http_upstream_module.html) · [Reload NGINX](https://nginx.org/en/docs/control.html)
+- **Publikasi endpoint.** Endpoint masuk ke backend ketika ready dan generasinya cocok dengan assignment aktif instance tersebut. Replika yang masih memiliki assignment sah tetap melayani selama rollout. Jika Service tanpa backend ready, Traefik mengembalikan HTTP 503. Normalisasi hostname, tolak konflik hostname/path dan TLSRef per hostname, serta validasi format host, path, nama Service, dan alamat backend sebelum membuat konfigurasi.
+- **Pembaruan Traefik.** Satu Traefik (`kt setup traefik`, Box sistem `traefik` di `master-worker-node`) melayani semua Ingress. Traefik membaca rute dari master lewat provider HTTP (`GET /api/v1/ingress/traefik`, mTLS dengan identitas peran `ingress`), sehingga perubahan rute dan sertifikat berlaku tanpa reload proses. Agent di worker Traefik membaca generasi yang aktif dari API Traefik lalu mengakuinya ke master; rollout Ingress menunggu pengakuan itu. Firewall worker mengizinkan instance Traefik menjangkau backend Ingress, dan hanya port backend itu. Port host 80/443 dibuka di worker yang menjalankan Traefik dan diteruskan dengan PROXY protocol. [Traefik HTTP provider](https://doc.traefik.io/traefik/providers/http/)
+- **HA ingress.** Awali dengan satu Traefik. Untuk dua Traefik, keduanya membaca rute yang sama dari master, dan floating IP atau load balancer eksternal memilih yang sehat dan telah menerapkan konfigurasi yang dibutuhkan. Versi awal mendukung HTTP(S).
 
 ## Multi-tenant
 
@@ -273,7 +273,7 @@ Apply dan rollback box mengembalikan satu ID operasi yang mengagregasi operasi t
 
 | Skenario | Perilaku |
 | --- | --- |
-| Master atau etcd berhenti | Instance yang berjalan tetap hidup. NGINX mempertahankan rute terakhir dan menggunakan deteksi pasif untuk kegagalan upstream. Mutasi dan assignment baru menunggu pemulihan. |
+| Master atau etcd berhenti | Instance yang berjalan tetap hidup. Traefik mempertahankan rute terakhir yang berhasil dibaca saat master tidak terjangkau. Mutasi dan assignment baru menunggu pemulihan. |
 | Worker terputus | Instance yang berjalan tetap hidup. Agent memerlukan otorisasi terbaru untuk membuat pengganti atau memasang volume writable. Master menarik rute node yang tidak terjangkau dan dapat mengganti replika stateless. |
 | Registry atau Vault tidak tersedia | Registry yang tidak tersedia dapat dilayani dari cache digest. Jika Vault putus, plugin tetap mempertahankan Secret terakhir dan melaporkan sinkronisasi tertunda. Instance tanpa Secret wajib menunggu. |
 | Ingress gagal | Workload tetap berjalan. Pada topologi satu ingress, alamat layanan menunggu pemulihan proxy. |
@@ -285,7 +285,7 @@ Expose metrik node, penempatan tertunda, probe gagal, restart, disk, volume move
 
 1. **Runtime pada satu worker.** Jalankan preflight di worker Btrfs dan jalankan image OCI privat dengan runc tanpa master. Verifikasi namespace, limit, readiness, exit status, log, serta cleanup, lalu restart. ID instance berubah dan data volume tetap ada.
 2. **Master dan dua worker.** Uji enrollment, placement, dan move Btrfs. Putus transfer, coba start bersamaan dengan move, lalu simulasikan hilangnya respons commit dan restart controller. Operasi harus dapat dilanjutkan dan tujuan hanya dapat menulis setelah handoff.
-3. **Service, Ingress, Vault, dan init.** Verifikasi DNS privat, TLS publik, reload dan drain NGINX, konfigurasi dari Vault untuk UID non-root, serta readiness NoCloud pada image yang kompatibel. Saat move, alamat tetap stabil dan backend baru muncul setelah readiness. Matikan master saat trafik berlangsung dan verifikasi trafik ke backend sehat tetap berjalan.
+3. **Service, Ingress, Vault, dan init.** Verifikasi DNS privat, TLS publik, pembaruan rute Traefik dan drain, konfigurasi dari Vault untuk UID non-root, serta readiness NoCloud pada image yang kompatibel. Saat move, alamat tetap stabil dan backend baru muncul setelah readiness. Matikan master saat trafik berlangsung dan verifikasi trafik ke backend sehat tetap berjalan.
 4. **Scaling dan pemulihan.** Naikkan beban aplikasi stateless, cek HPA dan drain scale-down, terapkan resize stateful, lalu restore backup ke volume baru. Uji startup saat Vault gagal, worker hilang sebelum commit move, dan penarikan rute saat reload NGINX gagal.
 5. **HA bila dibutuhkan.** Gunakan tiga anggota etcd, controller dengan pemilihan leader, endpoint API stabil, dan ingress redundan. Uji kehilangan satu master dan satu ingress secara terpisah.
 

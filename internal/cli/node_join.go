@@ -159,6 +159,7 @@ func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise strin
 		Disk: func() (int64, bool) { return freeDisk(dataDir), false }}
 	if pn != nil {
 		s.Net = pn
+		s.Ingress = agent.NewIngressAcker(m)
 	}
 	if moves != nil {
 		moves.Node = m.Node

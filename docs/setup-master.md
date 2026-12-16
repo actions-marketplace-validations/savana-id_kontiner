@@ -1,6 +1,6 @@
 # Setup master
 
-Master menjalankan control plane: API dan autentikasi, scheduler dan controller, serta etcd. Master memvalidasi manifest, menjadwalkan workload, merekonsiliasi state, dan menerbitkan konfigurasi rute ke NGINX.
+Master menjalankan control plane: API dan autentikasi, scheduler dan controller, serta etcd. Master memvalidasi manifest, menjadwalkan workload, merekonsiliasi state, dan menerbitkan konfigurasi rute ke Traefik (`kt setup traefik`).
 
 Secara default, etcd berjalan di proses master dan menyimpan data di `<data-dir>/master/etcd`. Master juga bisa menggunakan cluster etcd eksternal melalui `--etcd-endpoints` dan flag TLS. Jika Vault dipakai, [plugin eksternal](../DESIGN.md#secret-vault-dan-inisialisasi-ala-incus) dipasang setelah API siap.
 

@@ -27,6 +27,8 @@
 //	PATCH /api/v1/boxes/{name}/workloads/{workload} operator, deployer  merge-patch a workload spec (new revision)
 //	GET  /api/v1/ingress/config            worker (ingress agent)     routes + generation
 //	POST /api/v1/ingress/ack               worker (ingress agent)     generation applied
+//	GET  /api/v1/ingress/traefik           ingress, operator          the routes as Traefik dynamic config
+//	POST /api/v1/ingress/credentials       operator                   ingress identity for Traefik
 //	GET  /api/v1/logs?box=|workload=|instance= operator, deployer  recent logs, read from the workers
 //	GET  /api/v1/nodes/{name}/log-requests worker (own node)       long poll for log requests
 //	POST /api/v1/nodes/{name}/log-replies  worker (own node)       answer a log request
@@ -148,6 +150,8 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("PATCH /api/v1/boxes/{name}/workloads/{workload}", s.requireID(s.patchWorkload, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/ingress/config", s.require(s.ingressConfig, ca.RoleWorker))
 	mux.HandleFunc("POST /api/v1/ingress/ack", s.require(s.ingressAck, ca.RoleWorker))
+	mux.HandleFunc("GET /api/v1/ingress/traefik", s.require(s.traefikConfig, ca.RoleIngress, ca.RoleOperator))
+	mux.HandleFunc("POST /api/v1/ingress/credentials", s.require(s.ingressCredentials, ca.RoleOperator))
 	scrape := s.require(metricsHandler.ServeHTTP, ca.RoleOperator, ca.RoleMonitoring)
 	mux.HandleFunc("GET /metrics", scrape)
 	mux.HandleFunc("GET /api/v1/metrics/targets", scrape)

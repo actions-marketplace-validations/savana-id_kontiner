@@ -224,10 +224,18 @@ type ServiceSpec struct {
 	// type reaches the Service only from instances in the cluster.
 	Type     string `yaml:"type,omitempty" json:"type,omitempty"`
 	NodePort int    `yaml:"nodePort,omitempty" json:"nodePort,omitempty"`
+	// HostPort (type HostPort) opens the Service at this port on the
+	// address of each worker that runs the workload. Only the ingress Box
+	// that kt setup traefik installs may use it.
+	HostPort int `yaml:"hostPort,omitempty" json:"hostPort,omitempty"`
 }
 
 // ServiceTypeNodePort opens a Service on every worker.
 const ServiceTypeNodePort = "NodePort"
+
+// ServiceTypeHostPort opens a Service on the workers running it, at any
+// port (the ingress Box only).
+const ServiceTypeHostPort = "HostPort"
 
 // IngressSpec routes a public host/path to a Service.
 type IngressSpec struct {
@@ -566,6 +574,7 @@ func validate(b *Bundle, p *problems) {
 		}
 	}
 	nodePorts := map[int]string{}
+	hostPorts := map[int]string{}
 	for _, s := range b.Services {
 		at := fmt.Sprintf("Service %q", s.Name)
 		if !docs["Workload/"+s.Spec.Workload] {
@@ -580,8 +589,22 @@ func validate(b *Bundle, p *problems) {
 		if s.Spec.TargetPort > 0 && s.Spec.TargetPort < 1024 {
 			p.add(at, "targetPort %d is privileged; applications listen on 1024 or above and Service maps the port", s.Spec.TargetPort)
 		}
+		if s.Spec.HostPort != 0 && s.Spec.Type != ServiceTypeHostPort {
+			p.add(at, "hostPort needs type: HostPort")
+		}
 		switch s.Spec.Type {
 		case "", "ClusterIP":
+			if s.Spec.NodePort != 0 {
+				p.add(at, "nodePort needs type: NodePort")
+			}
+		case ServiceTypeHostPort:
+			if !port(s.Spec.HostPort) {
+				p.add(at, "hostPort must be 1-65535")
+			} else if hostPorts[s.Spec.HostPort] != "" {
+				p.add(at, "hostPort %d is also used by Service %q", s.Spec.HostPort, hostPorts[s.Spec.HostPort])
+			} else {
+				hostPorts[s.Spec.HostPort] = s.Name
+			}
 			if s.Spec.NodePort != 0 {
 				p.add(at, "nodePort needs type: NodePort")
 			}
