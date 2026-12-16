@@ -208,21 +208,60 @@ Only one operation per Box may run at a time. A second apply is rejected (code 5
 ```sh
 kt describe box notes      # ✅ desired revision, last successful, actual instances
 kt operation get OP_ID     # ✅ progress and failure reason
-kt logs notes                   # ✅ recent logs of every instance in the Box (wk NAME, ins ID)
-kt exec notes-notes-1a2b3c4d -- cat /etc/resolv.conf   # ✅ run a command inside an instance
 ```
 
-`kt exec ID -- COMMAND [ARG...]` runs a command inside a running instance, on
-any worker, then prints its stdout and stderr. `kt` exits with that command's
-exit code. Like `kt logs`, the request goes through the master: the worker
-picks it up with a long poll and runs `runc exec` in the container's
-namespaces, as the container process's user and working directory. There is no
-terminal and no stdin: the command runs to completion, for at most `--timeout`
-(default 30s, at most 10m), and output is limited to 320 KiB per stream. Only
-operator identities may use it, and the master logs every exec (`audit: exec in
-...`). Options such as `--timeout` go before the instance ID.
+## 5. Debug an instance
 
-## 5. Rollback and delete
+Logs and commands target instances. List their IDs, workers, and addresses
+first:
+
+```sh
+kt get inst -b notes       # instances of the notes Box (-w NAME: one Workload)
+```
+
+### Logs
+
+`kt logs` shows recent logs straight from the workers, through the master. It
+needs no Loki and no `sudo` on the worker.
+
+```sh
+kt logs notes                      # every instance of the Box, lines prefixed with [INSTANCE]
+kt logs wk notes                   # every instance of one Workload
+kt logs ins notes-notes-1a2b3c4d   # one instance
+kt logs notes --since 10m --limit 50
+kt logs notes -f                   # follow new lines until Ctrl-C
+```
+
+By default it shows the latest 100 lines per instance (`--limit`). Logs of
+instances that are gone, retention, and Loki are covered in
+[Observability](observability.md#logs).
+
+### Run a command inside an instance
+
+```sh
+kt exec notes-notes-1a2b3c4d -- cat /etc/resolv.conf
+kt exec notes-notes-1a2b3c4d -- wget -qO- http://api:8080/healthz
+kt exec --timeout 2m pg-primary-0a1b2c3d -- psql -U postgres -c 'select 1'
+```
+
+`kt exec [--timeout 30s] ID -- COMMAND [ARG...]` runs a command inside a
+running instance, on any worker, then prints its stdout and stderr. `kt`
+exits with that command's exit code, so it works in scripts.
+
+- **How it runs:** like `kt logs`, the request goes through the master. The
+  worker picks it up with a long poll and runs `runc exec` in the container's
+  namespaces, as the container process's user and in its working directory.
+- **No terminal and no stdin:** there is no interactive shell. Run one command
+  at a time, for example `sh -c '...'` for a pipeline.
+- **Limits:** the command runs to completion, for at most `--timeout`
+  (default 30s, at most 10m). Output is limited to 320 KiB per stream.
+- **Options go before the instance ID.** Everything after `--` is the command.
+- **Access:** only operator identities may use it, and the master logs every
+  exec (`audit: exec in ...`).
+- **The command must exist in the image.** Minimal images (distroless,
+  `scratch`) often have no shell or tools.
+
+## 6. Rollback and delete
 
 ```sh
 kt rollback box notes --wait   # ✅ return every member to the last successful revision

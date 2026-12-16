@@ -18,7 +18,7 @@ Latest release: [**v0.1.13**](https://github.com/savana-id/kontiner/releases/tag
 - **Stateful workloads.** Named Btrfs volumes with a single writer, fencing, and
   proof of stop before another node takes over.
 - **Batteries included.** Internal DNS, NodePort Services, Traefik Ingress with
-  TLS, CronJobs, a private registry, `kt logs`/`kt exec`, Prometheus/Loki/Grafana
+  TLS, CronJobs, a private registry, [`kt logs`/`kt exec`](docs/deploy-box.md#5-debug-an-instance), Prometheus/Loki/Grafana
   with `kt setup monitoring`, and a GitHub Action for deploys.
 - **Works across subnets.** Workers on the same LAN are routed directly;
   workers behind a router are joined with IP-in-IP.
