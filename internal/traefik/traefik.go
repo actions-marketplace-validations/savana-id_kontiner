@@ -142,8 +142,10 @@ func Manifest(o Options) ([]byte, error) {
 				{Path: CAFile, Content: o.CA}, {Path: CertFile, Content: o.Cert}, {Path: KeyFile, Content: o.Key},
 			},
 			Readiness: &manifest.Probe{Path: "/ping", Port: APIPort},
-			// One Traefik owns the host ports: stop the old one first.
+			// One Traefik owns the host ports: stop the old one first, and
+			// never scale it out.
 			Rollout:          manifest.Rollout{MaxSurge: ptr(0), MaxUnavailable: ptr(1)},
+			Scaling:          manifest.Scaling{Mode: "manual"},
 			ProgressDeadline: "10m",
 		}),
 		newDoc("Service", WebService, manifest.ServiceSpec{Workload: Workload, Protocol: "tcp", Port: WebPort, TargetPort: WebPort,
