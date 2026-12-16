@@ -190,6 +190,19 @@ func New(o Options) (*Client, error) {
 	return &Client{base: u.Scheme + "://" + u.Host, http: hc}, nil
 }
 
+// WithResponseTimeout returns a client that waits up to d for the API to
+// start answering, for calls that take longer than usual (kt exec). The
+// default is 30s.
+func (c *Client) WithResponseTimeout(d time.Duration) *Client {
+	hc := *c.http
+	if tr, ok := c.http.Transport.(*http.Transport); ok {
+		tr = tr.Clone()
+		tr.ResponseHeaderTimeout = d
+		hc.Transport = tr
+	}
+	return &Client{base: c.base, http: &hc}
+}
+
 // privateKeyFile refuses a client key that others can read: it must be
 // mode 0600 (or stricter) as `kt master user create` writes it.
 func privateKeyFile(path string) error {

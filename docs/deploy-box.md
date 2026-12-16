@@ -209,7 +209,18 @@ Hanya satu operasi per Box yang boleh berjalan. Apply kedua ditolak (kode 5) sam
 kt describe box notes      # ✅ revisi desired, sukses terakhir, instance aktual
 kt operation get OP_ID     # ✅ kemajuan dan alasan gagal
 kt logs notes                   # ✅ log terbaru semua instance Box (wk NAME, ins ID)
+kt exec notes-notes-1a2b3c4d -- cat /etc/resolv.conf   # ✅ jalankan perintah di dalam instance
 ```
+
+`kt exec ID -- PERINTAH [ARG...]` menjalankan perintah di dalam instance yang
+sedang berjalan, di worker mana pun, lalu mencetak stdout dan stderr-nya. `kt`
+keluar dengan exit code perintah itu. Seperti `kt logs`, permintaan lewat master:
+worker mengambilnya dengan long poll dan menjalankan `runc exec` di namespace
+container, sebagai user dan direktori kerja proses container. Tanpa terminal dan
+tanpa stdin: perintah berjalan sampai selesai, paling lama `--timeout` (default
+30s, maksimal 10m), dan output dibatasi 320 KiB per stream. Hanya identitas
+operator yang boleh, dan master mencatat setiap exec di lognya (`audit: exec in
+...`). Opsi seperti `--timeout` ditulis sebelum ID instance.
 
 ## 5. Rollback dan delete
 
