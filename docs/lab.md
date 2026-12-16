@@ -18,30 +18,32 @@ lokasi backup off-node, dan dukungan floating IP.
 
 ## 1. Siapkan host
 
-Siapkan systemd, cgroup v2, `runc`, tooling jaringan, dan direktori Btrfs.
-Default direktori worker sistem adalah `/var/lib/kontiner-system-worker`,
-sedangkan worker node memakai `/var/lib/kontiner`. Gunakan tag rilis yang
+Siapkan systemd, cgroup v2, `runc`, `btrfs-progs`, dan tooling jaringan.
+Direktori data worker sistem adalah `/var/lib/kontiner-system-worker`, sedangkan
+worker node memakai `/var/lib/kontiner`. Keduanya harus di Btrfs; tanpa disk
+Btrfs, installer membuat image Btrfs 30G otomatis (untuk lab ini cukup). Gunakan tag rilis yang
 sama pada semua host untuk instalasi awal. Installer menjalankan preflight
 sebelum memasang service. [Prasyarat worker](setup-worker.md#prasyarat)
 
 ## 2. Bootstrap master
 
-Di `master-1`, jalankan [installer master](setup-master.md#instal-master)
-dengan IPv4 yang dapat dijangkau semua worker, misalnya `10.0.0.5`. Bundle
-systemd memulai API dan etcd embedded, mendaftarkan `master-worker-node`, serta
-mencetak token pertama dan fingerprint CA. Simpan cadangan privat untuk CA
+Di `master-1`, jalankan [installer master](setup-master.md#instal-master).
+Alamatnya default ke IPv4 privat host; pakai `--address 10.0.0.5` bila host
+punya beberapa alamat privat. Installer memulai API dan etcd embedded,
+mendaftarkan `master-worker-node`, menyiapkan context `kt`, dan mencetak
+perintah siap salin untuk memasang worker node. Simpan cadangan privat untuk CA
 di `/var/lib/kontiner-master/master/pki`.
 
 ## 3. Join worker
 
-Jalankan [installer worker node](setup-worker.md#instal-worker-node)
-di `w1`, `w2`, dan `w3` dengan alamat `https://10.0.0.5:9433` dan nama node
-yang berbeda. Pakai token dari pemasangan master untuk satu worker, lalu buat
-token baru di master untuk setiap worker berikutnya:
+Jalankan perintah worker yang dicetak master di `w1`. Untuk `w2` dan `w3`,
+buat token baru di master, lalu jalankan perintah yang sama dengan token itu
+([installer worker node](setup-worker.md#instal-worker-node)). Nama node default
+adalah hostname; pakai `--name` bila perlu.
 
 ```sh
-sudo -u kontiner-master /usr/local/bin/kt node token create --ttl 1h --data-dir /var/lib/kontiner-master
-sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
+sudo -u kontiner-master kt node token create --ttl 1h --data-dir /var/lib/kontiner-master
+kt get nodes
 ```
 
 Worker membuat kunci privatnya sendiri. Hanya CSR yang dikirim, dan kunci

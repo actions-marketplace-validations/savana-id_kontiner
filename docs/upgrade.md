@@ -37,7 +37,7 @@ Untuk host yang dipasang dengan installer layanan, jalankan ulang
 merestart bundle master dan worker sistem. Pada setiap host aplikasi, jalankan
 ulang `install.sh worker` dengan tag baru setelah node siap di-upgrade.
 Installer memakai identitas yang sudah tersimpan, sehingga token baru hanya
-diperlukan untuk worker yang belum join. [Instal master](../README.md#instal-master) · [Tambah worker node](../README.md#tambah-worker-node)
+diperlukan untuk worker yang belum join. [Instal master](../README.md#1-instal-master) · [Instal worker node](../README.md#2-instal-worker-node)
 
 ## Upgrade satu worker
 

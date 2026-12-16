@@ -6,140 +6,121 @@ Secara default, etcd berjalan di proses master dan menyimpan data di `<data-dir>
 
 ## Prasyarat
 
-- Host Linux dengan systemd dan cgroup v2.
+- Host Linux amd64/arm64 dengan systemd dan cgroup v2.
+- `runc`, `btrfs-progs`, `iproute2`, `nftables`, dan `util-linux` untuk worker sistem di host master ([prasyarat worker](setup-worker.md#prasyarat)).
 - Penyimpanan untuk etcd dengan backup terjadwal.
-- Btrfs dan dependensi [worker](setup-worker.md#prasyarat) pada host master untuk worker sistem.
-- Nama DNS/alamat stabil untuk endpoint API.
+- Alamat IPv4 privat (atau nama DNS) yang stabil untuk endpoint API.
 
 ## Instal master
 
-Perintah ini memasang rilis terbaru. Ganti `10.0.0.5` dengan alamat IPv4 host
-master yang bisa dijangkau worker. Untuk versi tertentu, pakai
-`https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh`
-dengan `--version vX.Y.Z`.
+Satu perintah, tanpa opsi wajib. Installer memasang rilis terbaru:
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master --address 10.0.0.5
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master
 ```
 
-Installer memverifikasi binary dan unit systemd dari tag yang sama, menjalankan
-preflight worker sistem, lalu menyalakan `kontiner-control-plane.target`. Master
-menginisialisasi CA dan etcd di `/var/lib/kontiner-master`. Instalasi ini otomatis
-menjalankan `master-worker-node` pada host master untuk monitoring, operator Vault,
-dan Box sistem lainnya. Worker sistem menyimpan datanya di
-`/var/lib/kontiner-system-worker` secara default. Jika Btrfs
-dipasang di tempat lain, tambahkan `--worker-data-dir /mnt/btrfs/kontiner-system-worker`.
-Tanpa disk atau partisi Btrfs terpisah, tambahkan `--btrfs-image 30G`: installer
-membuat image Btrfs sparse di `DIR.img`, menambahkannya ke `/etc/fstab`, lalu
-me-mount-nya di direktori data. Direktori itu harus kosong. Cocok untuk lab
-dan host tunggal; untuk produksi, pakai disk Btrfs sungguhan.
+Installer menyiapkan master sampai siap pakai:
 
-Installer juga mencetak satu token enrollment serta fingerprint CA untuk
-[worker node](setup-worker.md#instal-worker-node).
-Context admin disimpan di `/etc/kontiner/admin-context.json`, dengan kredensial
-di `/etc/kontiner/admin`. Bila installer dijalankan lewat `sudo`, user tersebut
-juga mendapat salinan kredensial di `~/.kontiner/credentials/master` dan context
-`master` di `~/.kontiner/config.json`. Periksa node dari host master:
+1. Mengunduh `kt` dan unit systemd dari tag yang sama, lalu memverifikasi SHA-256.
+2. Memilih alamat master: IPv4 privat host (alamat sumber rute default, atau
+   alamat privat pertama di luar bridge seperti `docker0` dan `kontiner0`).
+3. Memastikan direktori data worker sistem ada di Btrfs. Bila belum, membuat
+   image Btrfs sparse 30G di `/var/lib/kontiner-system-worker.img`, mencatatnya
+   di `/etc/fstab`, dan me-mount-nya. Lalu menjalankan preflight.
+4. Membuat akun `kontiner-master`, menulis `/etc/kontiner/master.env` dan
+   `/etc/kontiner/master-worker.env`, lalu menyalakan
+   `kontiner-control-plane.target` (master API di port 9433 dan
+   `master-worker-node` untuk Box sistem seperti monitoring dan operator Vault).
+5. Membuat user admin (`/etc/kontiner/admin`) dan context root
+   (`/etc/kontiner/admin-context.json`). User yang menjalankan `sudo` mendapat
+   salinan kredensial di `~/.kontiner/credentials/master` dan context `master`,
+   sehingga `kt get nodes` langsung jalan tanpa `sudo`.
+6. Mencetak ringkasan: alamat API, nama di sertifikat, **perintah siap salin untuk
+   memasang worker node** (token sekali pakai 1 jam, fingerprint CA, dan versi
+   master), serta cara memakai `kt` dari mesin lain.
+
+### Opsi
+
+Semua opsi boleh dikosongkan; isi hanya bila default tidak cocok.
+
+| Opsi | Default | Fungsi |
+| --- | --- | --- |
+| `--address IPv4` | IPv4 privat host | Alamat yang dipakai worker dan klien. Master yang sudah terpasang mempertahankan alamatnya. |
+| `--advertise NAMA,...` | (tidak ada) | Nama DNS atau IP tambahan di sertifikat API, misalnya `kontiner.lab.example`. Sertifikat diterbitkan ulang saat master restart. |
+| `--worker-data-dir DIR` | `/var/lib/kontiner-system-worker` | Direktori data worker sistem, misalnya mount Btrfs sendiri. |
+| `--btrfs-image SIZE` | `30G` | Ukuran image Btrfs bila direktori data belum di Btrfs (`512M`, `50G`, `1T`). |
+| `--no-btrfs-image` | | Jangan buat image; gagal bila direktori data belum di Btrfs. |
+| `--version vX.Y.Z` | rilis terbaru | Versi tertentu. Pakai installer dari tag yang sama: `releases/download/vX.Y.Z/install.sh`. |
+
+Contoh dengan semua nilai ditentukan sendiri:
 
 ```sh
-kt get nodes
-# sebagai root:
-sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json /usr/local/bin/kt get nodes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh | \
+  sudo sh -s -- master --address 10.0.0.5 --advertise kontiner.lab.example \
+  --worker-data-dir /mnt/btrfs/kontiner-system-worker --no-btrfs-image --version vX.Y.Z
 ```
 
-## Jalankan master sebagai layanan systemd
+Image Btrfs cocok untuk lab dan host tunggal. Untuk produksi, pakai disk atau
+partisi Btrfs sungguhan dan arahkan `--worker-data-dir` ke sana. Direktori yang
+akan di-mount image harus kosong.
 
-Bagian ini menjelaskan pemasangan unit dari checkout dan migrasi dari proses manual.
+Menjalankan installer lagi aman: alamat, port, data, dan identitas yang sudah
+ada dipakai kembali, binary dan unit diperbarui, lalu layanan direstart. Untuk
+memasang dari source tanpa installer, lihat [Instal dari source](install-from-source.md).
 
-Pasang `kt` di `/usr/local/bin/kt`, lalu jalankan dari root repositori. Unit memakai akun layanan `kontiner-master`. systemd menyiapkan direktori privat `/var/lib/kontiner-master` untuk state, dan `kt master serve` menginisialisasi CA serta etcd pada start pertama.
+### Kelola layanan
 
 ```sh
-getent passwd kontiner-master >/dev/null || \
-  sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kontiner-master
-sudo install -m 0644 examples/systemd/kontiner-master.service \
-  examples/systemd/kontiner-master-worker.service \
-  examples/systemd/kontiner-control-plane.target /etc/systemd/system/
-sudo install -d -m 0755 /etc/kontiner
+sudo systemctl restart kontiner-control-plane.target  # master dan worker sistem
+sudo systemctl restart kontiner-master                # master saja
+sudo systemctl stop kontiner-control-plane.target     # hentikan keduanya
+sudo journalctl -u kontiner-master -u kontiner-master-worker -n 50 --no-pager
 ```
 
-Unit secara default mendengarkan di loopback. Agar worker di host lain dan operator di dalam Box bisa terhubung, tulis IP lokal yang akan dipakai master dan nama DNS atau IP yang dipakai klien ke `/etc/kontiner/master.env`. Ganti alamat contoh berikut sesuai host. `KONTINER_MASTER_ADVERTISE` adalah daftar nama untuk sertifikat TLS API, sedangkan `KONTINER_MASTER_LISTEN` menentukan alamat bind.
+Konfigurasi ada di `/etc/kontiner/master.env` (`KONTINER_MASTER_LISTEN`,
+`KONTINER_MASTER_ADVERTISE`, `KONTINER_MASTER_EXTRA_ARGS`) dan
+`/etc/kontiner/master-worker.env`. Setelah mengubahnya, restart target.
+Controller Box berjalan di proses master: `--controller-workers` (default 8)
+mengatur jumlah Box yang direkonsiliasi paralel, dan `--reconcile-interval`
+(default 2s) mengatur pemeriksaan rollout; tambahkan lewat
+`KONTINER_MASTER_EXTRA_ARGS`. API memakai TLS 1.3 dan sertifikat klien dari CA
+cluster.
 
-```ini
-KONTINER_MASTER_LISTEN=10.0.0.5:9433
-KONTINER_MASTER_ADVERTISE=kontiner.lab.example,10.0.0.5
-```
-
-Saat `kontiner-master` dimulai, systemd juga memulai `kontiner-master-worker`.
-Service ini bergabung otomatis sebagai `master-worker-node` dengan CA lokal, tanpa token enrollment manual dan tanpa menyimpan kunci CA di direktori worker. Selanjutnya scheduler memesan worker tersebut untuk Box sistem, termasuk `monitoring` dan semua Box `plugin-*` seperti operator Vault. Workload aplikasi membutuhkan worker biasa.
-
-Direktori worker sistem default adalah `/var/lib/kontiner-system-worker` dan harus berada di Btrfs. Jika master bind ke IP selain loopback atau direktori worker berada di mount lain, sesuaikan `/etc/kontiner/master-worker.env`, misalnya:
-
-```ini
-KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:9433
-KONTINER_SYSTEM_WORKER_ADVERTISE=10.0.0.5
-KONTINER_SYSTEM_WORKER_DATA_DIR=/mnt/btrfs/kontiner-system-worker
-```
-
-Gunakan URL yang sesuai dengan sertifikat master. Buat direktori Btrfs khusus terlebih dulu bila memakai mount lain, lalu tambahkan `RequiresMountsFor=` untuk direktori itu di bagian `[Unit]` melalui `systemctl edit kontiner-master-worker`. Jalankan satu agent worker pada host master agar pengelolaan bridge dan firewall tetap konsisten. Bila master memakai etcd eksternal, tambahkan flag endpoint dan TLS yang sama pada perintah `master join-system-worker` dalam drop-in unit worker sistem.
-
-Jika master sudah punya data, hentikan proses sebelumnya sebelum menyalakan unit. Isi `KONTINER_MASTER_DATA_DIR` dengan nilai `--data-dir` lama. Pastikan akun layanan punya izin membaca dan menulis data itu, atau sesuaikan `User=` dan `Group=` lewat `sudo systemctl edit kontiner-master` agar memakai pemilik state sebelumnya. Pertahankan opsi koneksi etcd eksternal yang sudah digunakan, jika ada, lewat `ExecStart` pada drop-in yang sama.
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now kontiner-control-plane.target
-sudo systemctl status kontiner-control-plane.target
-sudo systemctl status kontiner-master
-sudo systemctl status kontiner-master-worker
-sudo journalctl -u kontiner-master -n 50 --no-pager
-```
-
-Gunakan `sudo systemctl restart kontiner-control-plane.target` untuk
-merestart master dan worker sistem bersama, atau `sudo systemctl stop
-kontiner-control-plane.target` untuk menghentikan keduanya. Worker node tetap
-dikelola oleh `kontiner-worker.service` di host masing-masing. Jika hanya master
-yang perlu direstart, gunakan `sudo systemctl restart kontiner-master`.
-
-`kt master serve --systemd` memberi tahu systemd setelah API selesai
-diinisialisasi dan port sudah terbuka. `kt worker run --systemd` memberi tahu
-systemd setelah inisialisasi lokal selesai. Status node `Ready` tetap mengikuti
-heartbeat yang ditampilkan `kt get nodes`. Kedua flag dipakai dalam unit
-`Type=notify`; pemasangan unit dilakukan dengan langkah di atas.
-
-Saat upgrade dari unit lama yang di-enable langsung, gunakan
-`sudo systemctl disable kontiner-master.service` tanpa menghentikan prosesnya,
-lalu enable target seperti di atas. Setelah mengganti binary, konfigurasi, atau
-unit, restart komponen yang berubah. Jalankan `daemon-reload` jika unit atau
-drop-in berubah. Restart memakai direktori data yang sama.
-
-Controller Box berjalan di proses yang sama. `--controller-workers` (default 8) mengatur jumlah Box yang dapat direkonsiliasi paralel. `--reconcile-interval` (default 2s) mengatur pemeriksaan berkala rollout yang sedang berlangsung. API memakai TLS 1.3 dan sertifikat klien dari CA cluster untuk autentikasi di luar enrollment.
+Untuk mencopot master, lihat [Uninstall](../README.md#uninstall).
 
 ## Terbitkan identitas dan token worker
 
-Installer sudah membuat satu identitas admin dan menerbitkan satu token join.
-Jalankan perintah di bawah dari host master untuk membuat identitas operator
-tambahan atau menerbitkan token baru. Sesuaikan `master_dir` dengan konfigurasi
-unit. Contoh ini menyerahkan direktori kredensial operator kepada pengguna
-terminal saat ini.
+Installer sudah membuat satu identitas admin dan satu token join. Dari host
+master, buat token baru untuk setiap worker berikutnya, atau identitas untuk
+operator lain:
 
 ```sh
 master_dir=/var/lib/kontiner-master
-mkdir -p -m 0700 "$HOME/.kontiner"
-sudo /usr/local/bin/kt master user create alice --role operator \
-  --data-dir "$master_dir" --out "$HOME/.kontiner/alice"
-sudo chown -R "$(id -u):$(id -g)" "$HOME/.kontiner/alice"
-sudo -u kontiner-master /usr/local/bin/kt node token create --ttl 1h --data-dir "$master_dir"
+sudo -u kontiner-master kt node token create --ttl 1h --data-dir "$master_dir"
+sudo kt master user create alice --role operator --data-dir "$master_dir" --out ./alice
+sudo chown -R "$USER" ./alice
 ```
 
-Token bersifat sekali pakai untuk [setup worker](setup-worker.md). Untuk CI, buat identitas terpisah dengan `--role deployer --box NAMA`. Untuk Prometheus, gunakan `--role monitoring`. Masa berlaku default deployer adalah 30 hari dan peran lain 1 tahun. Gunakan `--valid-for` untuk mengubahnya.
+Token bersifat sekali pakai untuk [worker node](setup-worker.md). Salin
+direktori `alice` ke mesin operator, lalu pasang CLI dengan
+`install.sh --server https://ALAMAT:9433 --credentials ./alice`
+([Instal CLI](../README.md#3-instal-cli)). Untuk CI, buat identitas terpisah
+dengan `--role deployer --box NAMA`. Untuk Prometheus, gunakan `--role monitoring`.
+Masa berlaku default deployer adalah 30 hari dan peran lain 1 tahun. Gunakan
+`--valid-for` untuk mengubahnya.
 
 ## Verifikasi
 
 ```sh
-kt context add lab --server https://kontiner.lab.example:9433 --credentials ~/.kontiner/alice
 kt get nodes          # master-worker-node muncul sebagai Ready setelah heartbeat
 ```
 
-Pada upgrade cluster, apply ulang Box sistem stateless untuk memindahkan placement ke worker sistem. Untuk Box sistem stateful seperti monitoring, pindahkan atau pulihkan volume ke worker sistem sebelum rollout. Scheduler mempertahankan batas placement saat worker sistem offline.
+Scheduler memesan `master-worker-node` untuk Box sistem (`monitoring` dan Box
+`plugin-*`). Workload aplikasi membutuhkan worker biasa. Pada upgrade cluster,
+apply ulang Box sistem stateless untuk memindahkan placement ke worker sistem.
+Untuk Box sistem stateful seperti monitoring, pindahkan atau pulihkan volume ke
+worker sistem sebelum rollout. Scheduler mempertahankan batas placement saat
+worker sistem offline.
 
 ### Demo satu host
 
