@@ -73,6 +73,23 @@ func (m *Master) RegisterPlugin(def PluginDef, now time.Time) (PluginDef, error)
 		if err := checkAgent(def.Name, *def.Agent); err != nil {
 			return PluginDef{}, err
 		}
+		// A Box's own workload must not already have the agent's name.
+		boxes, err := m.KV.List("boxes/")
+		if err != nil {
+			return PluginDef{}, err
+		}
+		name := AgentName(def.Name)
+		for _, it := range boxes {
+			var rec BoxRecord
+			if err := json.Unmarshal(it.Value, &rec); err != nil {
+				return PluginDef{}, err
+			}
+			for _, w := range rec.Bundle.WithoutAgents().Workloads {
+				if w.Name == name {
+					return PluginDef{}, fmt.Errorf("%w: Box %s has its own workload %s, the name of the plugin's agent", ErrKindInUse, rec.Name, name)
+				}
+			}
+		}
 	}
 	def.Kinds = slices.Sorted(slices.Values(def.Kinds))
 	def.UpdatedAt = now.UTC()

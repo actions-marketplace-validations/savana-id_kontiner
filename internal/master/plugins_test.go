@@ -174,4 +174,20 @@ func TestRegisterPluginChecks(t *testing.T) {
 	if _, err := l.m.RegisterPlugin(PluginDef{Name: "copycat", Box: "plugin-backup", Kinds: []string{"Backup"}}, l.now); !errors.Is(err, ErrKindInUse) {
 		t.Errorf("second plugin for the same kind: %v", err)
 	}
+	// A Box whose own workload has the agent's name blocks the agent.
+	b, err := manifest.Parse(strings.NewReader(strings.ReplaceAll(notesWith(nil), "name: web}", "name: probe-agent}")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := l.m.ApplyBox(b, "", "ops/ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.until(r.Operation.ID, nil)
+	if _, err := l.m.RegisterKind(KindDef{Kind: "Probe", Group: "probe.example.io", Version: "v1", Owner: "plugin-probe"}, l.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.m.RegisterPlugin(PluginDef{Name: "probe", Box: "plugin-probe", Kinds: []string{"Probe"}, Agent: &ok}, l.now); !errors.Is(err, ErrKindInUse) {
+		t.Errorf("agent name taken by Box notes: %v", err)
+	}
 }

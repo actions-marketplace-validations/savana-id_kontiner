@@ -190,6 +190,9 @@ func (m *Master) DeleteKind(kind string) error {
 // CheckObjects checks a bundle's plugin objects against the registered
 // kinds. It returns a *manifest.Error listing every problem.
 func (m *Master) CheckObjects(b *manifest.Bundle) error {
+	if err := m.checkAgentNames(b); err != nil {
+		return err
+	}
 	var problems []string
 	compiled := map[string]*schema.Schema{}
 	for _, o := range b.Objects {
