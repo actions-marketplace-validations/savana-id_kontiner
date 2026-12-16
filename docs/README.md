@@ -10,7 +10,7 @@ Start with the [Quick start](../README.md#quick-start): install the master, inst
 2. [Master setup](setup-master.md): the installer, options, the system worker, identities, and enrollment tokens.
 3. [Worker node setup](setup-worker.md): host prerequisites, the installer, options, and enrollment details.
    [Install from source](install-from-source.md): build `kt` and install the master, workers, and CLI by hand.
-4. [Deploying a Box](deploy-box.md): writing a manifest, apply, rollback, and delete.
+4. [Deploying a Box](deploy-box.md): writing a manifest, apply, status, [logs and `kt exec`](deploy-box.md#5-debug-an-instance), rollback, and delete.
 5. [Networking and Services](networking.md): private Services, DNS, the host firewall, Ingress, and TLS from Kontiner Secrets.
 6. [Observability](observability.md): logs (Loki), metrics (Prometheus), and the built-in Grafana dashboards.
 7. [Lab failure tests](testing.md): load balancing, a lost worker, disk pressure, and a lost control plane.
