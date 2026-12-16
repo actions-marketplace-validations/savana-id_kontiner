@@ -9,6 +9,9 @@
 #   --btrfs-image SIZE (master/worker)    if the worker data directory is not on
 #                      Btrfs, create a sparse Btrfs image of SIZE (e.g. 30G) at
 #                      DIR.img, add it to /etc/fstab, and mount it at DIR
+#                      (installs btrfs-progs with apt-get or dnf when missing)
+#   --no-firewall      (master/worker) leave an active ufw as it is
+#   --open-nodeports   (master/worker) also open NodePorts 30000-32767/tcp in ufw
 #   KONTINER_RELEASES_URL  a mirror laid out like GitHub Releases
 #                          (default https://github.com/savana-id/kontiner/releases)
 #
@@ -25,16 +28,18 @@ releases=${KONTINER_RELEASES_URL:-https://github.com/savana-id/kontiner/releases
 releases=${releases%/}
 mode=cli
 address= server= fingerprint= node_name= worker_dir= btrfs_image= no_btrfs_image= advertise= credentials=
+no_firewall= open_nodeports=
 config_dir=/etc/kontiner
 unit_dir=/etc/systemd/system
 fstab=/etc/fstab
+ufw_before=/etc/ufw/before.rules
 
 die() { echo "kt install: $*" >&2; exit 1; }
 usage() {
 	cat <<'USAGE'
 Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR] [--server URL --credentials DIR]
-       install.sh master [--address IPv4] [--advertise NAMES] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE | --no-btrfs-image]
-       install.sh worker --server URL --ca-sha256 SHA256 [--name NODE] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE | --no-btrfs-image]
+       install.sh master [--address IPv4] [--advertise NAMES] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE | --no-btrfs-image] [--no-firewall | --open-nodeports]
+       install.sh worker --server URL --ca-sha256 SHA256 [--name NODE] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE | --no-btrfs-image] [--no-firewall | --open-nodeports]
   --version  release to install (default: latest; env KONTINER_VERSION)
   --bin-dir  CLI install directory (default: ~/.local/bin; env KONTINER_INSTALL_DIR)
   --server, --credentials  CLI: also add and select a "master" context for the
@@ -47,6 +52,10 @@ Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR] [--server URL --credentials
              not on Btrfs (default 30G): a sparse file at DIR.img, listed in
              /etc/fstab and mounted at DIR
   --no-btrfs-image  fail instead when the data directory is not on Btrfs
+  --no-firewall  leave an active ufw unchanged (default: allow the API port on
+             a master, instance DNS and forwarding on kontiner0, and IP-in-IP
+             between workers)
+  --open-nodeports  also allow Service NodePorts (30000-32767/tcp) in ufw
   first worker setup reads the token from the terminal or KONTINER_JOIN_TOKEN
 USAGE
 }
@@ -64,6 +73,8 @@ while [ $# -gt 0 ]; do
 	--btrfs-image) [ $# -ge 2 ] || die "--btrfs-image needs a size"; btrfs_image=$2; shift 2 ;;
 	--btrfs-image=*) btrfs_image=${1#*=}; shift ;;
 	--no-btrfs-image) no_btrfs_image=1; shift ;;
+	--no-firewall) no_firewall=1; shift ;;
+	--open-nodeports) open_nodeports=1; shift ;;
 	--version) [ $# -ge 2 ] || die "--version needs a value"; version=$2; shift 2 ;;
 	--version=*) version=${1#*=}; shift ;;
 	--bin-dir) [ $# -ge 2 ] || die "--bin-dir needs a value"; bin_dir=$2; shift 2 ;;
@@ -75,7 +86,7 @@ done
 
 case $mode in
 cli)
-	[ -z "$address$advertise$fingerprint$node_name$worker_dir$btrfs_image$no_btrfs_image" ] || die "choose master or worker for service options"
+	[ -z "$address$advertise$fingerprint$node_name$worker_dir$btrfs_image$no_btrfs_image$no_firewall$open_nodeports" ] || die "choose master or worker for service options"
 	if [ -n "$server$credentials" ]; then
 		[ -n "$server" ] && [ -n "$credentials" ] || die "--server and --credentials go together"
 		case $server in https://*) ;; *) die "--server must be an https:// URL" ;; esac
@@ -159,6 +170,7 @@ on_btrfs() { [ "$(stat -f -c %T "$1" 2>/dev/null)" = btrfs ]; }
 # directory that already holds data is never mounted over.
 provision_btrfs_image() {
 	image=$worker_dir.img
+	command -v mkfs.btrfs >/dev/null 2>&1 || install_btrfs_progs
 	for tool in stat truncate mkfs.btrfs mount; do
 		command -v "$tool" >/dev/null 2>&1 || die "$worker_dir is not on Btrfs and $tool is missing: install btrfs-progs, or mount Btrfs there yourself"
 	done
@@ -188,6 +200,66 @@ provision_btrfs_image() {
 	mount "$worker_dir" || die "cannot mount $image at $worker_dir"
 	on_btrfs "$worker_dir" || die "$worker_dir is still not on Btrfs after mounting $image"
 	echo "kt install: mounted Btrfs at $worker_dir"
+}
+
+# mkfs.btrfs (and the btrfs tool preflight checks for) come from btrfs-progs.
+install_btrfs_progs() {
+	if command -v apt-get >/dev/null 2>&1; then
+		echo "kt install: installing btrfs-progs with apt-get (needed for the Btrfs image)"
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -q btrfs-progs >/dev/null 2>&1 || {
+			DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null 2>&1 &&
+				DEBIAN_FRONTEND=noninteractive apt-get install -y -q btrfs-progs >/dev/null 2>&1
+		} || die "apt-get could not install btrfs-progs; install it, or mount Btrfs at $worker_dir yourself"
+	elif command -v dnf >/dev/null 2>&1; then
+		echo "kt install: installing btrfs-progs with dnf (needed for the Btrfs image)"
+		dnf install -y -q btrfs-progs >/dev/null 2>&1 ||
+			die "dnf could not install btrfs-progs; install it, or mount Btrfs at $worker_dir yourself"
+	fi
+	hash -r 2>/dev/null || true
+}
+
+# ufw drops DNS queries from instances to the bridge, forwarded instance
+# traffic (on hosts without Docker's DOCKER-USER accepts), and IP-in-IP
+# between workers on different subnets. Allow those, and the API port on a
+# master; Kontiner's own nftables tables still decide which instances may
+# talk to each other, so IP-in-IP is accepted here from any source.
+setup_firewall() {
+	[ -z "$no_firewall" ] || return 0
+	if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+		echo "kt install: ufw is active; allowing Kontiner traffic (pass --no-firewall to manage it yourself)"
+		[ "$mode" != master ] || ufw_rule allow "$port/tcp" comment 'Kontiner API'
+		ufw_rule allow in on kontiner0 to any port 53 comment 'Kontiner instance DNS'
+		ufw_rule route allow in on kontiner0 comment 'Kontiner instance traffic'
+		ufw_rule route allow out on kontiner0 comment 'Kontiner instance traffic'
+		[ -z "$open_nodeports" ] || ufw_rule allow 30000:32767/tcp comment 'Kontiner NodePorts'
+		ufw_ipip
+	elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+		echo "kt install: warning: firewalld is running and was left as it is; allow instance DNS (port 53 from 10.88.0.0/16), forwarding on kontiner0, IP protocol 4 from other workers${port:+, and $port/tcp for the API}" >&2
+	fi
+}
+
+ufw_rule() {
+	out=$(ufw "$@" 2>&1) || die "ufw $* failed: $out"
+	case $out in *Skipping*) ;; *) echo "kt install: ufw $*" ;; esac
+}
+
+# IP-in-IP is IP protocol 4, which the ufw command line cannot express.
+ufw_ipip() {
+	[ -f "$ufw_before" ] || die "$ufw_before is missing; pass --no-firewall to manage ufw yourself"
+	grep -Eq '^[[:space:]]*-A ufw-before-input -p (4|ipencap)( |$)' "$ufw_before" && return 0
+	awk '
+		/^\*filter/ { filter = 1 }
+		filter && /^COMMIT/ && !done {
+			print "# Kontiner: IP-in-IP (protocol 4) between workers on different subnets"
+			print "-A ufw-before-input -p 4 -j ACCEPT"
+			done = 1
+		}
+		{ print }
+		END { exit !done }' "$ufw_before" > "$work/before.rules" || die "no *filter COMMIT line in $ufw_before"
+	cp -p "$ufw_before" "$ufw_before.kontiner.bak"
+	cat "$work/before.rules" > "$ufw_before"
+	out=$(ufw reload 2>&1) || die "ufw reload failed: $out"
+	echo "kt install: added IP-in-IP to $ufw_before (previous copy: $ufw_before.kontiner.bak)"
 }
 
 safe_dir() {
@@ -293,6 +365,7 @@ if [ "$mode" != cli ]; then
 		die "master and system worker must use separate data directories"
 	fi
 	[ -z "$btrfs_image" ] || [ -z "$no_btrfs_image" ] || die "choose --btrfs-image or --no-btrfs-image"
+	[ -z "$no_firewall" ] || [ -z "$open_nodeports" ] || die "choose --no-firewall or --open-nodeports"
 	if [ -z "$no_btrfs_image" ]; then
 		btrfs_image=${btrfs_image:-30G}
 		printf '%s\n' "$btrfs_image" | grep -Eq '^[1-9][0-9]*[MGT]$' || die "--btrfs-image needs a size such as 512M, 30G, or 1T"
@@ -400,6 +473,7 @@ if [ "$mode" != cli ]; then
 	for unit in $units; do fetch_verified "$unit" "$work/$unit"; done
 	mkdir -p "$worker_dir"
 	if [ -n "$btrfs_image" ] && ! on_btrfs "$worker_dir"; then provision_btrfs_image; fi
+	setup_firewall
 	if ! "$tmp" worker preflight --data-dir "$worker_dir"; then
 		on_btrfs "$worker_dir" || [ -z "$no_btrfs_image" ] ||
 			echo "kt install: rerun without --no-btrfs-image to back $worker_dir with a 30G Btrfs image file" >&2

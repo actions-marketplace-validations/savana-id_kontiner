@@ -56,8 +56,10 @@ Installer lalu:
 | `--ca-sha256 sha256:...` | (wajib saat join pertama) | Fingerprint CA cluster dari output master. |
 | `--name NODE` | hostname worker | Nama node (huruf kecil, angka, `-`, `.`). |
 | `--worker-data-dir DIR` | `/var/lib/kontiner` | Direktori data worker, misalnya mount Btrfs sendiri. |
-| `--btrfs-image SIZE` | `30G` | Ukuran image Btrfs bila direktori data belum di Btrfs. |
+| `--btrfs-image SIZE` | `30G` | Ukuran image Btrfs bila direktori data belum di Btrfs. Bila `mkfs.btrfs` belum ada, installer memasang `btrfs-progs` lewat `apt-get` atau `dnf`. |
 | `--no-btrfs-image` | | Jangan buat image; gagal bila direktori data belum di Btrfs. |
+| `--open-nodeports` | | Buka juga port NodePort `30000-32767/tcp` di ufw. |
+| `--no-firewall` | | Biarkan ufw apa adanya (lihat [Firewall host](networking.md#firewall-host)). |
 | `--version vX.Y.Z` | rilis terbaru | Samakan dengan versi master (`kt version` di master). |
 
 Menjalankan installer lagi pada direktori yang sudah join memakai identitas dan
