@@ -69,7 +69,9 @@ reads 0.
 
 Deploy the example `notes` Box from [DESIGN.md](../DESIGN.md) (Volume,
 Workload, Service, Ingress), then open `https://notes.lab.example/`. Add a
-stateless `web` workload with `scaling: { mode: horizontal }` to test the HPA.
+stateless `web` workload with `resources.requests.cpu` to test the HPA (it
+scales between 1 and 2 replicas by default); load it and watch
+`kontiner_hpa_replicas`.
 
 ## 6. Before you use it
 

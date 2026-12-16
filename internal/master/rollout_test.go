@@ -31,6 +31,8 @@ type lab struct {
 	// silent nodes stop reporting (their agent is down)
 	silent map[string]bool
 	ips    map[string]string // instance -> internal address, like the agent's IPAM
+	// cores, when set, is the CPU use each ready instance reports.
+	cores *float64
 }
 
 // ip leases the next address of node's subnet to instance id.
@@ -118,7 +120,7 @@ func (l *lab) workers() {
 			case l.behave[tag] == "slow":
 				r.Phase = instance.PhaseRunning
 			default:
-				r.Phase, r.Ready = instance.PhaseReady, true
+				r.Phase, r.Ready, r.CPUCores = instance.PhaseReady, true, l.cores
 			}
 			reps = append(reps, r)
 		}
