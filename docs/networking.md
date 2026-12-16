@@ -57,6 +57,21 @@ Nama hanya berlaku **di dalam Box-nya sendiri**. DNS mengenali penanya dari alam
 
 `ip` (iproute2), `nft` (nftables), `nsenter` (util-linux), dan `net.ipv4.ip_forward=1`. `kt worker preflight` memeriksa semuanya. Tanpa `nft` atau `nsenter`, jalankan worker dengan `--network=false`: instance hanya punya loopback, seperti sebelumnya. Mode standalone (tanpa master) tidak memakai jaringan ini.
 
+### Firewall host
+
+Kebijakan default ufw (`deny` untuk incoming dan routed) memblokir tiga hal yang dibutuhkan instance: query DNS ke gateway bridge (gejalanya `EAI_AGAIN` di dalam instance), lalu lintas yang diteruskan dari dan ke instance, serta IP-in-IP (protokol IP 4) dari worker di subnet lain. Bila ufw aktif, `install.sh master|worker` menambahkan aturan berikut, dan di master juga port API:
+
+```sh
+ufw allow 9433/tcp comment 'Kontiner API'                         # master saja
+ufw allow in on kontiner0 to any port 53 comment 'Kontiner instance DNS'
+ufw route allow in on kontiner0 comment 'Kontiner instance traffic'
+ufw route allow out on kontiner0 comment 'Kontiner instance traffic'
+# di /etc/ufw/before.rules, sebelum COMMIT pada tabel *filter, lalu ufw reload:
+-A ufw-before-input -p 4 -j ACCEPT
+```
+
+IP-in-IP diterima dari sumber mana pun karena tabel `inet kontiner` sudah membatasinya ke worker yang dikenal. Tambahkan `--open-nodeports` untuk membuka `30000-32767/tcp`, atau `--no-firewall` bila Anda mengelola firewall sendiri. `kt worker preflight` memberi peringatan bila ufw aktif tanpa aturan tersebut. Untuk firewalld, installer hanya mencetak peringatan; buka hal yang sama secara manual.
+
 ## Service (privat)
 
 Service memberi nama privat stabil ke kumpulan replika yang ready.
