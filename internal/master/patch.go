@@ -48,6 +48,9 @@ func (m *Master) PatchWorkload(box, workload string, patch []byte, ifRevision in
 	if i < 0 {
 		return ApplyResult{}, fmt.Errorf("box %s has no workload %s: %w", box, workload, store.ErrNotFound)
 	}
+	if plugin, ok := b.Agent(workload); ok {
+		return ApplyResult{}, fmt.Errorf("%w: workload %s is the agent of plugin %s, which manages it", ErrInvalidPatch, workload, plugin)
+	}
 	var p any
 	if err := json.Unmarshal(patch, &p); err != nil {
 		return ApplyResult{}, fmt.Errorf("%w: %v", ErrInvalidPatch, err)

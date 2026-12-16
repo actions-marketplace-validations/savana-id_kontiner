@@ -453,6 +453,47 @@ type Bundle struct {
 	ExternalSecrets []Named[ExternalSecretSpec] `json:"externalSecrets,omitempty"`
 	// Objects are the documents of plugin kinds, in manifest order.
 	Objects []Object `json:"objects,omitempty"`
+	// Agents are the workloads the master added for plugins whose kinds
+	// the Box uses (never written in a manifest).
+	Agents []AgentRef `json:"agents,omitempty"`
+}
+
+// AgentRef marks a workload of the Bundle as a plugin's per-Box agent.
+type AgentRef struct {
+	Plugin   string `json:"plugin"`
+	Workload string `json:"workload"`
+}
+
+// Agent returns the plugin whose agent the workload is, if it is one.
+func (b *Bundle) Agent(workload string) (string, bool) {
+	for _, a := range b.Agents {
+		if a.Workload == workload {
+			return a.Plugin, true
+		}
+	}
+	return "", false
+}
+
+// WithoutAgents returns a copy of b without the plugin agents: the Box as
+// its manifest declared it.
+func (b *Bundle) WithoutAgents() *Bundle {
+	c := *b
+	c.Agents = nil
+	if len(b.Agents) == 0 {
+		return &c
+	}
+	c.Members, c.Workloads = nil, nil
+	for _, m := range b.Members {
+		if _, ok := b.Agent(m.Name); !ok || m.Kind != "Workload" {
+			c.Members = append(c.Members, m)
+		}
+	}
+	for _, w := range b.Workloads {
+		if _, ok := b.Agent(w.Name); !ok {
+			c.Workloads = append(c.Workloads, w)
+		}
+	}
+	return &c
 }
 
 // Error collects every validation problem, each prefixed with its location.

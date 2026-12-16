@@ -92,6 +92,14 @@ var kinds = []kind{
 		{"KIND", field("kind")}, {"APIVERSION", func(m map[string]any) string { return fmt.Sprint(m["group"], "/", m["version"]) }},
 		{"OWNER", field("owner")}, {"UPDATED", age("updatedAt")}}},
 	{name: "objects", aliases: []string{"object", "obj"}},
+	{name: "plugins", aliases: []string{"plugin"}, path: "/api/v1/plugins", columns: []column{
+		{"NAME", field("name")}, {"BOX", field("box")}, {"VERSION", field("version")}, {"KINDS", field("kinds")},
+		{"AGENT", func(m map[string]any) string {
+			if m["agent"] == nil {
+				return "-"
+			}
+			return fmt.Sprint(m["name"], "-agent")
+		}}}},
 	{name: "operations", aliases: []string{"operation", "op", "ops"}, path: "/api/v1/operations", columns: []column{
 		{"ID", field("id")}, {"TYPE", field("type")}, {"TARGET", field("target")}, {"PHASE", field("phase")},
 		{"AGE", age("createdAt")}, {"REASON", func(m map[string]any) string { return truncate(field("reason")(m), 60) }},

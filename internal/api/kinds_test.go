@@ -160,3 +160,82 @@ func TestPluginKindsAPI(t *testing.T) {
 		t.Errorf("delete a kind in use: %d %v", code, out)
 	}
 }
+
+// A plugin's per-Box agent gets an identity (the Box's other workloads do
+// not) and sees and reports on its own Box's objects only.
+func TestPluginAgentAPI(t *testing.T) {
+	e := newEnv(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	operator := e.role("alice", ca.RoleOperator)
+	node := e.join("worker-one")
+	epoch := (&Server{M: e.m}).controlPlaneEpoch()
+	if code, out := e.do(node, "POST", "/api/v1/nodes/worker-one/status", StatusReport{AgentVersion: version.Version, ControlPlaneEpoch: epoch}); code != 200 {
+		t.Fatalf("heartbeat: %d %v", code, out)
+	}
+	if code, out := e.do(operator, "PUT", "/api/v1/kinds/Backup", KindRequest{Group: "backup.example.io", Version: "v1", Owner: "plugin-backup"}); code != 200 {
+		t.Fatalf("kind: %d %v", code, out)
+	}
+	agent := map[string]any{"image": "registry.lab.example/backup:1", "replicas": 1, "scaling": map[string]any{"mode": "manual"},
+		"resources": map[string]any{"requests": map[string]any{"cpu": "10m", "memory": "16Mi"}}}
+	if code, out := e.do(operator, "PUT", "/api/v1/plugins/backup", map[string]any{"box": "plugin-backup", "version": "v0.1.0", "kinds": []string{"Backup"}, "agent": agent}); code != 200 {
+		t.Fatalf("plugin: %d %v", code, out)
+	}
+	notes := strings.Replace(notesBackup, "KEEP", "data", 1)
+	wiki := strings.ReplaceAll(notes, "name: notes}", "name: wiki}")
+	for _, m := range []string{notes, wiki} {
+		if code, body := e.apply(operator, m, "", ""); code != 202 {
+			t.Fatalf("apply: %d %s", code, body)
+		}
+	}
+	if err := e.m.Reconcile(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	identity := func(box, workload string) (*http.Client, int) {
+		assignments, err := e.m.NodeAssignments("worker-one")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range assignments {
+			if a.Box != box || a.Workload != workload {
+				continue
+			}
+			key, csr, err := worker.GenerateCSR("x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, out := e.do(node, "POST", "/api/v1/nodes/worker-one/instance-material/"+a.InstanceID,
+				InstanceMaterialRequest{PlacementGeneration: a.PlacementGeneration, ControlPlaneEpoch: epoch, CSR: string(csr)})
+			if code != 200 {
+				return nil, code
+			}
+			return e.client([]byte(out["certificate"].(string)), key), code
+		}
+		t.Fatalf("no instance of %s/%s", box, workload)
+		return nil, 0
+	}
+	if _, code := identity("notes", "web"); code != 403 {
+		t.Errorf("a user workload got an API identity: %d", code)
+	}
+	agentNotes, code := identity("notes", "backup-agent")
+	if code != 200 {
+		t.Fatalf("agent identity: %d", code)
+	}
+	code, out := e.do(agentNotes, "GET", "/api/v1/kinds/Backup/objects", nil)
+	items, _ := out["items"].([]any)
+	if code != 200 || len(items) != 1 || items[0].(map[string]any)["box"] != "notes" {
+		t.Fatalf("agent list: %d %v", code, out)
+	}
+	st := StatusRequest{Status: []byte(`{"ok": true}`), ObservedRevision: 1}
+	if code, _ := e.do(agentNotes, "PUT", "/api/v1/kinds/Backup/objects/notes/nightly/status", st); code != 204 {
+		t.Errorf("own status: %d", code)
+	}
+	if code, _ := e.do(agentNotes, "PUT", "/api/v1/kinds/Backup/objects/wiki/nightly/status", st); code != 403 {
+		t.Errorf("another Box's status: %d", code)
+	}
+	if code, _ := e.do(agentNotes, "PUT", "/api/v1/boxes/notes/secrets/x", map[string]any{"values": map[string]string{}}); code != 403 {
+		t.Errorf("agent wrote a Secret: %d", code)
+	}
+	if code, out := e.do(operator, "GET", "/api/v1/plugins", nil); code != 200 || !strings.Contains(testJSON(t, out), `"backup"`) {
+		t.Errorf("list plugins: %d %v", code, out)
+	}
+}
