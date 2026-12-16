@@ -1,126 +1,155 @@
 # Kontiner
 
-Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md), [panduan operator](docs/README.md), dan [daftar tugas](tasks.md).
+**Multi-tenant ready container orchestration for Linux.** Kontiner runs OCI
+containers on your own servers, from a single host to a small cluster, with one
+static binary (`kt`) and no Kubernetes.
+
+Latest release: [**v0.1.13**](https://github.com/savana-id/kontiner/releases/tag/v0.1.13)
+
+- **Isolated tenants.** Each application lives in a *Box*. A Box is a network
+  boundary: instances only reach instances of their own Box, and internal DNS
+  only answers names inside it.
+- **Scoped access.** Operator, deployer, and monitoring roles with mTLS client
+  certificates. A deployer identity is limited to the Boxes it may use, so each
+  team's CI can deploy only its own application.
+- **Safe rollouts.** Every apply is a versioned Box revision with readiness
+  checks, surge/unavailable limits, automatic restore on failure, and one-command
+  rollback.
+- **Stateful workloads.** Named Btrfs volumes with a single writer, fencing, and
+  proof of stop before another node takes over.
+- **Batteries included.** Internal DNS, NodePort Services, Traefik Ingress with
+  TLS, CronJobs, a private registry, `kt logs`/`kt exec`, Prometheus/Loki/Grafana
+  with `kt setup monitoring`, and a GitHub Action for deploys.
+- **Works across subnets.** Workers on the same LAN are routed directly;
+  workers behind a router are joined with IP-in-IP.
+
+See the [design](DESIGN.md), the [operator guide](docs/README.md), and the [task list](tasks.md).
 
 ## Quick start
 
-Tiga langkah: master, worker node, lalu CLI di mesin Anda sendiri. Semua
-perintah memasang [rilis](https://github.com/savana-id/kontiner/releases)
-terbaru untuk Linux amd64/arm64 dan memverifikasi checksum-nya.
+Three steps: the master, a worker node, then the CLI on your own machine. Every
+command installs the latest [release](https://github.com/savana-id/kontiner/releases)
+for Linux amd64/arm64 and verifies its checksum.
 
-### 1. Instal master
+### 1. Install the master
 
-Siapkan Linux dengan systemd, cgroup v2, `runc`, tooling jaringan, dan
-`btrfs-progs`, lalu jalankan di host master. Tidak ada opsi yang wajib:
+Prepare a Linux host with systemd, cgroup v2, `runc`, networking tools, and
+`btrfs-progs`, then run this on the master host. No options are required:
 
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master
 ```
 
-Installer langsung menyiapkan semuanya sampai siap pakai:
+The installer sets everything up until the cluster is ready to use:
 
-- Alamat master default adalah IPv4 privat host (alamat sumber rute default,
-  atau alamat privat pertama di luar bridge seperti docker0/kontiner0). Pakai
-  `--address 10.0.0.5` untuk memilih IP lain, dan `--advertise kontiner.lab.example`
-  untuk menambah nama DNS atau IP ke sertifikat API.
-- Direktori data worker sistem (`/var/lib/kontiner-system-worker`) harus di
-  Btrfs. Bila belum, installer otomatis membuat image Btrfs sparse 30G di
-  `/var/lib/kontiner-system-worker.img`, mencatatnya di `/etc/fstab`, dan
-  me-mount-nya. Ubah ukurannya dengan `--btrfs-image 50G`, matikan dengan
-  `--no-btrfs-image`, atau pakai mount Btrfs sendiri dengan `--worker-data-dir DIR`.
-- Master API berjalan di `https://ALAMAT:9433` lewat `kontiner-control-plane.target`,
-  bersama `master-worker-node` untuk Box sistem (monitoring, Traefik, operator Vault).
-- User admin dibuat, dan user yang menjalankan `sudo` mendapat context `master`,
-  sehingga `kt get nodes` langsung jalan tanpa `sudo`.
-- Di akhir, installer mencetak **perintah siap salin untuk memasang worker
-  node** (sudah berisi token, fingerprint CA, dan versi master), serta perintah
-  untuk memakai `kt` dari mesin lain.
+- The master address defaults to the host's private IPv4 address (the source
+  address of the default route, or the first private address outside bridges
+  such as docker0/kontiner0). Use `--address 10.0.0.5` to pick another IP, and
+  `--advertise kontiner.lab.example` to add DNS names or IPs to the API certificate.
+- The system worker's data directory (`/var/lib/kontiner-system-worker`) must be
+  on Btrfs. If it is not, the installer creates a sparse 30G Btrfs image at
+  `/var/lib/kontiner-system-worker.img`, records it in `/etc/fstab`, and mounts
+  it. Change the size with `--btrfs-image 50G`, turn this off with
+  `--no-btrfs-image`, or use your own Btrfs mount with `--worker-data-dir DIR`.
+  If `mkfs.btrfs` is missing, the installer installs `btrfs-progs` with
+  `apt-get` or `dnf`.
+- When ufw is active, the installer opens what Kontiner needs: the API port,
+  DNS and forwarding on `kontiner0`, and IP-in-IP between nodes. Skip this with
+  `--no-firewall`. [Host firewall](docs/networking.md#host-firewall)
+- The master API runs at `https://ADDRESS:9433` under `kontiner-control-plane.target`,
+  together with `master-worker-node` for system Boxes (monitoring, Traefik, the Vault operator).
+- An admin user is created, and the user who ran `sudo` gets a `master` context,
+  so `kt get nodes` works right away without `sudo`.
+- At the end, the installer prints a **ready-to-copy command for installing a
+  worker node** (with the token, CA fingerprint, and master version filled in),
+  plus the commands for using `kt` from another machine.
 
-Semua opsi tetap bisa ditentukan sendiri, misalnya:
+You can still set every option yourself, for example:
 
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | \
   sudo sh -s -- master --address 10.0.0.5 --advertise kontiner.lab.example --btrfs-image 50G
 ```
 
-Image Btrfs cocok untuk lab dan host tunggal; untuk produksi, pakai disk Btrfs
-sungguhan. Daftar lengkap opsi: [Panduan master](docs/setup-master.md#opsi)
+A Btrfs image is fine for labs and single hosts; in production, use a real
+Btrfs disk. Full list of options: [Master guide](docs/setup-master.md#options)
 
-### 2. Instal worker node
+### 2. Install a worker node
 
-Di host worker, jalankan perintah yang dicetak master di langkah 1. Bentuknya:
+On the worker host, run the command the master printed in step 1. It looks like this:
 
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh | sudo env KONTINER_JOIN_TOKEN=TOKEN sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 sha256:CA_FINGERPRINT --version vX.Y.Z
 ```
 
-- Token hanya berlaku sekali dan selama 1 jam. Untuk worker berikutnya, buat
-  token baru di master:
+- A token can be used once and is valid for 1 hour. For the next worker, create
+  a new token on the master:
   `sudo -u kontiner-master kt node token create --ttl 1h --data-dir /var/lib/kontiner-master`.
-- Nama node default adalah hostname worker; ubah dengan `--name worker-a`.
-- Installer dan versi worker dipin ke versi master, karena worker tidak boleh
-  lebih baru dari master.
-- Data worker ada di `/var/lib/kontiner`. Seperti master, bila belum di Btrfs
-  installer membuat image Btrfs 30G otomatis; `--btrfs-image SIZE`,
-  `--no-btrfs-image`, dan `--worker-data-dir DIR` juga berlaku di sini. Menjalankan ulang installer
-  memakai identitas worker yang sudah tersimpan. [Panduan worker](docs/setup-worker.md#instal-worker-node)
+- The node name defaults to the worker's hostname; change it with `--name worker-a`.
+- The installer and worker version are pinned to the master's version, because
+  a worker must never be newer than the master.
+- Worker data lives in `/var/lib/kontiner`. As on the master, if it is not on
+  Btrfs the installer creates a 30G Btrfs image automatically; `--btrfs-image SIZE`,
+  `--no-btrfs-image`, and `--worker-data-dir DIR` work here too. Add
+  `--open-nodeports` to also open NodePorts 30000–32767 in ufw. Rerunning the
+  installer reuses the worker identity it already stored. [Worker guide](docs/setup-worker.md#install-a-worker-node)
 
-Cek dari host master bahwa node sudah `Ready`:
+From the master host, check that the node is `Ready`:
 
 ```sh
 kt get nodes
 ```
 
-### 3. Instal CLI
+### 3. Install the CLI
 
-Di host master, `kt` sudah terpasang dan siap pakai. Untuk mesin lain (laptop,
-CI), buat kredensial di master, salin direktorinya ke mesin itu, lalu pasang CLI
-sekaligus context-nya (tanpa `sudo`):
+On the master host, `kt` is already installed and ready to use. For other
+machines (a laptop, CI), create credentials on the master, copy the directory to
+that machine, then install the CLI together with its context (without `sudo`):
 
 ```sh
-# di master
+# on the master
 sudo kt master user create alice --role operator --data-dir /var/lib/kontiner-master --out ./alice && sudo chown -R "$USER" ./alice
-# di mesin lain, setelah menyalin ./alice
+# on the other machine, after copying ./alice
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sh -s -- --server https://10.0.0.5:9433 --credentials ./alice
 kt get nodes
 ```
 
-Tanpa `--server`/`--credentials`, installer hanya memasang binary `kt` ke
-`~/.local/bin`. Detail lain: [Instal binary CLI saja](#instal-binary-cli-saja).
+Without `--server`/`--credentials`, the installer only installs the `kt` binary
+into `~/.local/bin`. More details: [Install only the CLI binary](#install-only-the-cli-binary).
 
-### Kelola layanan
+### Manage the services
 
 ```sh
-sudo systemctl restart kontiner-control-plane.target  # master dan worker sistem
-sudo systemctl restart kontiner-worker.service        # dari host worker node
+sudo systemctl restart kontiner-control-plane.target  # master and system worker
+sudo systemctl restart kontiner-worker.service        # on a worker node host
 sudo journalctl -u kontiner-master -u kontiner-master-worker -n 50 --no-pager
 ```
 
-Untuk mencopot, lihat [Uninstall](#uninstall). Untuk memasang langkah demi
-langkah dari checkout repositori (build `kt`, Btrfs, unit systemd, join, dan
-context), lihat [Instal dari source](docs/install-from-source.md).
+To remove Kontiner, see [Uninstall](#uninstall). To install step by step from
+a repository checkout (building `kt`, Btrfs, systemd units, joining, and
+contexts), see [Install from source](docs/install-from-source.md).
 
-### Demo satu host dari source
+### Single-host demo from source
 
-Demo membangun `kt` dengan Go 1.26+ dan GNU Make serta menjalankan master di
-port 9443. Jalankan dari checkout repositori:
+The demo builds `kt` with Go 1.26+ and GNU Make and runs the master on port
+9443. Run it from a repository checkout:
 
 ```sh
 git clone https://github.com/savana-id/kontiner.git && cd kontiner
-scripts/setup-demo.sh up            # juga: status, down, purge
-REDIS=1 scripts/setup-demo.sh up    # opsional: deploy Redis dan tur CLI
-POSTGRES=1 scripts/setup-demo.sh     # opsional: deploy dan uji PostgreSQL
+scripts/setup-demo.sh up            # also: status, down, purge
+REDIS=1 scripts/setup-demo.sh up    # optional: deploy Redis and a CLI tour
+POSTGRES=1 scripts/setup-demo.sh     # optional: deploy and test PostgreSQL
 export KONTINER_CONFIG=~/kontiner-demo/config.json
 bin/kt get nodes
 ```
 
-Demo baru yang hanya mengaktifkan monitoring atau Vault memakai
-`master-worker-node`. Gunakan `SYSTEM_WORKER=1` untuk memilih mode itu secara
-eksplisit. Demo Redis/PostgreSQL satu host memakai worker biasa. [Pilihan demo](docs/setup-master.md#demo-satu-host)
+A new demo that only enables monitoring or Vault uses `master-worker-node`.
+Use `SYSTEM_WORKER=1` to choose that mode explicitly. The single-host
+Redis/PostgreSQL demos use a regular worker. [Demo options](docs/setup-master.md#single-host-demo)
 
 ### Deploy
 
-Image harus bisa ditarik worker dari registry HTTPS (lihat `kt registry init` di [setup worker](docs/setup-worker.md)).
+Workers must be able to pull the image from an HTTPS registry (see `kt registry init` in [worker setup](docs/setup-worker.md)).
 
 ```yaml
 # hello.yaml
@@ -142,48 +171,47 @@ spec:
   readiness: { path: /ready, port: 8080 }
 ```
 
-Gunakan context demo atau context operator untuk menjalankan perintah berikut.
-Installer sudah menambahkan context `master` untuk user yang menjalankan `sudo`.
-Sebagai root, awali perintah `kt` dengan
+Use the demo context or an operator context to run the commands below. The
+installer already added a `master` context for the user who ran `sudo`. As
+root, prefix `kt` commands with
 `sudo env KONTINER_CONFIG=/etc/kontiner/admin-context.json`.
 
 ```sh
-kt apply -f hello.yaml --dry-run     # validasi saja
+kt apply -f hello.yaml --dry-run     # validate only
 kt apply -f hello.yaml --wait
 kt describe box hello
 ```
 
-Ingin contoh aplikasi lengkap? `kt box init` menulis `box.yaml` berisi Gitea
-(Git self-hosted dengan web UI) dan database PostgreSQL-nya, keduanya dari Docker Hub:
+Want a complete example application? `kt box init` writes a `box.yaml` with
+Gitea (self-hosted Git with a web UI) and its PostgreSQL database, both from Docker Hub:
 
 ```sh
-kt box init                          # atau: kt box init NAMA [-f FILE] [--host git.example.com]
+kt box init                          # or: kt box init NAME [-f FILE] [--host git.example.com]
 kt secret set gitea credentials \
   --from-literal db_password=$(openssl rand -hex 24) \
   --from-literal secret_key=$(openssl rand -hex 32)
-kt apply -f box.yaml --wait          # lalu buka http://WORKER_IP:30300/
+kt apply -f box.yaml --wait          # then open http://WORKER_IP:30300/
 ```
 
-Untuk membuka aplikasi lewat hostname dan HTTPS, pasang Traefik sekali, lalu
-tambahkan Ingress ke Box. Satu Traefik di `master-worker-node` melayani semua
-Ingress di port 80/443 ([Ingress dan TLS](docs/networking.md#ingress-publik-dan-tls)):
+To serve an application by hostname over HTTPS, install Traefik once, then add
+an Ingress to the Box. A single Traefik on `master-worker-node` serves every
+Ingress on ports 80/443 ([Ingress and TLS](docs/networking.md#ingress-public-and-tls)):
 
 ```sh
 kt setup traefik
 ```
 
-Tanpa master, worker juga bisa menjalankan Box dari berkas lokal: salin `hello.yaml` ke `/var/lib/kontiner/boxes/` lalu `sudo kt worker run` ([mode standalone](docs/setup-worker.md#mode-standalone-tanpa-master)).
+A worker can also run a Box from a local file without a master: copy `hello.yaml` to `/var/lib/kontiner/boxes/` and run `sudo kt worker run` ([standalone mode](docs/setup-worker.md#standalone-mode-without-a-master)).
 
-Selanjutnya: [setup master](docs/setup-master.md), [setup worker](docs/setup-worker.md), [deploy Box](docs/deploy-box.md), dan [status implementasi](tasks.md). Master memakai etcd embedded secara default.
+Next: [master setup](docs/setup-master.md), [worker setup](docs/setup-worker.md), [deploying a Box](docs/deploy-box.md), and the [implementation status](tasks.md). The master uses embedded etcd by default.
 
+Ready-made example manifests are in [`scripts/samples/`](scripts/samples), including `web.yaml` (stateless), `redis.yaml` (stateful), and [PostgreSQL active/passive](scripts/samples/postgres-active-passive.md) with streaming replication and manual failover.
 
-Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples), termasuk `web.yaml` (stateless), `redis.yaml` (stateful), dan [PostgreSQL active/passive](scripts/samples/postgres-active-passive.md) dengan streaming replication dan failover manual.
+### Viewing resources
 
-### Melihat resource
+`kt get KIND` accepts plural names, singular names, or short names:
 
-`kt get KIND` menerima nama jamak, tunggal, atau singkatan:
-
-| Kind | Juga diterima |
+| Kind | Also accepted |
 |---|---|
 | `nodes` | `node`, `no` |
 | `boxes` | `box`, `bx` |
@@ -196,83 +224,83 @@ Contoh manifest siap pakai ada di [`scripts/samples/`](scripts/samples), termasu
 | `external-secrets` | `external-secret`, `externalsecret`, `externalsecrets`, `es` |
 | `secrets` | `secret` |
 
-Contoh: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt delete bx shop`. Identitas deployer (CI) hanya melihat resource milik Box yang boleh ia pakai.
+Examples: `kt get box`, `kt get svc --output json`, `kt describe bx shop`, `kt delete bx shop`. A deployer (CI) identity only sees resources of the Boxes it is allowed to use.
 
 ## Uninstall
 
-Dari host master atau worker, jalankan `uninstall.sh`. Untuk worker yang
-tergabung di cluster, jalankan `kt node drain NODE` dari master lebih dulu.
+On the master or worker host, run `uninstall.sh`. For a worker that has joined
+a cluster, run `kt node drain NODE` from the master first.
 
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/uninstall.sh | sudo sh -s --
 ```
 
-Secara default, skrip ini menghentikan dan menonaktifkan service, menghapus
-container yang tersisa, bridge `kontiner0` dan tabel nft `kontiner`, unit
-systemd, serta `/usr/local/bin/kt`. Data dan `/etc/kontiner` tetap ada sehingga
-installer bisa memasang ulang dengan CA, data etcd, identitas worker, dan volume
-yang sama. Tambahkan `--purge` untuk juga menghapus direktori data (termasuk
-semua volume), image Btrfs buatan installer beserta entri fstab-nya,
-`/etc/kontiner`, user `kontiner-master`, serta context `master` dan
-kredensialnya milik user yang menjalankan `sudo`. Skrip meminta konfirmasi; tanpa
-terminal, pakai `--purge --yes`. Penghapusan ini tidak bisa dibatalkan.
+By default, the script stops and disables the services and removes leftover
+containers, the `kontiner0` bridge and the `kontiner` nft tables, the systemd
+units, and `/usr/local/bin/kt`. Data and `/etc/kontiner` are kept, so the
+installer can reinstall with the same CA, etcd data, worker identity, and
+volumes. Add `--purge` to also remove the data directories (including every
+volume), the installer-created Btrfs image and its fstab entry,
+`/etc/kontiner`, the `kontiner-master` user, and the `master` context and
+credentials of the user who ran `sudo`. The script asks for confirmation;
+without a terminal, use `--purge --yes`. This removal cannot be undone.
 
-## Instal binary CLI saja
+## Install only the CLI binary
 
-Untuk Linux amd64 dan arm64, tanpa Go dan tanpa login GitHub. Memasang rilis terbaru:
+For Linux amd64 and arm64, with no Go and no GitHub login. Installs the latest release:
 
 ```sh
 curl -fsSL https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sh
 kt version
 ```
 
-Versi tertentu (untuk skrip dan CI), dengan installer dari rilis yang sama:
+A specific version (for scripts and CI), with the installer from the same release:
 
 ```sh
-curl -fsSL https://github.com/savana-id/kontiner/releases/download/v0.1.1/install.sh | sh -s -- --version v0.1.1
+curl -fsSL https://github.com/savana-id/kontiner/releases/download/v0.1.13/install.sh | sh -s -- --version v0.1.13
 ```
 
-- Binary dipasang ke `~/.local/bin` secara default. Ubah dengan `--bin-dir DIR`.
-- Tanpa `--version`, rilis terbaru yang dipasang.
-- Jalankan perintah yang sama dengan versi baru untuk upgrade.
-- Installer memilih binary sesuai arsitektur, lalu memverifikasi SHA-256 terhadap `SHA256SUMS` rilis.
-- `latest` di-resolve sekali menjadi satu tag. Binary dan `SHA256SUMS` selalu diambil dari tag itu.
-- Unduhan hanya lewat HTTPS (TLS 1.2+, tanpa redirect ke HTTP), baik memakai curl maupun wget.
-- Di CI, pin tag yang sama untuk `install.sh` dan `--version`. Rilis sebelum `v0.1.1` belum memuat `install.sh` sebagai aset; untuk rilis itu ambil installer dari `https://raw.githubusercontent.com/savana-id/kontiner/TAG/install.sh`.
-- Installer juga memastikan binary bisa dijalankan dan versinya sesuai sebelum mengganti binary lama secara atomik. Bila ada kegagalan, binary lama tetap utuh.
+- The binary goes into `~/.local/bin` by default. Change it with `--bin-dir DIR`.
+- Without `--version`, the latest release is installed.
+- Run the same command with a newer version to upgrade.
+- The installer picks the binary for your architecture, then verifies its SHA-256 against the release's `SHA256SUMS`.
+- `latest` is resolved once to a single tag. The binary and `SHA256SUMS` are always fetched from that tag.
+- Downloads use HTTPS only (TLS 1.2+, no redirects to HTTP), with either curl or wget.
+- In CI, pin the same tag for `install.sh` and `--version`. Releases before `v0.1.1` do not ship `install.sh` as an asset; for those, fetch the installer from `https://raw.githubusercontent.com/savana-id/kontiner/TAG/install.sh`.
+- The installer also checks that the binary runs and reports the expected version before it atomically replaces the old binary. If anything fails, the old binary stays intact.
 
-Verifikasi manual tanpa installer:
+Manual verification without the installer:
 
 ```sh
 curl -fsSLO https://github.com/savana-id/kontiner/releases/latest/download/kt-linux-amd64
 curl -fsSLO https://github.com/savana-id/kontiner/releases/latest/download/SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify kt-linux-amd64 --repo savana-id/kontiner   # asal build (provenance)
+gh attestation verify kt-linux-amd64 --repo savana-id/kontiner   # build provenance
 ```
 
-Checksum hanya menjamin unduhan utuh. Asal artefak dibuktikan oleh attestasi build provenance GitHub, yang bisa diverifikasi dengan `gh attestation verify`.
+A checksum only proves the download is intact. The artifact's origin is proven by GitHub's build provenance attestation, which you can verify with `gh attestation verify`.
 
-Setiap merge ke `main` yang mengubah kode menjadi rilis setelah CI lulus (`.github/workflows/auto-release.yml`): versi patch naik (`v0.1.0` → `v0.1.1`). Label pull request `release:minor` menaikkan versi minor, `release:skip` tidak membuat rilis, dan merge yang hanya mengubah dokumentasi (`docs/`, `*.md`) tidak dirilis. Tag `vX.Y.Z` yang di-push manual juga dirilis (`.github/workflows/release.yml`). Tag `v1` untuk action tetap dipindahkan secara sengaja (`promote-action.yml`). Artefak dibangun dengan `scripts/dist.sh`, dan `scripts/test-install.sh` menguji installer secara offline.
+Every merge to `main` that changes code becomes a release once CI passes (`.github/workflows/auto-release.yml`): the patch version goes up (`v0.1.0` → `v0.1.1`). The pull request label `release:minor` bumps the minor version, `release:skip` creates no release, and merges that only change documentation (`docs/`, `*.md`) are not released. A `vX.Y.Z` tag pushed by hand is released too (`.github/workflows/release.yml`). The action's `v1` tag is only moved deliberately (`promote-action.yml`). Artifacts are built with `scripts/dist.sh`, and `scripts/test-install.sh` tests the installer offline.
 
-## Deploy dari GitHub Actions
+## Deploy from GitHub Actions
 
-Action **Kontiner Deploy** menjalankan `kt apply -f <manifest> --wait` dari
-workflow GitHub: mengunduh `kt` dari rilis yang dipilih, memverifikasinya
-dengan `SHA256SUMS`, apply manifest Box, menunggu rollout, lalu mengisi
-output dan ringkasan job.
+The **Kontiner Deploy** action runs `kt apply -f <manifest> --wait` from a
+GitHub workflow: it downloads `kt` from the chosen release, verifies it against
+`SHA256SUMS`, applies the Box manifest, waits for the rollout, then fills in the
+outputs and the job summary.
 
-### 1. Yang perlu disiapkan
+### 1. What you need
 
-| Yang dibutuhkan | Dari mana |
+| Requirement | Where it comes from |
 | --- | --- |
-| API Kontiner yang bisa dijangkau runner lewat HTTPS | Runner GitHub (`ubuntu-latest`) butuh alamat publik. Untuk API privat, pakai runner self-hosted di jaringan cluster. |
-| Manifest Box di repo aplikasi, misalnya `deploy/box.yaml` | [docs/deploy-box.md](docs/deploy-box.md) |
-| Image yang sudah di-push ke registry yang bisa diakses worker | Build dan push di job sebelumnya |
-| Identitas deployer (sertifikat klien) | Diterbitkan di host master, lihat langkah 2 |
+| A Kontiner API the runner can reach over HTTPS | GitHub runners (`ubuntu-latest`) need a public address. For a private API, use a self-hosted runner on the cluster network. |
+| A Box manifest in the application repo, for example `deploy/box.yaml` | [docs/deploy-box.md](docs/deploy-box.md) |
+| An image already pushed to a registry the workers can reach | Build and push it in an earlier job |
+| A deployer identity (client certificate) | Issued on the master host, see step 2 |
 
-### 2. Terbitkan identitas deployer
+### 2. Issue a deployer identity
 
-Jalankan di host master. Ganti `hello` dengan nama Box.
+Run this on the master host. Replace `hello` with the Box name.
 
 ```sh
 sudo /usr/local/bin/kt master user create github-ci-hello \
@@ -280,43 +308,42 @@ sudo /usr/local/bin/kt master user create github-ci-hello \
   --data-dir /var/lib/kontiner-master --out ci/
 ```
 
-Perintah ini menulis `ci/ca.crt`, `ci/client.crt`, dan `ci/client.key`.
-`--box` membatasi identitas ke Box itu saja. Peran deployer bisa apply,
-rollback, mengubah workload (scale/env), melihat Box, serta melihat dan
-membatalkan operasinya sendiri; tidak bisa mengelola node, secret, atau
-identitas.
+This writes `ci/ca.crt`, `ci/client.crt`, and `ci/client.key`. `--box` limits
+the identity to that Box. The deployer role can apply, roll back, change
+workloads (scale/env), view the Box, and view and cancel its own operations; it
+cannot manage nodes, secrets, or identities.
 
-### 3. Simpan sebagai secret GitHub
+### 3. Store them as GitHub secrets
 
-Di repo aplikasi: **Settings → Environments → New environment** (misalnya
-`production`), lalu tambahkan empat secret ini:
+In the application repo: **Settings → Environments → New environment** (for
+example `production`), then add these four secrets:
 
-| Secret | Isi |
+| Secret | Contents |
 | --- | --- |
-| `KONTINER_SERVER` | URL API, misalnya `https://kontiner.example.com:9433` atau `https://203.0.113.10:9443` |
-| `KONTINER_CA_CERT` | isi `ci/ca.crt` |
-| `KONTINER_CLIENT_CERT` | isi `ci/client.crt` |
-| `KONTINER_CLIENT_KEY` | isi `ci/client.key` |
+| `KONTINER_SERVER` | The API URL, for example `https://kontiner.example.com:9433` or `https://203.0.113.10:9443` |
+| `KONTINER_CA_CERT` | contents of `ci/ca.crt` |
+| `KONTINER_CLIENT_CERT` | contents of `ci/client.crt` |
+| `KONTINER_CLIENT_KEY` | contents of `ci/client.key` |
 
-Atau dengan `gh` CLI:
+Or with the `gh` CLI:
 
 ```sh
 gh secret set KONTINER_SERVER --env production --body https://kontiner.example.com:9433
 gh secret set KONTINER_CA_CERT --env production < ci/ca.crt
 gh secret set KONTINER_CLIENT_CERT --env production < ci/client.crt
 gh secret set KONTINER_CLIENT_KEY --env production < ci/client.key
-rm -rf ci/   # jangan simpan kunci di disk lebih lama dari perlu
+rm -rf ci/   # don't keep the key on disk longer than needed
 ```
 
-Host di `KONTINER_SERVER` harus tercantum di sertifikat server API: nama atau
-IP dari `--advertise` master. Sertifikat deployer kedaluwarsa sesuai
-`--valid-for`. Terbitkan ulang lalu perbarui `KONTINER_CLIENT_CERT` dan
-`KONTINER_CLIENT_KEY` sebelum tanggal itu.
+The host in `KONTINER_SERVER` must be listed in the API server certificate: a
+name or IP from the master's `--advertise`. The deployer certificate expires
+according to `--valid-for`. Reissue it and update `KONTINER_CLIENT_CERT` and
+`KONTINER_CLIENT_KEY` before that date.
 
 ### 4. Workflow
 
-Simpan sebagai `.github/workflows/deploy.yml` di repo aplikasi
-(juga ada di [examples/github-actions/deploy.yml](examples/github-actions/deploy.yml)):
+Save this as `.github/workflows/deploy.yml` in the application repo
+(also available at [examples/github-actions/deploy.yml](examples/github-actions/deploy.yml)):
 
 ```yaml
 name: Deploy
@@ -325,7 +352,7 @@ on:
     branches: [main]
 permissions:
   contents: read
-concurrency:            # satu deploy per Box; push berikutnya menunggu
+concurrency:            # one deploy per Box; the next push waits
   group: deploy-hello
   cancel-in-progress: false
 jobs:
@@ -335,9 +362,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - id: deploy
-        uses: savana-id/kontiner@v0.1.2
+        uses: savana-id/kontiner@v0.1.13
         with:
-          kontiner-version: v0.1.2
+          kontiner-version: v0.1.13
           manifest: deploy/box.yaml
           server: ${{ secrets.KONTINER_SERVER }}
           ca-cert: ${{ secrets.KONTINER_CA_CERT }}
@@ -348,44 +375,44 @@ jobs:
         run: echo "Box ${{ steps.deploy.outputs.box }}: ${{ steps.deploy.outputs.status }} (${{ steps.deploy.outputs.operation-id }})"
 ```
 
-`savana-id/kontiner@v0.1.2` adalah action di root repo, sama seperti di
-Marketplace; rilis sebelum `v0.1.2` hanya punya path
-`savana-id/kontiner/actions/kontiner-deploy@<tag>`. Tag `@v1` baru bisa
-dipakai setelah dipromosikan (`promote-action.yml`). Untuk versi action yang
-benar-benar tetap, pin ke SHA commit: `savana-id/kontiner@<sha40> # v0.1.2`.
+`savana-id/kontiner@v0.1.13` is the action at the repo root, the same one as on
+the Marketplace; releases before `v0.1.2` only have the path
+`savana-id/kontiner/actions/kontiner-deploy@<tag>`. The `@v1` tag works only
+after it has been promoted (`promote-action.yml`). For an action version that
+never changes, pin a commit SHA: `savana-id/kontiner@<sha40> # v0.1.13`.
 
-### Input
+### Inputs
 
-| Input | Wajib | Default | Keterangan |
+| Input | Required | Default | Description |
 | --- | --- | --- | --- |
-| `manifest` | ya | | Path manifest Box, relatif ke workspace |
-| `kontiner-version` | ya | | Rilis `kt` yang dijalankan, misalnya `v0.1.2`. `latest` ditolak agar deploy bisa direproduksi. Harus kompatibel dengan versi master. |
-| `server` | ya, kecuali pakai `context` | | URL `https://` API Kontiner |
-| `ca-cert` | bersama `server` | | PEM CA cluster |
-| `client-cert` | bersama `server` | | PEM sertifikat deployer |
-| `client-key` | bersama `server` | | PEM kunci deployer |
-| `context` | tidak | | Nama context `kt` yang sudah dikonfigurasi di runner self-hosted, pengganti empat input koneksi |
-| `timeout` | tidak | `15m` | Lama menunggu rollout. Timeout tidak membatalkan operasi. |
-| `download-url` | tidak | rilis GitHub | Mirror `https://` aset rilis; tetap diverifikasi dengan `SHA256SUMS` |
+| `manifest` | yes | | Path to the Box manifest, relative to the workspace |
+| `kontiner-version` | yes | | The `kt` release to run, for example `v0.1.13`. `latest` is rejected so deploys are reproducible. Must be compatible with the master's version. |
+| `server` | yes, unless `context` is used | | `https://` URL of the Kontiner API |
+| `ca-cert` | with `server` | | PEM of the cluster CA |
+| `client-cert` | with `server` | | PEM of the deployer certificate |
+| `client-key` | with `server` | | PEM of the deployer key |
+| `context` | no | | Name of a `kt` context already configured on a self-hosted runner, instead of the four connection inputs |
+| `timeout` | no | `15m` | How long to wait for the rollout. A timeout does not cancel the operation. |
+| `download-url` | no | GitHub release | An `https://` mirror of the release assets; still verified against `SHA256SUMS` |
 
-### Output
+### Outputs
 
-| Output | Isi |
+| Output | Contents |
 | --- | --- |
-| `operation-id` | ID operasi apply (juga terisi saat timeout) |
-| `box` | Nama Box |
-| `status` | `Succeeded`, `Failed`, `Aborted`, `Running` (timeout), atau `Error` |
-| `timed-out` | `"true"` bila waktu tunggu habis dan operasi masih berjalan |
+| `operation-id` | ID of the apply operation (also set on timeout) |
+| `box` | Box name |
+| `status` | `Succeeded`, `Failed`, `Aborted`, `Running` (timeout), or `Error` |
+| `timed-out` | `"true"` when the wait ran out and the operation is still running |
 
-Step gagal bila status bukan `Succeeded`. Saat timeout, lanjutkan dengan
-`kt operation wait <operation-id>`. Error "operasi lain sedang berjalan"
-berarti deploy lain untuk Box yang sama belum selesai; `concurrency` di atas
-mencegahnya. Panduan lengkap, kontrak kode keluar, dan cara kerja action ada
-di [docs/deploy-box.md](docs/deploy-box.md#deploy-dari-ci).
+The step fails when the status is not `Succeeded`. After a timeout, continue
+with `kt operation wait <operation-id>`. An "another operation is running"
+error means another deploy for the same Box has not finished; the
+`concurrency` block above prevents it. The full guide, the exit code contract,
+and how the action works are in [docs/deploy-box.md](docs/deploy-box.md#deploying-from-ci).
 
-## Mulai pengembangan
+## Getting started with development
 
-Gunakan Go 1.26 atau versi kompatibel yang lebih baru, serta GNU Make.
+Use Go 1.26 or a compatible newer version, and GNU Make.
 
 ```sh
 make help
@@ -393,10 +420,10 @@ make check
 ./bin/kt --help
 ```
 
-Jalankan `make test` untuk tes Go, `make test-race` untuk race detector, dan
-`make fmt` untuk format Go. Gunakan `make test PKG=./internal/image
-TEST_FLAGS=-v` untuk menguji satu paket.
+Run `make test` for the Go tests, `make test-race` for the race detector, and
+`make fmt` to format Go code. Use `make test PKG=./internal/image
+TEST_FLAGS=-v` to test a single package.
 
-`make test-install` dan `make test-action` menjalankan uji integrasi lokal.
-`make dist TAG=v0.1.0` membuat binary Linux amd64/arm64 dan `SHA256SUMS` di
-`dist/v0.1.0/`. `make clean` menghapus binary lokal dari `bin/`.
+`make test-install` and `make test-action` run local integration tests.
+`make dist TAG=v0.1.13` builds Linux amd64/arm64 binaries and `SHA256SUMS` in
+`dist/v0.1.13/`. `make clean` removes local binaries from `bin/`.

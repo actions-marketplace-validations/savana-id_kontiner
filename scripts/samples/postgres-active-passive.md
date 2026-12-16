@@ -1,59 +1,59 @@
-# Contoh PostgreSQL active/passive
+# PostgreSQL active/passive example
 
-[Manifest](postgres-active-passive.yaml) menjalankan PostgreSQL 17 di Box
-`postgres-ha`. `pg-primary` menerima penulisan. `pg-standby` menyalin data awal
-dengan `pg_basebackup`, lalu memakai streaming replication asinkron. Masing-masing
-workload punya volume persisten sendiri. Kedua workload berkomunikasi di jaringan
-Box; akses database dari luar Box perlu dikonfigurasi terpisah. [PostgreSQL streaming replication](https://www.postgresql.org/docs/17/warm-standby.html)
+The [manifest](postgres-active-passive.yaml) runs PostgreSQL 17 in the Box
+`postgres-ha`. `pg-primary` accepts writes. `pg-standby` copies the initial
+data with `pg_basebackup`, then uses asynchronous streaming replication. Each
+workload has its own persistent volume. Both workloads talk over the Box
+network; database access from outside the Box has to be configured separately. [PostgreSQL streaming replication](https://www.postgresql.org/docs/17/warm-standby.html)
 
 ## Setup
 
-Untuk demo satu host, setup sekaligus uji tulis dan baca lewat:
+For a single-host demo, set it up and test writes and reads in one go:
 
 ```sh
 POSTGRES=1 scripts/setup-demo.sh
-# Jika master dan worker demo sudah aktif:
+# If the demo master and worker are already running:
 scripts/setup-demo.sh postgres
 ```
 
-Skrip membuat Secret dan memasang Box pada instalasi pertama. Pada pemanggilan
-berikutnya, skrip memakai Box yang sudah ada dan mengulang uji tulis-baca jika
-`pg-primary` masih aktif. Jika primary lama sudah diatur ke nol replika setelah
-failover, skrip menampilkan status instance dan melewati uji.
-Untuk setup manual atau dua worker, lanjutkan dengan langkah di bawah.
+The script creates the Secret and installs the Box on the first install. On
+later runs, it uses the existing Box and repeats the write/read test if
+`pg-primary` is still active. If the old primary has been set to zero replicas
+after a failover, the script shows the instance status and skips the test.
+For a manual setup or two workers, continue with the steps below.
 
-Pada instalasi pertama, uji menulis satu baris `hello-from-primary` ke tabel
-`public.kontiner_replication_demo` di primary. Skrip kemudian membaca baris
-dengan ID yang sama di standby, sambil memastikan standby masih dalam recovery.
-Untuk mengulang uji sebelum failover, jalankan:
+On the first install, the test writes one row `hello-from-primary` to the
+table `public.kontiner_replication_demo` on the primary. The script then reads
+the row with the same ID on the standby, while checking that the standby is
+still in recovery. To repeat the test before a failover, run:
 
 ```sh
 scripts/setup-demo.sh postgres-check
 ```
 
-Setiap uji menampilkan SQL dan hasil kedua instance di terminal dan mencatatnya
-ke `${DEMO_DIR:-$HOME/kontiner-demo}/postgres-check.log`. Log menampilkan query
-`SELECT` sekali walau standby perlu beberapa percobaan untuk mengejar primary.
-Jika standby belum dapat membaca baris setelah 60 detik, skrip melaporkan
-kegagalan dan baris tetap tersimpan di primary.
+Each test shows the SQL and both instances' results in the terminal and records
+them in `${DEMO_DIR:-$HOME/kontiner-demo}/postgres-check.log`. The log shows the
+`SELECT` query once even if the standby needs a few attempts to catch up with
+the primary. If the standby still cannot read the row after 60 seconds, the
+script reports a failure and the row stays on the primary.
 
-Untuk uji kehilangan satu worker, siapkan dua worker dan tempatkan volume pada
-node yang berbeda sebelum apply. Ganti nama worker sesuai `kt get nodes`.
-Pada setup manual satu host, lewatkan dua perintah ini. Kedua workload tetap memakai
-volume terpisah pada host yang sama.
+To test losing a worker, prepare two workers and place the volumes on
+different nodes before the apply. Replace the worker names to match
+`kt get nodes`. On a manual single-host setup, skip these two commands. Both
+workloads still use separate volumes on the same host.
 
 ```sh
 kt volume create pg-primary-data --node worker-a --wait
 kt volume create pg-standby-data --node worker-b --wait
 ```
 
-Aturan replika di manifest memakai CIDR Kontiner standar `10.88.0.0/16`.
-Sesuaikan baris `host replication` jika cluster memakai CIDR lain.
+The replication rule in the manifest uses Kontiner's standard CIDR `10.88.0.0/16`.
+Adjust the `host replication` line if the cluster uses another CIDR.
 
-Untuk instalasi pertama, buat dua password dan simpan sebagai Secret Box.
-Jalankan blok ini sekali untuk dua volume baru. Simpan kredensial di penyimpanan
-rahasia jika akan dipakai klien. Mengganti isi Secret setelah bootstrap tidak
-mengubah password role PostgreSQL yang sudah dibuat.
+For the first install, create two passwords and store them as a Box Secret.
+Run this block once, for two new volumes. Keep the credentials in a secret
+store if clients will use them. Changing the Secret's contents after bootstrap
+does not change the passwords of PostgreSQL roles that were already created.
 
 ```sh
 (
@@ -71,14 +71,14 @@ kt apply -f scripts/samples/postgres-active-passive.yaml --wait
 kt get instances --box postgres-ha
 ```
 
-## Verifikasi database
+## Verify the database
 
-Gunakan ID instance dan kolom node dari `kt get instances -b postgres-ha`.
-Jalankan perintah di host worker masing-masing. Untuk demo, ganti
-`/var/lib/kontiner/runc` dengan `"$WORKER_DIR/runc"`, misalnya
-`/mnt/btrfs/kontiner-demo/runc`. ID angka user mengikuti image PostgreSQL
-17 Bookworm. Status `Ready` Kontiner menandai proses container sudah berjalan;
-pakai SQL ini untuk memastikan database dan replikasi siap. [Definisi image](https://github.com/docker-library/postgres/blob/master/17/bookworm/Dockerfile)
+Use the instance IDs and node column from `kt get instances -b postgres-ha`.
+Run the commands on each worker host. For the demo, replace
+`/var/lib/kontiner/runc` with `"$WORKER_DIR/runc"`, for example
+`/mnt/btrfs/kontiner-demo/runc`. The numeric user ID follows the PostgreSQL 17
+Bookworm image. Kontiner's `Ready` status means the container process is
+running; use this SQL to make sure the database and replication are ready. [Image definition](https://github.com/docker-library/postgres/blob/master/17/bookworm/Dockerfile)
 
 ```sh
 sudo runc --root /var/lib/kontiner/runc exec --user 999:999 "$PRIMARY_ID" \
@@ -87,21 +87,21 @@ sudo runc --root /var/lib/kontiner/runc exec --user 999:999 "$STANDBY_ID" \
   psql -X -U postgres -d postgres -c 'SELECT pg_is_in_recovery(), pg_last_wal_replay_lsn();'
 ```
 
-Primary seharusnya menampilkan `replicator`, `streaming`, dan `async`. Di standby,
-`pg_is_in_recovery()` seharusnya `t` dan posisi replay WAL terisi. [Monitoring replikasi](https://www.postgresql.org/docs/17/warm-standby.html#STREAMING-REPLICATION)
+The primary should show `replicator`, `streaming`, and `async`. On the standby,
+`pg_is_in_recovery()` should be `t` and the WAL replay position should be set. [Monitoring replication](https://www.postgresql.org/docs/17/warm-standby.html#STREAMING-REPLICATION)
 
-## Failover manual
+## Manual failover
 
-1. Untuk switchover terencana, jeda penulisan aplikasi. Catat
-   `SELECT pg_current_wal_flush_lsn();` di primary dan tunggu sampai
-   `pg_last_wal_replay_lsn()` di standby mencapai posisi itu. Jika primary
-   gagal mendadak, transaksi yang belum tersalin dapat hilang karena replikasi
-   berjalan asinkron. [Replikasi asinkron](https://www.postgresql.org/docs/17/warm-standby.html#STREAMING-REPLICATION)
-2. Salin manifest dan set `spec.replicas: 0` untuk `pg-primary`. Apply salinan itu.
-   Pastikan proses primary lama berhenti sebelum promosi. Jika worker lama tidak
-   bisa dijangkau, fence host tersebut, misalnya dengan mematikannya lewat
-   manajemen infrastruktur. Pertahankan `pg-primary` pada nol replika.
-3. Di host standby, gunakan ID instance terkini untuk promosi dan verifikasi.
+1. For a planned switchover, pause application writes. Note
+   `SELECT pg_current_wal_flush_lsn();` on the primary and wait until
+   `pg_last_wal_replay_lsn()` on the standby reaches that position. If the
+   primary fails suddenly, transactions not yet copied can be lost, because
+   replication is asynchronous. [Asynchronous replication](https://www.postgresql.org/docs/17/warm-standby.html#STREAMING-REPLICATION)
+2. Copy the manifest and set `spec.replicas: 0` for `pg-primary`. Apply that
+   copy. Make sure the old primary process has stopped before promoting. If the
+   old worker cannot be reached, fence that host, for example by powering it
+   off through infrastructure management. Keep `pg-primary` at zero replicas.
+3. On the standby host, use the current instance ID to promote and verify.
 
    ```sh
    sudo runc --root /var/lib/kontiner/runc exec --user 999:999 "$STANDBY_ID" \
@@ -110,8 +110,7 @@ Primary seharusnya menampilkan `replicator`, `streaming`, dan `async`. Di standb
      psql -X -U postgres -d postgres -c 'SELECT pg_is_in_recovery();'
    ```
 
-   Pindahkan koneksi penulisan ke `pg-standby` setelah `pg_promote` menghasilkan
-   `t` dan `pg_is_in_recovery()` menghasilkan `f`. Gunakan hostname tersebut dari
-   dalam Box. Untuk menambah redundansi kembali, buat standby baru dari primary
-   yang sudah dipromosikan. Simpan manifest hasil failover sebagai konfigurasi
-   deployment berikutnya. [Fungsi promosi PostgreSQL](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-RECOVERY-CONTROL)
+   Move write connections to `pg-standby` once `pg_promote` returns `t` and
+   `pg_is_in_recovery()` returns `f`. Use that hostname from inside the Box. To
+   add redundancy again, create a new standby from the promoted primary. Keep
+   the post-failover manifest as the configuration for the next deployment. [PostgreSQL promotion functions](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-RECOVERY-CONTROL)
