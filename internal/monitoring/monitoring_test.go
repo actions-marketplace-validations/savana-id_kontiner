@@ -82,3 +82,40 @@ func TestManifestWithoutMaster(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestGrafanaIngress(t *testing.T) {
+	raw, err := Manifest(Options{GrafanaPassword: "pw", GrafanaHost: "Grafana.Lab.Example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := manifest.Parse(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Ingresses) != 1 {
+		t.Fatalf("ingresses: %+v", b.Ingresses)
+	}
+	in := b.Ingresses[0]
+	if in.Name != GrafanaIngress || in.Spec.Host != "grafana.lab.example" || in.Spec.Path != "/" ||
+		in.Spec.Service != "grafana" || in.Spec.TLSRef != DefaultGrafanaTLSRef {
+		t.Errorf("ingress: %+v", in)
+	}
+	raw, err = Manifest(Options{GrafanaPassword: "pw", GrafanaHost: "grafana.lab.example", GrafanaTLSRef: "my-cert"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = manifest.Parse(bytes.NewReader(raw)); b.Ingresses[0].Spec.TLSRef != "my-cert" {
+		t.Errorf("tlsRef: %+v", b.Ingresses[0])
+	}
+	if raw, _ = Manifest(Options{GrafanaPassword: "pw"}); bytes.Contains(raw, []byte("kind: Ingress")) {
+		t.Error("Ingress without a host")
+	}
+	for _, o := range []Options{
+		{GrafanaPassword: "pw", GrafanaHost: "bad host"},
+		{GrafanaPassword: "pw", GrafanaHost: "grafana.lab.example", GrafanaTLSRef: "a/b"},
+	} {
+		if _, err := Manifest(o); err == nil {
+			t.Errorf("accepted %+v", o)
+		}
+	}
+}
