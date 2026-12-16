@@ -129,7 +129,7 @@ configure_worker_mode() {
 	fi
 	if [[ $worker_mode == 1 ]]; then
 		if [[ ${REDIS:-0} == 1 || ${POSTGRES:-0} == 1 || ${NETWORK:-0} == 1 ]]; then
-			die "master-worker-node runs system Boxes; use a regular worker for Redis/PostgreSQL/network (SYSTEM_WORKER=0 on a fresh single-worker demo)"
+			die "master-worker-node runs system Boxes; Redis/PostgreSQL/network need a regular worker. Start a fresh demo (deletes demo state): SYSTEM_WORKER=0 $0 restart"
 		fi
 		if [[ -n $joined_name && $joined_name != master-worker-node ]]; then
 			die "worker data belongs to $joined_name; use fresh demo and worker directories for a dedicated system worker"
@@ -495,7 +495,13 @@ postgres_replication_check() {
 network_demo() (
 	alive "$DEMO_DIR/master.pid" && alive_root "$DEMO_DIR/worker.pid" || die "start the demo with $0 up first"
 	command -v jq >/dev/null || die "jq is required for the network demo"
-	sudo -v
+	# box1/box2 are application Boxes: they need a worker other than
+	# master-worker-node, which runs system Boxes only.
+	if ! "$K" get nodes --output json | jq -e 'any(.[]; .name != "master-worker-node")' >/dev/null; then
+		die "this demo's only worker is master-worker-node, which runs system Boxes only, so box1/box2 cannot be placed.
+Start a fresh demo with a regular worker (deletes the current demo state):
+  SYSTEM_WORKER=0 NETWORK=1 $0 restart"
+	fi
 	say "network: two Boxes, box1 (foo, bar) and box2 (der, dor); each workload answers HTTP on :8080 with its name"
 	show kt apply -f "$root/scripts/samples/network-box1.yaml" --wait
 	show kt apply -f "$root/scripts/samples/network-box2.yaml" --wait
@@ -504,15 +510,23 @@ network_demo() (
 	network_check
 )
 
-# net_instance prints "ID IP" of a ready local instance of a workload.
+# net_instance prints "ID IP" of a ready instance of a workload.
 net_instance() {
-	"$K" get instances --box "$1" --output json | jq -r --arg w "$2" --arg node "$NODE" \
-		'first(.[] | select(.workload == $w and .node == $node and .ready and (.stopping != true) and (.ip // "") != "")) | "\(.id) \(.ip)"'
+	"$K" get instances --box "$1" --output json | jq -r --arg w "$2" \
+		'first(.[] | select(.workload == $w and .ready and (.stopping != true) and (.ip // "") != "")) | "\(.id) \(.ip)"'
 }
 
-# net_get runs wget inside instance $1 against http://$2:8080/.
+# net_get runs wget inside instance $1 against http://$2:8080/ with kt exec.
+# busybox wget has no connect timeout, so the container's own timeout bounds
+# it: a dropped connection reports "timed out" instead of hanging.
 net_get() {
-	sudo timeout 15 runc --root "$WORKER_DIR/runc" exec "$1" wget -q -O - -T 4 "http://$2:8080/" 2>&1
+	local out rc=0
+	out=$("$K" exec --timeout 15s "$1" -- timeout 5 wget -q -O - "http://$2:8080/" 2>&1) || rc=$?
+	case $rc in
+	0) printf '%s' "$out" ;;
+	124 | 143) printf 'timed out after 5s%s' "${out:+: $out}"; return 1 ;;
+	*) printf 'exit %s%s' "$rc" "${out:+: $out}"; return 1 ;;
+	esac
 }
 
 network_check() {
@@ -521,7 +535,7 @@ network_check() {
 	for w in box1/foo box1/bar box2/der box2/dor; do
 		id= addr=
 		read -r id addr < <(net_instance "${w%/*}" "${w#*/}") || true
-		[[ -n $id && -n $addr ]] || die "no ready local instance of ${w#*/} in ${w%/*}"
+		[[ -n $id && -n $addr ]] || die "no ready instance of ${w#*/} in ${w%/*}"
 		ids[${w#*/}]=$id ips[${w#*/}]=$addr
 	done
 
@@ -529,8 +543,8 @@ network_check() {
 	# allowed FROM TARGET WANT: same Box, must answer WANT (DNS may lag a moment).
 	allowed() {
 		local out= i
-		printf '\033[1;36m[%s]$ wget -qO- http://%s:8080/\033[0m   # same Box: allowed\n' "$1" "$2"
-		for i in 1 2 3 4 5; do
+		printf '\033[1;36m$ kt exec %s -- wget -qO- http://%s:8080/\033[0m   # [%s] same Box: allowed\n' "${ids[$1]}" "$2" "$1"
+		for i in 1 2 3; do
 			out=$(net_get "${ids[$1]}" "$2") && [[ $out == "$3" ]] && break
 			sleep 1
 		done
@@ -538,14 +552,14 @@ network_check() {
 			echo "  ok: answered \"$out\""
 			passed=$((passed + 1))
 		else
-			echo "  FAIL: expected \"$3\", got: ${out:-nothing}"
+			echo "  FAIL: expected \"$3\", got: ${out:-no output}"
 			failed=$((failed + 1))
 		fi
 	}
 	# blocked FROM TARGET: another Box, must not answer.
 	blocked() {
 		local out
-		printf '\033[1;36m[%s]$ wget -qO- http://%s:8080/\033[0m   # other Box: must be blocked\n' "$1" "$2"
+		printf '\033[1;36m$ kt exec %s -- wget -qO- http://%s:8080/\033[0m   # [%s] other Box: must be blocked\n' "${ids[$1]}" "$2" "$1"
 		if out=$(net_get "${ids[$1]}" "$2"); then
 			echo "  FAIL: reached it, answered \"$out\""
 			failed=$((failed + 1))
