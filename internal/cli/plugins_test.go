@@ -158,3 +158,164 @@ func TestSetupPluginRendersPinnedImage(t *testing.T) {
 		t.Fatal("tag-only image accepted")
 	}
 }
+
+const backupPluginManifest = `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: {{ quote .Box }}}
+spec:
+  members: [{kind: Workload, name: operator}]
+  apiAccess: {scope: objects}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: operator}
+spec:
+  image: {{ quote .Image }}
+  replicas: 1
+  scaling: {mode: manual}
+  resources: {requests: {cpu: 25m, memory: 32Mi}}
+  env: [{name: KONTINER_API_URL, value: {{ quote .APIURL }}}]
+`
+
+const backupAgentManifest = `apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: agent}
+spec:
+  image: {{ quote .Image }}
+  args: [agent]
+  replicas: 1
+  scaling: {mode: manual}
+  resources: {requests: {cpu: 10m, memory: 16Mi}}
+  env: [{name: KONTINER_API_URL, value: {{ quote .APIURL }}}]
+`
+
+// A descriptor with kinds installs one cluster-wide plugin: no --box, its
+// kinds registered with its Box as owner, then its Box applied.
+func TestSetupClusterWidePlugin(t *testing.T) {
+	tmp := t.TempDir()
+	desc := pluginDescriptor{Name: "backup", Version: "v0.1.0", API: "v1",
+		Image: "registry.example/backup@sha256:" + strings.Repeat("c", 64),
+		Kinds: []pluginKind{{Kind: "Backup", Group: "backup.example.io", Version: "v1",
+			Schema: json.RawMessage(`{"type": "object", "required": ["volume"]}`)}},
+		Operator: &pluginPart{Manifest: "operator.yaml.tmpl"}, BoxAgent: &pluginPart{Manifest: "agent.yaml.tmpl"}}
+	b, _ := json.Marshal(desc)
+	path := filepath.Join(tmp, "backup.json")
+	for name, body := range map[string]string{"backup.json": string(b), "operator.yaml.tmpl": backupPluginManifest, "agent.yaml.tmpl": backupAgentManifest} {
+		if err := os.WriteFile(filepath.Join(tmp, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := []string{"setup", "backup", "--descriptor", path, "--api-url", "https://master.example"}
+	if code, _, errout := run(append(base, "--box", "notes", "--print")...); code != deploy.ExitInvalid || !strings.Contains(errout, "cluster-wide") {
+		t.Fatalf("--box accepted: %d %s", code, errout)
+	}
+	code, out, errout := run(append(base, "--print")...)
+	if code != 0 || !strings.Contains(out, `metadata: {name: "plugin-backup"}`) || !strings.Contains(out, "scope: objects") ||
+		!strings.Contains(out, "# boxAgent: the master runs it as backup-agent") || !strings.Contains(out, "args: [agent]") {
+		t.Fatalf("print: %d %s %s", code, out, errout)
+	}
+
+	e := startAPI(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	if code, _, errout := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(errout)
+	}
+	oldPoll := pollInterval
+	pollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { pollInterval = oldPoll })
+	code, out, errout = run(append(base, "--timeout", "25ms")...)
+	if code != deploy.ExitTimeout || !strings.Contains(out, "kind Backup (backup.example.io/v1) registered, owned by plugin-backup") ||
+		!strings.Contains(out, "its agent backup-agent runs in each Box with objects of Backup") {
+		t.Fatalf("install: %d %s %s", code, out, errout)
+	}
+	if p, err := e.m.GetPlugin("backup"); err != nil || p.Agent == nil || p.Agent.Image != desc.Image || p.Box != "plugin-backup" {
+		t.Fatalf("plugin: %+v %v", p, err)
+	}
+	def, err := e.m.GetKind("Backup")
+	if err != nil || def.Owner != "plugin-backup" || def.Group != "backup.example.io" {
+		t.Fatalf("kind: %+v %v", def, err)
+	}
+	if _, err := e.m.GetBox("plugin-backup"); err != nil {
+		t.Fatalf("plugin Box: %v", err)
+	}
+
+	notes := filepath.Join(tmp, "notes.yaml")
+	if err := os.WriteFile(notes, []byte(`apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: notes}
+spec: {members: [{kind: Workload, name: web}, {kind: Backup, name: nightly}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: web}
+spec:
+  image: registry.lab.example/web:1
+  replicas: 1
+  resources: {requests: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: backup.example.io/v1
+kind: Backup
+metadata: {name: nightly}
+spec: {volume: data}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errout := run("apply", "-f", notes); code != 0 {
+		t.Fatalf("apply: %d %s %s", code, out, errout)
+	}
+	if rec, err := e.m.GetBox("notes"); err != nil || len(rec.Bundle.Agents) != 1 || rec.Bundle.Agents[0].Workload != "backup-agent" {
+		t.Fatalf("notes agent: %+v %v", rec.Bundle.Agents, err)
+	}
+	if code, out, errout := run("describe", "kind", "Backup"); code != 0 || !strings.Contains(out, "Kind:  Kind") || !strings.Contains(out, "plugin-backup") {
+		t.Errorf("describe kind: %d %s %s", code, out, errout)
+	}
+	if code, out, errout := run("describe", "plugin", "backup"); code != 0 || !strings.Contains(out, "Kind:  Plugin") || !strings.Contains(out, "plugin-backup") {
+		t.Errorf("describe plugin: %d %s %s", code, out, errout)
+	}
+	if code, _, errout := run("describe", "objects", "nightly"); code != deploy.ExitInvalid {
+		t.Errorf("describe objects: %d %s", code, errout)
+	}
+	if code, out, errout := run("get", "plugins"); code != 0 || !strings.Contains(out, "backup-agent") || !strings.Contains(out, "plugin-backup") {
+		t.Errorf("get plugins: %d %s %s", code, out, errout)
+	}
+	if code, out, errout := run("get", "kinds"); code != 0 || !strings.Contains(out, "Backup") || !strings.Contains(out, "backup.example.io/v1") || !strings.Contains(out, "plugin-backup") {
+		t.Errorf("get kinds: %d %s %s", code, out, errout)
+	}
+	for _, args := range [][]string{{"get", "backups"}, {"get", "objects", "Backup", "-b", "notes"}} {
+		if code, out, errout := run(args...); code != 0 || !strings.Contains(out, "notes") || !strings.Contains(out, "nightly") {
+			t.Errorf("%v: %d %s %s", args, code, out, errout)
+		}
+	}
+	if code, _, errout := run("get", "restores"); code != deploy.ExitInvalid || !strings.Contains(errout, "unknown kind") {
+		t.Errorf("unknown kind: %d %s", code, errout)
+	}
+}
+
+// The sample plugin in plugins/uptime installs as written, and its example
+// Box gets the agent.
+func TestSetupUptimeSample(t *testing.T) {
+	dir := filepath.Join("..", "..", "plugins", "uptime")
+	base := []string{"setup", "uptime", "--descriptor", filepath.Join(dir, "descriptor.json"), "--api-url", "https://master.example"}
+	code, out, errout := run(append(base, "--print")...)
+	if code != 0 || !strings.Contains(out, "args: [operator]") || !strings.Contains(out, "args: [agent]") {
+		t.Fatalf("print: %d %s %s", code, out, errout)
+	}
+	e := startAPI(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	if code, _, errout := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(errout)
+	}
+	oldPoll := pollInterval
+	pollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { pollInterval = oldPoll })
+	if code, out, errout := run(append(base, "--timeout", "25ms")...); code != deploy.ExitTimeout || !strings.Contains(out, "its agent uptime-agent runs in each Box with objects of UptimeCheck") {
+		t.Fatalf("install: %d %s %s", code, out, errout)
+	}
+	if code, out, errout := run("apply", "-f", filepath.Join(dir, "example-box.yaml"), "--timeout", "25ms"); code != 0 && code != deploy.ExitTimeout {
+		t.Fatalf("apply example: %d %s %s", code, out, errout)
+	}
+	rec, err := e.m.GetBox("notes")
+	if err != nil || len(rec.Bundle.Agents) != 1 || rec.Bundle.Agents[0].Workload != "uptime-agent" {
+		t.Fatalf("example Box agents: %+v %v", rec.Bundle.Agents, err)
+	}
+}

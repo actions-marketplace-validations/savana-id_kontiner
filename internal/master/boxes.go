@@ -99,6 +99,9 @@ func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (Ap
 // applyBox is ApplyBox; keepScaled false records b's replica counts as
 // given (PatchWorkload: the patch says what it changes).
 func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, keepScaled bool) (ApplyResult, error) {
+	if err := m.CheckObjects(b); err != nil {
+		return ApplyResult{}, err
+	}
 	sum, _, err := digest(b)
 	if err != nil {
 		return ApplyResult{}, err
@@ -138,13 +141,17 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 	}
 	declared := rec.DeclaredReplicas
 	if keepScaled {
-		declared = declaredReplicas(b)
+		declared = declaredReplicas(b.WithoutAgents())
 		if kept := keepScaledReplicas(rec, b); kept != nil {
-			if sum, _, err = digest(kept); err != nil {
-				return ApplyResult{}, err
-			}
 			b = kept
 		}
+	}
+	// The agents of the plugins whose kinds the Box uses, as registered now.
+	if b, err = m.withAgents(b); err != nil {
+		return ApplyResult{}, err
+	}
+	if sum, _, err = digest(b); err != nil {
+		return ApplyResult{}, err
 	}
 	// A new declared count is recorded too, so the next apply compares
 	// with it.
@@ -155,12 +162,17 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 		if err != nil {
 			return ApplyResult{}, err
 		}
+		old := rec.Bundle
 		rec.Revision = max(rec.Revision, top) + 1
 		rec.Digest, rec.Bundle, rec.UpdatedAt, rec.DeclaredReplicas = sum, *b, time.Now().UTC(), declared
 		if err := m.recordRevision(rec, rev); err != nil {
 			return ApplyResult{}, err
 		}
 		msg = fmt.Sprintf("recorded revision %d", rec.Revision)
+		// The revision is recorded: a failure here only delays watchers
+		// until their next deadline, when they get the full list anyway.
+		_ = m.dropRemovedStatuses(rec.Name, &old, b)
+		_ = m.objectsChanged(objectKinds(&old, b))
 	}
 	if op, err = m.Operations.SetRef(op.ID, revRef(rec.Name, rec.Revision)); err != nil {
 		return ApplyResult{}, err

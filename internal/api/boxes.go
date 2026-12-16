@@ -59,8 +59,9 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 		forbiddenBox(w, id, b.Box)
 		return
 	}
-	if b.APIAccess != nil && (id.Role != ca.RoleOperator || !master.PluginBox(b.Box) || master.SystemBox(b.APIAccess.Boxes[0])) {
-		writeErr(w, http.StatusForbidden, CodeForbidden, "only operators can grant Box API access to a non-system target")
+	if a := b.APIAccess; a != nil && (id.Role != ca.RoleOperator || !master.PluginBox(b.Box) ||
+		a.Scope == manifest.ScopeSecretsWrite && master.SystemBox(a.Boxes[0])) {
+		writeErr(w, http.StatusForbidden, CodeForbidden, "only operators can grant API access, only to a plugin Box, and never to a system target")
 		return
 	}
 	if b.Box != master.IngressBox {
@@ -74,6 +75,10 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 			}
 		}
 	}
+	if err := s.M.CheckObjects(b); err != nil {
+		invalidManifest(w, err)
+		return
+	}
 	if r.URL.Query().Get("dryRun") == "true" {
 		writeJSON(w, http.StatusOK, map[string]any{"box": b.Box, "members": b.Members, "valid": true})
 		return
@@ -85,6 +90,9 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 	}
 	res, err := s.M.ApplyBox(b, key, id.Caller())
 	switch {
+	case errors.Is(err, manifest.ErrInvalid):
+		invalidManifest(w, err)
+		return
 	case errors.Is(err, operation.ErrTargetBusy):
 		writeErr(w, http.StatusConflict, CodeConflict, "another operation is in progress for box "+b.Box+"; wait for it or abort it")
 		return
@@ -96,6 +104,18 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, ApplyResponse{Result: result(res.Operation, res.Box), Changed: res.Changed})
+}
+
+// invalidManifest answers a *manifest.Error (or another error) as 400.
+func invalidManifest(w http.ResponseWriter, err error) {
+	var inv *manifest.Error
+	if !errors.As(err, &inv) {
+		fromError(w, err)
+		return
+	}
+	var body InvalidManifest
+	body.Error.Code, body.Error.Message, body.Error.Problems = CodeInvalid, "invalid manifest", inv.Problems
+	writeJSON(w, http.StatusBadRequest, body)
 }
 
 // forbiddenBox rejects a deployer whose certificate is scoped to other Boxes.

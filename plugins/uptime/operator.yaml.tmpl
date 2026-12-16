@@ -1,0 +1,28 @@
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: {{ quote .Box }}}
+spec:
+  members:
+    - {kind: Workload, name: operator}
+    - {kind: Service, name: uptime}
+  apiAccess: {scope: objects}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: operator}
+spec:
+  image: {{ quote .Image }}
+  args: [operator]
+  replicas: 1
+  scaling: {mode: manual}
+  resources: {requests: {cpu: 25m, memory: 32Mi}}
+  env: [{name: KONTINER_API_URL, value: {{ quote .APIURL }}}]
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata: {name: uptime}
+spec:
+  workload: operator
+  protocol: http
+  port: 8080
+  targetPort: 8080
