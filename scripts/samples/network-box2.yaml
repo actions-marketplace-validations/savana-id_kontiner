@@ -1,0 +1,55 @@
+# Contoh isolasi jaringan: dua Box, masing-masing dua workload.
+#
+#   box1: foo, bar      box2: der, dor
+#
+#   kt apply -f scripts/samples/network-box1.yaml --wait
+#   kt apply -f scripts/samples/network-box2.yaml --wait
+#   scripts/setup-demo.sh network       # uji koneksi dari dalam instance
+#   kt delete bx box1 --wait ; kt delete bx box2 --wait
+#
+# Setiap workload adalah busybox httpd di port 8080 yang menjawab dengan
+# namanya sendiri. Di dalam Box yang sama, workload saling menjangkau lewat
+# nama (`bar`, `bar.box1`) dan IP. Antar-Box diblokir: nama Box lain tidak
+# ter-resolve (NXDOMAIN) dan IP internalnya tidak bisa dihubungi.
+#
+# Box ini: box2 (der, dor).
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: box2
+spec:
+  members:
+    - { kind: Workload, name: der }
+    - { kind: Workload, name: dor }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: der
+spec:
+  image: docker.io/library/busybox:1.36
+  command: ["sh", "-c", "echo $NAME > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"]
+  env:
+    - { name: NAME, value: der }
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 16Mi }
+    limits: { cpu: 200m, memory: 32Mi, pids: 32 }
+  readiness: { path: /, port: 8080 }
+  progressDeadline: 5m
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: dor
+spec:
+  image: docker.io/library/busybox:1.36
+  command: ["sh", "-c", "echo $NAME > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"]
+  env:
+    - { name: NAME, value: dor }
+  replicas: 1
+  resources:
+    requests: { cpu: 50m, memory: 16Mi }
+    limits: { cpu: 200m, memory: 32Mi, pids: 32 }
+  readiness: { path: /, port: 8080 }
+  progressDeadline: 5m
