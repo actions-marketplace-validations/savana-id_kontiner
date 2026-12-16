@@ -537,7 +537,9 @@ func TestIngressReadinessNeedsAcknowledgement(t *testing.T) {
 		t.Fatalf("succeeded without ingress ack: %s %+v", got.Phase, ing)
 	}
 	c, _ := l.m.IngressConfig()
-	if len(c.Routes) != 1 || len(c.Routes[0].Backends) != 1 || c.Routes[0].Backends[0].Address != "a:8080" {
+	// Backends are on the instance network: the instance's address.
+	if len(c.Routes) != 1 || len(c.Routes[0].Backends) != 1 || !strings.HasPrefix(c.Routes[0].Backends[0].Address, "10.88.0.") ||
+		!strings.HasSuffix(c.Routes[0].Backends[0].Address, ":8080") {
 		t.Errorf("routes = %+v", c.Routes)
 	}
 	if _, err := l.m.AckIngress(c.Generation + 5); !errors.Is(err, ErrFutureGeneration) {

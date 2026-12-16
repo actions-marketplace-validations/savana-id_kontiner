@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"sync"
@@ -34,6 +35,7 @@ type listener struct {
 	endpoints []string
 	next      int
 	name      string
+	proxyHdr  bool // send a PROXY protocol v1 header first
 }
 
 // Sync opens, updates, and closes listeners to match nodePorts. A port that
@@ -68,7 +70,7 @@ func (p *Proxy) Sync(nodePorts []NodePort) error {
 		name := np.Box + "/" + np.Service
 		if l, ok := p.ports[port]; ok {
 			l.mu.Lock()
-			l.endpoints, l.name = eps, name
+			l.endpoints, l.name, l.proxyHdr = eps, name, np.ProxyProtocol
 			l.mu.Unlock()
 			continue
 		}
@@ -77,7 +79,7 @@ func (p *Proxy) Sync(nodePorts []NodePort) error {
 			errs = append(errs, fmt.Sprintf("nodePort %d (%s): %v", port, name, err))
 			continue
 		}
-		l := &listener{ln: ln, endpoints: eps, name: name}
+		l := &listener{ln: ln, endpoints: eps, name: name, proxyHdr: np.ProxyProtocol}
 		p.ports[port] = l
 		p.logf("nodeport: %d -> %s", port, name)
 		go p.serve(l)
@@ -123,13 +125,13 @@ func (p *Proxy) serve(l *listener) {
 func (p *Proxy) forward(l *listener, c net.Conn) {
 	defer c.Close()
 	l.mu.Lock()
-	eps := l.endpoints
+	eps, proxyHdr := l.endpoints, l.proxyHdr
 	start := l.next
 	l.next++
 	l.mu.Unlock()
 	dial := p.Dial
 	if dial == nil {
-		dial = markedDial
+		dial = MarkedDial
 	}
 	var up net.Conn
 	for i := range eps {
@@ -145,6 +147,11 @@ func (p *Proxy) forward(l *listener, c net.Conn) {
 		return // no ready endpoint answers: close the client connection
 	}
 	defer up.Close()
+	if proxyHdr {
+		if _, err := io.WriteString(up, ProxyHeader(c.RemoteAddr(), c.LocalAddr())); err != nil {
+			return
+		}
+	}
 	done := make(chan struct{}, 2)
 	pipe := func(dst, src net.Conn) {
 		_, _ = io.Copy(dst, src)
@@ -159,9 +166,30 @@ func (p *Proxy) forward(l *listener, c net.Conn) {
 	<-done
 }
 
-// markedDial connects with SO_MARK set to ProxyMark (needs CAP_NET_ADMIN;
-// the agent runs as root).
-func markedDial(ctx context.Context, addr string) (net.Conn, error) {
+// ProxyHeader is the PROXY protocol v1 line for a connection from src to
+// dst (https://www.haproxy.org/download/2.9/doc/proxy-protocol.txt).
+func ProxyHeader(src, dst net.Addr) string {
+	s, okS := src.(*net.TCPAddr)
+	d, okD := dst.(*net.TCPAddr)
+	if !okS || !okD {
+		return "PROXY UNKNOWN\r\n"
+	}
+	sa, _ := netip.AddrFromSlice(s.IP)
+	da, _ := netip.AddrFromSlice(d.IP)
+	sa, da = sa.Unmap(), da.Unmap()
+	switch {
+	case sa.Is4() && da.Is4():
+		return fmt.Sprintf("PROXY TCP4 %s %s %d %d\r\n", sa, da, s.Port, d.Port)
+	case sa.Is6() && da.Is6():
+		return fmt.Sprintf("PROXY TCP6 %s %s %d %d\r\n", sa, da, s.Port, d.Port)
+	}
+	return "PROXY UNKNOWN\r\n"
+}
+
+// MarkedDial connects with SO_MARK set to ProxyMark (needs CAP_NET_ADMIN;
+// the agent runs as root): the firewall lets such connections reach
+// instances from the host.
+func MarkedDial(ctx context.Context, addr string) (net.Conn, error) {
 	d := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
 		var serr error
 		if err := rc.Control(func(fd uintptr) {

@@ -1,6 +1,6 @@
 # Deploy sebuah Box
 
-**Status** — Format manifest, validasi, `kt apply` (`--dry-run`, `--wait`, `--output json`), `operation get|wait|abort`, `describe box`, `get boxes`, `rollback box`, `delete box`, `volume create`, dan controller rollout di master (Workload, readiness Service, pengakuan Ingress) sudah tersedia (✅). Worker dan controller ingress memakai API assignment, status instance, serta konfigurasi/ack ingress. **Agent worker belum menjalankan assignment dengan runc, dan controller NGINX belum memakai API ingress**, jadi rollout nyata menunggu integrasi itu.
+**Status** — Format manifest, validasi, `kt apply` (`--dry-run`, `--wait`, `--output json`), `operation get|wait|abort`, `describe box`, `get boxes`, `rollback box`, `delete box`, `volume create`, dan controller rollout di master (Workload, readiness Service, pengakuan Ingress) sudah tersedia (✅). Worker dan controller ingress memakai API assignment, status instance, serta konfigurasi/ack ingress. Controller ingress adalah Traefik yang dipasang dengan `kt setup traefik` (lihat [Jaringan](networking.md#ingress-publik-dan-tls)); tanpa Traefik, rollout Box dengan Ingress menunggu pengakuan ingress.
 
 Box adalah satuan deploy: satu bundel yang mengelompokkan Volume, Workload, Service, dan Ingress sehingga di-apply, di-rollback, dan dihapus bersama. Lihat [Konsep](concepts.md#box) untuk lingkup Box.
 
@@ -72,7 +72,7 @@ spec:
   host: notes.lab.example
   path: /
   service: notes
-  tlsRef: kv/ingress/notes
+  tlsRef: notes-tls        # Secret Box ini dengan kunci tls.crt dan tls.key
 ```
 
 ### User proses

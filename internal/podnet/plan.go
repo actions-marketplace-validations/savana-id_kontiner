@@ -47,6 +47,21 @@ type Plan struct {
 	// worker: only instances of the same Box may connect to each other.
 	Boxes     map[string][]string `json:"boxes,omitempty"`
 	NodePorts []NodePort          `json:"nodePorts,omitempty"`
+	// HostPorts are opened on this worker only, for the ingress controller
+	// running here: any port, and the proxy sends a PROXY protocol header
+	// so the controller sees the client's address.
+	HostPorts []NodePort `json:"hostPorts,omitempty"`
+	// Ingress lets the ingress controller's instances (another Box) reach
+	// the Ingress backends; nil when there is no controller.
+	Ingress *IngressAccess `json:"ingress,omitempty"`
+}
+
+// IngressAccess is the one exception to Box isolation: Sources (the
+// ingress controller's instances) may open connections to Backends
+// (IP:port of the instances behind an Ingress), cluster-wide.
+type IngressAccess struct {
+	Sources  []string `json:"sources"`
+	Backends []string `json:"backends"`
 }
 
 // Peer is another worker: its subnet is routed via its address.
@@ -56,13 +71,17 @@ type Peer struct {
 	Subnet  string `json:"subnet"`
 }
 
-// NodePort is a Service opened on every worker's address.
+// NodePort is a Service opened on every worker's address (or, as a host
+// port, on one worker).
 type NodePort struct {
 	Port    int    `json:"port"`
 	Box     string `json:"box"`
 	Service string `json:"service"`
 	// Endpoints are IP:targetPort of the Service's ready instances.
 	Endpoints []string `json:"endpoints"`
+	// ProxyProtocol prefixes every forwarded connection with a PROXY
+	// protocol v1 header carrying the client's address.
+	ProxyProtocol bool `json:"proxyProtocol,omitempty"`
 }
 
 // Validate checks a plan before the worker acts on it: addresses must
@@ -119,6 +138,30 @@ func (p Plan) Validate() error {
 			ap, err := netip.ParseAddrPort(ep)
 			if err != nil || !cluster.Contains(ap.Addr()) {
 				return fmt.Errorf("nodePort %d endpoint %q is not an address inside %s", np.Port, ep, p.ClusterCIDR)
+			}
+		}
+	}
+	for _, hp := range p.HostPorts {
+		if hp.Port < 1 || hp.Port > 65535 {
+			return fmt.Errorf("hostPort %d of %s/%s is not a port", hp.Port, hp.Box, hp.Service)
+		}
+		for _, ep := range hp.Endpoints {
+			ap, err := netip.ParseAddrPort(ep)
+			if err != nil || !cluster.Contains(ap.Addr()) {
+				return fmt.Errorf("hostPort %d endpoint %q is not an address inside %s", hp.Port, ep, p.ClusterCIDR)
+			}
+		}
+	}
+	if in := p.Ingress; in != nil {
+		for _, ip := range in.Sources {
+			if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() || !cluster.Contains(a) {
+				return fmt.Errorf("ingress source %q is not an address inside %s", ip, p.ClusterCIDR)
+			}
+		}
+		for _, ep := range in.Backends {
+			ap, err := netip.ParseAddrPort(ep)
+			if err != nil || !ap.Addr().Is4() || !cluster.Contains(ap.Addr()) || ap.Port() == 0 {
+				return fmt.Errorf("ingress backend %q is not IP:port inside %s", ep, p.ClusterCIDR)
 			}
 		}
 	}

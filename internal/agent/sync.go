@@ -74,6 +74,9 @@ type Syncer struct {
 	}
 	// Ship, when set, receives each assignment list: what to ship to Loki.
 	Ship *LogShipper
+	// Ingress, when set, acknowledges the configuration the local ingress
+	// controller has loaded.
+	Ingress *IngressAcker
 
 	epoch uint64
 	// cpEpoch is the control-plane epoch of the latest assignment list.
@@ -245,6 +248,11 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	for _, r := range res.Rejected {
 		if err := s.Exec.Stop(ctx, r.InstanceID); err != nil {
 			errs = append(errs, fmt.Sprintf("stop rejected %s: %v", r.InstanceID, err))
+		}
+	}
+	if s.Ingress != nil {
+		if err := s.Ingress.Check(ctx, list.Items, s.Exec.Instances()); err != nil {
+			errs = append(errs, err.Error())
 		}
 	}
 	if len(errs) > 0 {

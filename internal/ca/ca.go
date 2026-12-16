@@ -210,10 +210,13 @@ const (
 	// RoleDeployer is for CI: apply Boxes and follow or abort its own applies.
 	RoleDeployer = "kontiner:deployers"
 	RoleBox      = "kontiner:boxes"
+	// RoleIngress is the ingress controller (kt setup traefik): it may only
+	// read its routing configuration, TLS keys included.
+	RoleIngress = "kontiner:ingress"
 )
 
 func knownRole(r string) bool {
-	return r == RoleWorker || r == RoleOperator || r == RoleMonitoring || r == RoleDeployer || r == RoleBox
+	return r == RoleWorker || r == RoleOperator || r == RoleMonitoring || r == RoleDeployer || r == RoleBox || r == RoleIngress
 }
 
 // SignBoxCSR issues an instance identity with a master-selected Box name and
