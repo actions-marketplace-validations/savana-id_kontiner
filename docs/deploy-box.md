@@ -239,9 +239,9 @@ Create a `production` environment in GitHub and fill in the four secrets from th
 
 ```yaml
 - id: deploy
-  uses: savana-id/kontiner/actions/kontiner-deploy@v0.1.0
+  uses: savana-id/kontiner@v0.1.13
   with:
-    kontiner-version: v0.1.0        # the Kontiner release to run, must be explicit
+    kontiner-version: v0.1.13        # the Kontiner release to run, must be explicit
     manifest: deploy/box.yaml
     server: ${{ secrets.KONTINER_SERVER }}
     ca-cert: ${{ secrets.KONTINER_CA_CERT }}
@@ -273,7 +273,7 @@ Text from the CLI and API is printed between `::stop-commands::` markers with a 
 | Input | Required | Description |
 | --- | --- | --- |
 | `manifest` | yes | Path to the Box manifest |
-| `kontiner-version` | yes | An explicit release tag, for example `v0.1.0`. `latest` is rejected. |
+| `kontiner-version` | yes | An explicit release tag, for example `v0.1.13`. `latest` is rejected. |
 | `server` | yes, unless `context` | `https://` URL of the API |
 | `ca-cert`, `client-cert`, `client-key` | with `server` | PEMs from secrets. See how to issue them below the table. |
 | `context` | no | A CLI context already configured on a self-hosted runner |
