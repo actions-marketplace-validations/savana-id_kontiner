@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -273,12 +274,33 @@ const (
 )
 
 // IngressTLS returns the certificate of every routed host whose tlsRef
-// Secret exists and holds tls.crt and tls.key, and a note for each that
-// does not (the host is then served with the controller's default
-// certificate).
+// Secret holds tls.crt and tls.key, and a note for each that does not (the
+// host is then served with the controller's default certificate). A tlsRef
+// Secret that does not exist is created first with a self-signed
+// certificate for its hosts.
 func (m *Master) IngressTLS(routes []IngressRoute) ([]TLSPair, []string) {
 	var out []TLSPair
 	var notes []string
+	type ref struct{ box, name string }
+	hosts := map[ref][]string{}
+	var refs []ref
+	for _, r := range routes {
+		if r.TLSRef == "" || !manifest.ValidName(r.TLSRef) {
+			continue
+		}
+		k := ref{r.Box, r.TLSRef}
+		if _, ok := hosts[k]; !ok {
+			refs = append(refs, k)
+		}
+		if !slices.Contains(hosts[k], r.Host) {
+			hosts[k] = append(hosts[k], r.Host)
+		}
+	}
+	for _, k := range refs {
+		if err := m.ensureIngressCert(k.box, k.name, hosts[k]); err != nil {
+			notes = append(notes, fmt.Sprintf("%s: generating Secret %s: %v", k.box, k.name, err))
+		}
+	}
 	seen := map[string]bool{}
 	for _, r := range routes {
 		if r.TLSRef == "" || seen[r.Host] {

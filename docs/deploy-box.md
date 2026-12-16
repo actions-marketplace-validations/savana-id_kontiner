@@ -72,7 +72,7 @@ spec:
   host: notes.lab.example
   path: /
   service: notes
-  tlsRef: notes-tls        # a Secret of this Box with the keys tls.crt and tls.key
+  tlsRef: notes-tls        # a Secret of this Box with the keys tls.crt and tls.key (self-signed one generated if missing)
 ```
 
 ### Process user
