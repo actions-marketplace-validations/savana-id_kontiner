@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -37,6 +38,57 @@ func (s *Server) kindRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/kinds/{kind}", s.requireID(s.deleteKind, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/kinds/{kind}/objects", s.requireID(s.listObjects, ca.RoleOperator, ca.RoleDeployer, ca.RoleBox))
 	mux.HandleFunc("PUT /api/v1/kinds/{kind}/objects/{box}/{name}/status", s.requireID(s.putObjectStatus, ca.RoleOperator, ca.RoleBox))
+	mux.HandleFunc("GET /api/v1/plugins", s.requireID(s.listPlugins, ca.RoleOperator, ca.RoleDeployer))
+	mux.HandleFunc("GET /api/v1/plugins/{name}", s.requireID(s.getPlugin, ca.RoleOperator, ca.RoleDeployer))
+	mux.HandleFunc("PUT /api/v1/plugins/{name}", s.requireID(s.putPlugin, ca.RoleOperator))
+	mux.HandleFunc("DELETE /api/v1/plugins/{name}", s.requireID(s.deletePlugin, ca.RoleOperator))
+}
+
+// PluginRequest is the body of PUT /api/v1/plugins/{name}.
+type PluginRequest struct {
+	Box     string                 `json:"box"`
+	Version string                 `json:"version"`
+	Kinds   []string               `json:"kinds"`
+	Agent   *manifest.WorkloadSpec `json:"agent,omitempty"`
+}
+
+func (s *Server) listPlugins(w http.ResponseWriter, r *http.Request, id Identity) {
+	plugins, err := s.M.ListPlugins()
+	if err != nil {
+		fromError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": plugins})
+}
+
+func (s *Server) getPlugin(w http.ResponseWriter, r *http.Request, id Identity) {
+	def, err := s.M.GetPlugin(r.PathValue("name"))
+	if err != nil {
+		fromError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, def)
+}
+
+func (s *Server) putPlugin(w http.ResponseWriter, r *http.Request, id Identity) {
+	var req PluginRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	def, err := s.M.RegisterPlugin(master.PluginDef{Name: r.PathValue("name"), Box: req.Box, Version: req.Version, Kinds: req.Kinds, Agent: req.Agent}, time.Now())
+	if err != nil {
+		kindError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, def)
+}
+
+func (s *Server) deletePlugin(w http.ResponseWriter, r *http.Request, id Identity) {
+	if err := s.M.DeletePlugin(r.PathValue("name")); err != nil {
+		kindError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func kindError(w http.ResponseWriter, err error) {
@@ -52,7 +104,7 @@ func kindError(w http.ResponseWriter, err error) {
 
 func (s *Server) listKinds(w http.ResponseWriter, r *http.Request, id Identity) {
 	if id.Role == ca.RoleBox {
-		if _, ok := s.pluginCaller(id); !ok {
+		if _, ok := s.boxCaller(id); !ok {
 			writeErr(w, http.StatusForbidden, CodeForbidden, "not a live plugin instance")
 			return
 		}
@@ -67,7 +119,7 @@ func (s *Server) listKinds(w http.ResponseWriter, r *http.Request, id Identity) 
 
 func (s *Server) getKind(w http.ResponseWriter, r *http.Request, id Identity) {
 	if id.Role == ca.RoleBox {
-		if _, ok := s.pluginCaller(id); !ok {
+		if _, ok := s.boxCaller(id); !ok {
 			writeErr(w, http.StatusForbidden, CodeForbidden, "not a live plugin instance")
 			return
 		}
@@ -102,9 +154,9 @@ func (s *Server) deleteKind(w http.ResponseWriter, r *http.Request, id Identity)
 }
 
 // objectAccess decides which Boxes' objects of kind the caller sees:
-// operators every Box, deployers the Boxes they may use, and a plugin
-// instance every Box when its Box owns the kind. ok is false after an
-// error response.
+// operators every Box, deployers the Boxes they may use, the central
+// operator of the plugin that owns the kind every Box, and that plugin's
+// agent its own Box. ok is false after an error response.
 func (s *Server) objectAccess(w http.ResponseWriter, id Identity, def master.KindDef) (boxes func(string) bool, ok bool) {
 	switch id.Role {
 	case ca.RoleOperator:
@@ -112,8 +164,16 @@ func (s *Server) objectAccess(w http.ResponseWriter, id Identity, def master.Kin
 	case ca.RoleDeployer:
 		return id.MayUseBox, true
 	case ca.RoleBox:
-		if rec, live := s.pluginCaller(id); live && rec.Name == def.Owner {
+		c, live := s.boxCaller(id)
+		switch {
+		case !live:
+		case c.agentOf == "" && c.rec.Name == def.Owner:
 			return nil, true
+		case c.agentOf != "":
+			if p, err := s.M.GetPlugin(c.agentOf); err == nil && p.Box == def.Owner && slices.Contains(p.Kinds, def.Kind) {
+				own := c.rec.Name
+				return func(b string) bool { return b == own }, true
+			}
 		}
 	}
 	writeErr(w, http.StatusForbidden, CodeForbidden, "only the plugin that owns kind "+def.Kind+" ("+def.Owner+") may use its objects")
@@ -178,13 +238,17 @@ func (s *Server) putObjectStatus(w http.ResponseWriter, r *http.Request, id Iden
 		fromError(w, err)
 		return
 	}
+	box, name := r.PathValue("box"), r.PathValue("name")
 	if id.Role != ca.RoleOperator {
-		if rec, live := s.pluginCaller(id); !live || rec.Name != def.Owner {
-			writeErr(w, http.StatusForbidden, CodeForbidden, "only the plugin that owns kind "+def.Kind+" ("+def.Owner+") may report its status")
+		allowed, ok := s.objectAccess(w, id, def)
+		if !ok {
+			return
+		}
+		if allowed != nil && !allowed(box) {
+			writeErr(w, http.StatusForbidden, CodeForbidden, "a plugin agent reports status only for objects of its own Box")
 			return
 		}
 	}
-	box, name := r.PathValue("box"), r.PathValue("name")
 	if !manifest.ValidName(box) || !manifest.ValidName(name) {
 		writeErr(w, http.StatusBadRequest, CodeInvalid, "invalid Box or object name")
 		return

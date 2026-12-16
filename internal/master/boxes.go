@@ -102,6 +102,9 @@ func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, kee
 	if err := m.CheckObjects(b); err != nil {
 		return ApplyResult{}, err
 	}
+	if err := m.checkAgentNames(b); err != nil {
+		return ApplyResult{}, err
+	}
 	sum, _, err := digest(b)
 	if err != nil {
 		return ApplyResult{}, err
@@ -141,13 +144,17 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 	}
 	declared := rec.DeclaredReplicas
 	if keepScaled {
-		declared = declaredReplicas(b)
+		declared = declaredReplicas(b.WithoutAgents())
 		if kept := keepScaledReplicas(rec, b); kept != nil {
-			if sum, _, err = digest(kept); err != nil {
-				return ApplyResult{}, err
-			}
 			b = kept
 		}
+	}
+	// The agents of the plugins whose kinds the Box uses, as registered now.
+	if b, err = m.withAgents(b); err != nil {
+		return ApplyResult{}, err
+	}
+	if sum, _, err = digest(b); err != nil {
+		return ApplyResult{}, err
 	}
 	// A new declared count is recorded too, so the next apply compares
 	// with it.
