@@ -1,10 +1,13 @@
 package master
 
 import (
+	"bytes"
+	"crypto/tls"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/operation"
@@ -272,11 +275,43 @@ func TestIngressTLS(t *testing.T) {
 	if _, err := l.m.PutSecret("shop", "shop-tls", "ops", sdk.SecretUpdate{Values: map[string][]byte{TLSCertKey: []byte("CERT"), TLSKeyKey: []byte("KEY")}}); err != nil {
 		t.Fatal(err)
 	}
-	pairs, notes := l.m.IngressTLS(routes)
-	if len(pairs) != 1 || pairs[0].Host != "shop.lab.example" || string(pairs[0].Cert) != "CERT" || string(pairs[0].Key) != "KEY" {
-		t.Errorf("pairs %+v", pairs)
+	if _, err := l.m.PutSecret("news", "news-tls", "ops", sdk.SecretUpdate{Values: map[string][]byte{"other": []byte("x")}}); err != nil {
+		t.Fatal(err)
 	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "blog/web") {
+	routes = append(routes, IngressRoute{Box: "news", Ingress: "web", Host: "news.lab.example", TLSRef: "news-tls"})
+	pairs, notes := l.m.IngressTLS(routes)
+	// shop keeps its own pair; blog's missing Secret is generated; news's
+	// existing Secret without the keys is not touched.
+	if len(pairs) != 2 || pairs[0].Host != "shop.lab.example" || string(pairs[0].Cert) != "CERT" || string(pairs[0].Key) != "KEY" {
+		t.Fatalf("pairs %+v", pairs)
+	}
+	if pairs[1].Host != "blog.lab.example" || !certCovers(pairs[1].Cert, []string{"blog.lab.example"}, time.Now()) {
+		t.Errorf("blog pair %+v", pairs[1])
+	}
+	if _, err := tls.X509KeyPair(pairs[1].Cert, pairs[1].Key); err != nil {
+		t.Errorf("generated pair: %v", err)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "news/web") {
 		t.Errorf("notes %v", notes)
+	}
+
+	// Unchanged on the next poll.
+	again, _ := l.m.IngressTLS(routes)
+	if !bytes.Equal(again[1].Cert, pairs[1].Cert) {
+		t.Error("generated certificate regenerated without need")
+	}
+	// A new host on the same tlsRef renews it to cover both.
+	routes = append(routes, IngressRoute{Box: "blog", Ingress: "www", Host: "www.blog.lab.example", TLSRef: "missing"})
+	again, _ = l.m.IngressTLS(routes)
+	if !certCovers(again[1].Cert, []string{"blog.lab.example", "www.blog.lab.example"}, time.Now()) {
+		t.Error("generated certificate does not cover the new host")
+	}
+	// A plugin sync replaces the generated Secret, which then stays.
+	if _, err := l.m.PutSecret("blog", "missing", "box:vault", sdk.SecretUpdate{Values: map[string][]byte{TLSCertKey: []byte("VC"), TLSKeyKey: []byte("VK")}, Source: "v", SourceVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	again, _ = l.m.IngressTLS(routes)
+	if string(again[1].Cert) != "VC" {
+		t.Errorf("plugin certificate replaced: %q", again[1].Cert)
 	}
 }

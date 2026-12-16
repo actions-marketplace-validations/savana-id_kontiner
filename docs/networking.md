@@ -198,7 +198,8 @@ Use `--print` to see the manifest with the chosen ports without applying it.
 
 - A host with a certificate is served over HTTPS, and HTTP for that host is redirected (301) to HTTPS.
 - A host without `tlsRef` is served over HTTP only.
-- If the Secret does not exist yet or lacks either key, the host is still served with Traefik's default certificate and the master logs the reason.
+- If the Secret does not exist, the master creates it with a **self-signed** certificate (ECDSA P-256, valid one year) for every host that uses that `tlsRef`, and logs it. Browsers warn about it, so it is a placeholder: replace it with a trusted certificate by writing the Secret (`tls.crt`/`tls.key`) yourself or letting the Vault plugin sync it. Any such write replaces the generated Secret, and the master never touches it again. While the Secret is still the generated one, the master renews it 30 days before it expires and when a new host joins the `tlsRef`. Its source shows as `self-signed` in the Secret list.
+- If the Secret exists but lacks either key, the host is served with Traefik's default certificate and the master logs the reason.
 
 Hostname/path conflicts are validated at apply time.
 
