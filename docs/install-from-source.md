@@ -1,66 +1,69 @@
-# Instal dari source (manual)
+# Install from source (manual)
 
-Panduan ini memasang Kontiner langkah demi langkah dari checkout repositori,
-tanpa `install.sh`. Hasilnya sama dengan installer: master dan worker sistem
-lewat `kontiner-control-plane.target`, worker node lewat
-`kontiner-worker.service`, dan CLI dengan context siap pakai. Pakai panduan ini
-untuk membangun dari commit tertentu, mengaudit setiap langkah, atau host tanpa
-akses ke GitHub Releases. Untuk jalur cepat, lihat [Quick start](../README.md#quick-start).
+This guide installs Kontiner step by step from a repository checkout, without
+`install.sh`. The result is the same as with the installer: the master and
+system worker under `kontiner-control-plane.target`, worker nodes under
+`kontiner-worker.service`, and a CLI with a ready-to-use context. Use this
+guide to build from a specific commit, to audit every step, or for hosts
+without access to GitHub Releases. For the fast path, see the [Quick start](../README.md#quick-start).
 
-Contoh di bawah memakai:
+The examples below use:
 
-| Nilai | Contoh |
+| Value | Example |
 | --- | --- |
-| IPv4 privat master | `10.0.0.5` |
-| Port API | `9433` |
-| Data master | `/var/lib/kontiner-master` |
-| Data worker sistem (master) | `/var/lib/kontiner-system-worker` |
-| Data worker node | `/var/lib/kontiner` |
+| Master private IPv4 | `10.0.0.5` |
+| API port | `9433` |
+| Master data | `/var/lib/kontiner-master` |
+| System worker data (master) | `/var/lib/kontiner-system-worker` |
+| Worker node data | `/var/lib/kontiner` |
 
-## 1. Siapkan host (semua host)
+## 1. Prepare the hosts (every host)
 
-Kontiner butuh Linux amd64/arm64 dengan systemd dan cgroup v2. Pasang
-dependensi runtime. Contoh untuk Debian/Ubuntu:
+Kontiner needs Linux amd64/arm64 with systemd and cgroup v2. Install the
+runtime dependencies. For Debian/Ubuntu:
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y git make runc btrfs-progs iproute2 nftables util-linux
 ```
 
-Aktifkan IPv4 forwarding untuk jaringan instance:
+Enable IPv4 forwarding for the instance network:
 
 ```sh
 echo 'net.ipv4.ip_forward=1' | sudo tee /etc/sysctl.d/99-kontiner.conf
 sudo sysctl --system
 ```
 
-Untuk build, pasang [Go 1.26 atau lebih baru](https://go.dev/dl/) dan GNU Make di
-mesin build. Mesin build boleh berbeda dari host tujuan; cukup salin binary
-`kt` hasil build.
+If ufw is active, add the rules from [Host firewall](networking.md#host-firewall)
+(the installer does this for you; here it is a manual step).
+
+To build, install [Go 1.26 or newer](https://go.dev/dl/) and GNU Make on the
+build machine. The build machine may differ from the target hosts; just copy
+the built `kt` binary.
 
 ## 2. Build `kt`
 
 ```sh
 git clone https://github.com/savana-id/kontiner.git
 cd kontiner
-git checkout vX.Y.Z          # opsional: tag atau commit tertentu
-make build                   # menghasilkan bin/kt (statis, CGO_ENABLED=0)
+git checkout vX.Y.Z          # optional: a specific tag or commit
+make build                   # produces bin/kt (static, CGO_ENABLED=0)
 sudo install -m 0755 bin/kt /usr/local/bin/kt
 kt version
 ```
 
-Unit systemd mengharapkan binary di `/usr/local/bin/kt`. Pakai binary dari
-commit yang sama di master dan semua worker; worker tidak boleh lebih baru dari
-master. Untuk build silang, jalankan `GOARCH=arm64 make build`.
+The systemd units expect the binary at `/usr/local/bin/kt`. Use a binary from
+the same commit on the master and every worker; a worker must never be newer
+than the master. To cross-build, run `GOARCH=arm64 make build`.
 
-## 3. Siapkan direktori data Btrfs (master dan worker)
+## 3. Prepare the Btrfs data directory (master and workers)
 
-Volume Kontiner adalah subvolume Btrfs, jadi direktori data worker harus di
-Btrfs. Di master, direktorinya `/var/lib/kontiner-system-worker`; di worker
-node, `/var/lib/kontiner`. Ganti `DIR` di bawah sesuai host.
+Kontiner volumes are Btrfs subvolumes, so the worker data directory must be on
+Btrfs. On the master, the directory is `/var/lib/kontiner-system-worker`; on a
+worker node, `/var/lib/kontiner`. Replace `DIR` below to match the host.
 
-**Pilihan A, disk atau partisi Btrfs (produksi).** Periksa nama perangkat dengan
-`lsblk -f` sebelum memformat. `mkfs.btrfs` menghapus isi perangkat.
+**Option A, a Btrfs disk or partition (production).** Check the device name
+with `lsblk -f` before formatting. `mkfs.btrfs` erases the device.
 
 ```sh
 DIR=/var/lib/kontiner
@@ -70,12 +73,12 @@ echo "UUID=$(sudo blkid -s UUID -o value /dev/sdb1) $DIR btrfs defaults 0 0" | s
 sudo mount "$DIR"
 ```
 
-**Pilihan B, image file (lab, host tunggal).** Sama dengan yang dibuat
-installer: file sparse yang di-mount lewat loop device.
+**Option B, an image file (lab, single host).** The same as what the installer
+creates: a sparse file mounted through a loop device.
 
 ```sh
 DIR=/var/lib/kontiner
-sudo mkdir -p "$DIR"                      # harus kosong
+sudo mkdir -p "$DIR"                      # must be empty
 sudo truncate -s 30G "$DIR.img"
 sudo chmod 0600 "$DIR.img"
 sudo mkfs.btrfs -q "$DIR.img"
@@ -84,16 +87,16 @@ sudo systemctl daemon-reload
 sudo mount "$DIR"
 ```
 
-Periksa hasilnya, lalu jalankan preflight:
+Check the result, then run the preflight:
 
 ```sh
-findmnt "$DIR"                                 # FSTYPE harus btrfs
-sudo kt worker preflight --data-dir "$DIR"     # semua baris harus PASS
+findmnt "$DIR"                                 # FSTYPE must be btrfs
+sudo kt worker preflight --data-dir "$DIR"     # every line must be PASS
 ```
 
 ## 4. Master
 
-### 4.1 Akun layanan dan unit
+### 4.1 Service account and units
 
 ```sh
 getent passwd kontiner-master >/dev/null || \
@@ -104,15 +107,15 @@ sudo install -m 0644 examples/systemd/kontiner-master.service \
 sudo install -d -m 0755 /etc/kontiner
 ```
 
-systemd menyiapkan `/var/lib/kontiner-master` (milik `kontiner-master`, 0700),
-dan `kt master serve` menginisialisasi CA serta etcd pada start pertama.
+systemd prepares `/var/lib/kontiner-master` (owned by `kontiner-master`, 0700),
+and `kt master serve` initializes the CA and etcd on first start.
 
-### 4.2 Konfigurasi
+### 4.2 Configuration
 
-Unit secara default hanya mendengarkan di loopback. Tulis alamat yang dipakai
-worker dan klien. `KONTINER_MASTER_LISTEN` adalah alamat bind, dan
-`KONTINER_MASTER_ADVERTISE` adalah daftar nama/IP di sertifikat API (tambahkan
-nama DNS bila ada):
+By default the unit only listens on loopback. Write the address workers and
+clients use. `KONTINER_MASTER_LISTEN` is the bind address, and
+`KONTINER_MASTER_ADVERTISE` is the list of names/IPs in the API certificate
+(add DNS names if you have them):
 
 ```sh
 sudo tee /etc/kontiner/master.env >/dev/null <<'EOF'
@@ -126,8 +129,8 @@ KONTINER_SYSTEM_WORKER_ADVERTISE=10.0.0.5
 EOF
 ```
 
-Bila data worker sistem ada di direktori lain, ganti
-`KONTINER_SYSTEM_WORKER_DATA_DIR` dan tambahkan dependensi mount:
+If the system worker's data lives in another directory, change
+`KONTINER_SYSTEM_WORKER_DATA_DIR` and add a mount dependency:
 
 ```sh
 sudo mkdir -p /etc/systemd/system/kontiner-master-worker.service.d
@@ -135,10 +138,10 @@ printf '[Unit]\nRequiresMountsFor=\nRequiresMountsFor=%s\n' /mnt/btrfs/kontiner-
   sudo tee /etc/systemd/system/kontiner-master-worker.service.d/20-kontiner-data-dir.conf
 ```
 
-Opsi master lain, seperti listener publik, etcd eksternal, atau
-`--controller-workers`, masuk ke `KONTINER_MASTER_EXTRA_ARGS` di `master.env`.
+Other master options, such as the public listener, external etcd, or
+`--controller-workers`, go in `KONTINER_MASTER_EXTRA_ARGS` in `master.env`.
 
-### 4.3 Jalankan
+### 4.3 Start it
 
 ```sh
 sudo systemctl daemon-reload
@@ -147,12 +150,12 @@ systemctl status kontiner-master kontiner-master-worker --no-pager
 sudo journalctl -u kontiner-master -u kontiner-master-worker -n 50 --no-pager
 ```
 
-`kontiner-master-worker` bergabung otomatis sebagai `master-worker-node` dengan
-CA lokal, tanpa token. Scheduler memesan node itu untuk Box sistem.
+`kontiner-master-worker` joins automatically as `master-worker-node` with the
+local CA, without a token. The scheduler reserves that node for system Boxes.
 
-### 4.4 Kredensial dan context admin
+### 4.4 Admin credentials and context
 
-Buat identitas operator untuk user Anda, lalu tambahkan context:
+Create an operator identity for your user, then add a context:
 
 ```sh
 sudo kt master user create admin --role operator \
@@ -164,19 +167,19 @@ kt context add master --server https://10.0.0.5:9433 \
 kt get nodes          # master-worker-node: Ready
 ```
 
-### 4.5 Token untuk worker node
+### 4.5 Tokens for worker nodes
 
 ```sh
 sudo -u kontiner-master kt node token create --ttl 1h --data-dir /var/lib/kontiner-master
 ```
 
-Keluarannya memuat token sekali pakai dan fingerprint CA (`sha256:...`). Buat
-satu token untuk setiap worker.
+The output contains a one-time token and the CA fingerprint (`sha256:...`).
+Create one token per worker.
 
 ## 5. Worker node
 
-Di setiap host worker, selesaikan langkah 1 sampai 3 (dependensi, binary `kt`
-versi master, dan `/var/lib/kontiner` di Btrfs dengan preflight lulus).
+On each worker host, complete steps 1 to 3 (dependencies, a `kt` binary of the
+master's version, and `/var/lib/kontiner` on Btrfs with a passing preflight).
 
 ### 5.1 Join
 
@@ -188,12 +191,12 @@ sudo env KONTINER_JOIN_TOKEN=TOKEN kt node join \
   --name worker-a
 ```
 
-Worker membuat kunci privatnya sendiri dan hanya mengirim CSR. Identitas
-disimpan di `/var/lib/kontiner/pki/current` dan alamat master di
-`/var/lib/kontiner/cluster.json`. `--name` opsional (default hostname). Aturan
-lengkapnya ada di [Detail enrollment](setup-worker.md#detail-enrollment).
+The worker creates its own private key and only sends a CSR. The identity is
+stored in `/var/lib/kontiner/pki/current` and the master address in
+`/var/lib/kontiner/cluster.json`. `--name` is optional (default: the hostname).
+The full rules are in [Enrollment details](setup-worker.md#enrollment-details).
 
-### 5.2 Unit dan konfigurasi
+### 5.2 Unit and configuration
 
 ```sh
 sudo install -m 0644 examples/systemd/kontiner-worker.service /etc/systemd/system/
@@ -206,56 +209,56 @@ sudo systemctl enable --now kontiner-worker
 sudo journalctl -u kontiner-worker -n 50 --no-pager
 ```
 
-Variabel opsional di `worker.env`: `KONTINER_WORKER_ADVERTISE` (default IP lokal
-yang dipakai ke master) dan `KONTINER_WORKER_METRICS_LISTEN` (misalnya
-`10.0.0.12:9108`). Untuk direktori data lain, ganti `KONTINER_WORKER_DATA_DIR`
-dan tambahkan drop-in `RequiresMountsFor=` seperti di langkah 4.2, untuk
-`kontiner-worker.service`.
+Optional variables in `worker.env`: `KONTINER_WORKER_ADVERTISE` (default: the
+local IP used to reach the master) and `KONTINER_WORKER_METRICS_LISTEN` (for
+example `10.0.0.12:9108`). For another data directory, change
+`KONTINER_WORKER_DATA_DIR` and add a `RequiresMountsFor=` drop-in as in step
+4.2, for `kontiner-worker.service`.
 
-### 5.3 Verifikasi
+### 5.3 Verify
 
-Dari master:
+From the master:
 
 ```sh
-kt get nodes          # worker-a: Ready setelah heartbeat pertama
+kt get nodes          # worker-a: Ready after the first heartbeat
 ```
 
-## 6. CLI di mesin lain
+## 6. The CLI on another machine
 
-Build atau salin `kt` ke mesin operator (tidak perlu root), lalu ambil
-kredensial dari master:
+Build or copy `kt` to the operator's machine (no root needed), then get
+credentials from the master:
 
 ```sh
-# di master
+# on the master
 sudo kt master user create alice --role operator --data-dir /var/lib/kontiner-master --out ./alice
 sudo chown -R "$USER" ./alice
-# di mesin operator, setelah menyalin ./alice
+# on the operator's machine, after copying ./alice
 install -D -m 0755 bin/kt ~/.local/bin/kt
 kt context add master --server https://10.0.0.5:9433 --credentials ./alice --use
 kt get nodes
 ```
 
-`kt context add` menyimpan path absolut direktori kredensial, jadi letakkan
-direktori itu di tempat permanen (misalnya `~/.kontiner/credentials/master`)
-sebelum menambah context.
+`kt context add` stores the absolute path of the credentials directory, so put
+that directory somewhere permanent (for example `~/.kontiner/credentials/master`)
+before adding the context.
 
-## 7. Upgrade dari source
+## 7. Upgrading from source
 
-Upgrade master dulu, lalu worker satu per satu ([upgrade bertahap](upgrade.md)):
+Upgrade the master first, then the workers one at a time ([rolling upgrades](upgrade.md)):
 
 ```sh
 git pull && git checkout vX.Y.Z
 make build
 sudo install -m 0755 bin/kt /usr/local/bin/kt
-sudo systemctl restart kontiner-control-plane.target   # di master
-sudo systemctl restart kontiner-worker                 # di setiap worker, setelah kt node drain
+sudo systemctl restart kontiner-control-plane.target   # on the master
+sudo systemctl restart kontiner-worker                 # on each worker, after kt node drain
 ```
 
-Bila unit di `examples/systemd/` berubah, salin ulang dan jalankan
-`sudo systemctl daemon-reload` sebelum restart.
+If the units in `examples/systemd/` changed, copy them again and run
+`sudo systemctl daemon-reload` before restarting.
 
-## 8. Mencopot
+## 8. Removing it
 
-Dari checkout yang sama, `sudo sh uninstall.sh` menghentikan layanan dan
-menghapus unit serta binary; `--purge` juga menghapus data. Lihat
+From the same checkout, `sudo sh uninstall.sh` stops the services and removes
+the units and binary; `--purge` also deletes data. See
 [Uninstall](../README.md#uninstall).

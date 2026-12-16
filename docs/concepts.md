@@ -1,34 +1,34 @@
-# Konsep
+# Concepts
 
-**Status** — Rancangan. Lihat [DESIGN.md](../DESIGN.md) untuk detail arsitektur.
+**Status**: Design. See [DESIGN.md](../DESIGN.md) for architecture details.
 
-Kontiner mengelola workload container Linux pada cluster kecil. Operator berinteraksi lewat CLI `kt` yang berbicara ke API master. Objek berikut adalah satuan yang dikelola.
+Kontiner manages Linux container workloads on a small cluster. Operators work through the `kt` CLI, which talks to the master API. The objects below are the units it manages.
 
-## Model objek
+## Object model
 
-| Objek | Kegunaan |
+| Object | Purpose |
 | --- | --- |
-| **Box** | Bundel bernama yang mengelompokkan beberapa objek (Volume, Workload, Service, Ingress) sebagai satu unit deploy. Di-apply, di-rollback, dan dihapus bersama. |
-| **Workload** | Definisi aplikasi: image, jumlah replika, strategi rollout, referensi volume, dan konfigurasi scaling. |
-| **Revision** | Snapshot konfigurasi deployment yang sudah di-resolve (termasuk image digest dan profil init). Dasar untuk rollback. |
-| **Instance** | Satu eksekusi workload pada satu worker dengan ID unik, generasi, rootfs, namespace, cgroup, dan endpoint. |
-| **Volume** | Data persisten (subvolume Btrfs) dengan satu pemilik dan maksimal satu attachment writable. |
-| **Service** | Nama privat stabil yang mengarah ke kumpulan endpoint instance yang ready. |
-| **Ingress** | Pemetaan hostname/path HTTP publik ke sebuah Service, dengan TLS. |
-| **Operation** | Catatan operasi asinkron (fase, target, hasil, alasan gagal). Dikembalikan oleh mutasi. |
+| **Box** | A named bundle that groups several objects (Volume, Workload, Service, Ingress) into one deploy unit. Applied, rolled back, and deleted together. |
+| **Workload** | An application definition: image, replica count, rollout strategy, volume references, and scaling configuration. |
+| **Revision** | A snapshot of the resolved deployment configuration (including the image digest and init profile). The basis for rollback. |
+| **Instance** | One run of a workload on one worker, with a unique ID, generation, rootfs, namespaces, cgroup, and endpoint. |
+| **Volume** | Persistent data (a Btrfs subvolume) with one owner and at most one writable attachment. |
+| **Service** | A stable private name that points to the set of ready instance endpoints. |
+| **Ingress** | A mapping from a public HTTP hostname/path to a Service, with TLS. |
+| **Operation** | A record of an asynchronous operation (phase, targets, result, failure reason). Returned by mutations. |
 
 ## Box
 
-Box adalah satuan deploy utama bagi operator. Satu Box mengikat anggotanya sebagai bundel berversi.
+The Box is the main deploy unit for operators. A Box binds its members into a versioned bundle.
 
-- **Lingkup.** Box adalah satuan *apply dan lifecycle*, bukan batas *penempatan* atau *isolasi*. Box tidak memaksa anggotanya berada di worker yang sama dan bukan batas keamanan.
-- **Keanggotaan.** Setiap anggota dimiliki tepat satu Box. Mutasi langsung pada anggota milik Box ditolak; ubah lewat apply atau rollback Box agar revisi tetap selaras.
-- **Apply.** Membuat revisi Box yang mencatat anggota dan revisi tiap objek, lalu rollout berurutan: Volume, Workload, Service, Ingress, menunggu readiness anggota.
-- **Rollback.** Mengembalikan seluruh anggota ke revisi Box sebelumnya sebagai satu operasi.
-- **Delete.** Menghapus Workload, Service, dan Ingress anggota. Volume dilepas dari Box tanpa terhapus karena memiliki siklus hidup sendiri.
+- **Scope.** A Box is the unit of *apply and lifecycle*, not a boundary for *placement* or *isolation*. A Box does not force its members onto the same worker and is not a security boundary.
+- **Membership.** Every member is owned by exactly one Box. Direct mutations of a Box-owned member are rejected; change it through a Box apply or rollback so revisions stay consistent.
+- **Apply.** Creates a Box revision that records the members and each object's revision, then rolls out in order: Volume, Workload, Service, Ingress, waiting for member readiness.
+- **Rollback.** Returns every member to a previous Box revision as a single operation.
+- **Delete.** Removes the member Workloads, Services, and Ingresses. Volumes are detached from the Box without being deleted, because they have their own lifecycle.
 
-Lihat [Deploy sebuah Box](deploy-box.md) untuk contoh.
+See [Deploying a Box](deploy-box.md) for examples.
 
-## Lifecycle instance
+## Instance lifecycle
 
-Apply menyimpan revisi yang diinginkan. Restart, stop/start, dan move selalu membuat instance dengan ID baru dari revisi yang sama; data pada volume bernama tetap bertahan. Probe startup, readiness, dan liveness menentukan kapan instance masuk Service dan kapan diganti.
+Apply stores the desired revision. Restart, stop/start, and move always create an instance with a new ID from the same revision; data on named volumes is kept. Startup, readiness, and liveness probes decide when an instance joins a Service and when it is replaced.

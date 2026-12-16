@@ -1,87 +1,90 @@
-# Sertifikat dan rotasi
+# Certificates and rotation
 
-**Status** — Logika penerbitan, perpanjangan, dan penyimpanan atomik sudah
-diimplementasikan dan diuji (`internal/ca`, `internal/master`,
-`internal/worker`). Endpoint API dan loop perpanjangan otomatis di agent
-menunggu API master (KON-2.2).
+**Status**: Issuance, renewal, and atomic storage are implemented and tested
+(`internal/ca`, `internal/master`, `internal/worker`). The API endpoint and
+the agent's automatic renewal loop wait on the master API (KON-2.2).
 
-## Jenis sertifikat
+## Certificate types
 
-| Sertifikat | Diterbitkan oleh | Masa berlaku | Lokasi |
+| Certificate | Issued by | Validity | Location |
 | --- | --- | --- | --- |
-| CA cluster | `kt master init` | 10 tahun | `master/pki/ca.crt`, `ca.key` |
-| Identitas worker (client mTLS) | Master, dari CSR worker | 1 tahun | `pki/current/worker.crt`, `worker.key` di worker |
-| Server API | CA cluster | 1 tahun | master |
-| TLS publik ingress | Penerbit eksternal | Sesuai penerbit | Secret Kontiner, dirender ke `/run/kontiner/ingress/<host>/` |
+| Cluster CA | `kt master init` | 10 years | `master/pki/ca.crt`, `ca.key` |
+| Worker identity (mTLS client) | The master, from the worker's CSR | 1 year | `pki/current/worker.crt`, `worker.key` on the worker |
+| API server | Cluster CA | 1 year | master |
+| Public ingress TLS | External issuer | Per issuer | Kontiner Secret, rendered to `/run/kontiner/ingress/<host>/` |
 
-## Rotasi identitas worker (otomatis)
+## Worker identity rotation (automatic)
 
-Worker memperpanjang sendiri setelah dua pertiga masa berlaku, yaitu sekitar
-bulan ke-8 dari sertifikat 1 tahun. Sisa sepertiga masa berlaku menjadi ruang
-retry jika master sedang tidak tersedia.
+A worker renews its own certificate after two thirds of its validity, around
+month 8 of a 1-year certificate. The remaining third leaves room for retries
+if the master is unavailable.
 
-1. Worker membuat kunci baru dan CSR dengan nama node yang sama.
-2. Worker mengautentikasi dengan sertifikat lama lewat mTLS dan mengirim CSR.
-3. Master menerbitkan sertifikat baru hanya jika:
-   - sertifikat lama ditandatangani CA cluster, berjenis client, dan masih
-     berlaku;
-   - nama di CSR sama dengan identitas yang diautentikasi, sehingga worker
-     tidak bisa meminta identitas worker lain;
-   - kunci di CSR berbeda dari kunci lama, sehingga setiap perpanjangan juga
-     merotasi kunci;
-   - node masih terdaftar dan **tidak fenced**. Worker fenced tidak bisa
-     memperpanjang kredensialnya dan harus di-unfence dengan bukti stop
-     terlebih dahulu.
-4. Worker menulis kunci, sertifikat, dan CA sebagai generasi baru
-   `pki/gen-<n>/` (fsync), lalu memindahkan symlink `pki/current` dengan satu
-   rename atomik. Crash di tengah proses selalu menyisakan pasangan lengkap
-   yang lama atau yang baru, tidak pernah kunci baru dengan sertifikat lama.
-   Generasi sebelumnya disimpan untuk rollback.
+1. The worker creates a new key and a CSR with the same node name.
+2. The worker authenticates with the old certificate over mTLS and sends the CSR.
+3. The master issues a new certificate only if:
+   - the old certificate is signed by the cluster CA, is a client certificate,
+     and is still valid;
+   - the name in the CSR matches the authenticated identity, so a worker
+     cannot request another worker's identity;
+   - the key in the CSR differs from the old key, so every renewal also
+     rotates the key;
+   - the node is still registered and **not fenced**. A fenced worker cannot
+     renew its credentials and must first be unfenced with proof that it
+     stopped.
+4. The worker writes the key, certificate, and CA as a new generation
+   `pki/gen-<n>/` (fsync), then moves the `pki/current` symlink with a single
+   atomic rename. A crash midway always leaves a complete old or new pair,
+   never a new key with an old certificate. The previous generation is kept
+   for rollback.
 
-Pantau metrik `kontiner_worker_certificate_expiry_timestamp_seconds` (panel
-"Sisa masa sertifikat worker" di dashboard cluster). Buat alert bila sisa
-kurang dari 60 hari, karena berarti perpanjangan otomatis gagal berulang:
+Watch the `kontiner_worker_certificate_expiry_timestamp_seconds` metric (the
+"Sisa masa sertifikat worker" panel on the cluster dashboard). Alert when less
+than 60 days remain, because that means automatic renewal keeps failing:
 `kontiner_worker_certificate_expiry_timestamp_seconds - time() < 60 * 86400`.
 
-## Worker dengan sertifikat kedaluwarsa
+## Workers with an expired certificate
 
-Perpanjangan memerlukan sertifikat yang masih berlaku. Worker yang tidak
-tersambung ke master sampai sertifikatnya habis (misalnya host mati sejak
-sebelum jadwal perpanjangan hingga lewat masa berlaku) harus didaftarkan
-ulang:
+Renewal requires a certificate that is still valid. A worker that stays
+disconnected from the master until its certificate runs out (for example, a
+host that was powered off from before its renewal date until past expiry) must
+be enrolled again:
 
-1. `kt node cordon <node>` dan drain bila masih ada instance.
-2. Hapus node dari registry, terbitkan token baru
-   (`kt node token create` ✅), lalu join ulang.
+1. `kt node cordon <node>`, and drain it if it still has instances.
+2. Remove the node from the registry, issue a new token
+   (`kt node token create` ✅), and join again.
 
-## Rotasi sertifikat server API
+## API server certificate rotation
 
-Terbitkan sertifikat server baru dari CA cluster, pasang di master, lalu
-restart API. Worker memverifikasi lewat CA, jadi tidak ada perubahan di
-worker. Jadwalkan bersamaan dengan pemeliharaan master, sebelum dua pertiga
-masa berlaku.
+Issue a new server certificate from the cluster CA, install it on the master,
+then restart the API. Workers verify it through the CA, so nothing changes on
+the workers. Schedule it with master maintenance, before two thirds of its
+validity have passed.
 
-## Rotasi CA cluster
+The master also reissues its API certificate on restart when the names in
+`KONTINER_MASTER_ADVERTISE` (`--advertise` in the installer) are not all
+covered by the current certificate.
 
-CA berlaku 10 tahun. Rotasi CA memerlukan masa transisi dengan dua CA yang
-dipercaya bersamaan. Mekanismenya **belum diimplementasikan**. Prosedur yang
-direncanakan:
+## Cluster CA rotation
 
-1. Buat CA baru. Distribusikan bundle kepercayaan berisi CA lama dan baru ke
-   master dan semua worker.
-2. Terbitkan sertifikat server API dari CA baru.
-3. Biarkan setiap worker memperpanjang identitasnya ke CA baru, atau paksa
-   perpanjangan per node.
-4. Setelah semua identitas berasal dari CA baru, hapus CA lama dari bundle.
+The CA is valid for 10 years. Rotating it needs a transition period in which
+two CAs are trusted at once. The mechanism is **not implemented yet**. The
+planned procedure:
 
-Mulai paling lambat satu tahun sebelum CA kedaluwarsa. Jika kunci CA bocor,
-anggap semua identitas worker tidak dapat dipercaya: buat CA baru dan join
-ulang semua worker.
+1. Create a new CA. Distribute a trust bundle containing the old and new CAs to
+   the master and every worker.
+2. Issue the API server certificate from the new CA.
+3. Let each worker renew its identity against the new CA, or force a renewal
+   per node.
+4. Once every identity comes from the new CA, remove the old CA from the bundle.
 
-## TLS publik ingress
+Start no later than one year before the CA expires. If the CA key leaks,
+treat every worker identity as untrusted: create a new CA and rejoin every
+worker.
 
-Agent ingress memantau sertifikat dari Secret Kontiner. Untuk sumber Vault,
-tulis pasangan sertifikat dan kunci sebagai satu versi baru, lalu tunggu
-plugin menyinkronkannya. Ingress memvalidasi pasangan dan menjalankan
-`nginx -t` sebelum reload. Jika validasi gagal, konfigurasi lama tetap aktif.
-Lihat [jaringan](networking.md).
+## Public ingress TLS
+
+The ingress agent watches certificates from Kontiner Secrets. For a Vault
+source, write the certificate and key pair as a single new version, then wait
+for the plugin to sync it. The ingress validates the pair and runs
+`nginx -t` before reloading. If validation fails, the old configuration stays
+active. See [networking](networking.md).
