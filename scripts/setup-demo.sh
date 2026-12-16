@@ -7,6 +7,8 @@
 #   scripts/setup-demo.sh vault     start Vault dev TLS, install the operator, and verify secret env
 #   scripts/setup-demo.sh postgres  deploy PostgreSQL and run the replication check
 #   scripts/setup-demo.sh postgres-check  insert on the primary and read from the standby
+#   scripts/setup-demo.sh network   deploy box1 (foo, bar) and box2 (der, dor), then test
+#                                   connections from inside: same Box allowed, cross-Box blocked
 #   scripts/setup-demo.sh status    show processes and nodes
 #   scripts/setup-demo.sh restart   rebuild, purge, then up: a fresh demo
 #   scripts/setup-demo.sh down      stop worker, its containers, and master
@@ -29,6 +31,7 @@
 #                                     (empty: do not install)
 #   REDIS=1                           up/restart: deploy Redis and run the tour
 #   POSTGRES=1                        run the PostgreSQL demo (defaults to up with no subcommand)
+#   NETWORK=1                         up/restart: run the network isolation demo
 #   MONITORING=1                      up/restart: kt setup monitoring
 #   VAULT_DEMO=1                      up/restart: run the Vault demo
 #   VAULT_DEMO_PORT=18200             Vault dev TLS port on the Kontiner bridge
@@ -120,13 +123,13 @@ configure_worker_mode() {
 	if [[ -z $worker_mode ]]; then
 		worker_mode=0
 		if [[ $joined_name == master-worker-node ]] ||
-			[[ -z $joined_name && ${REDIS:-0} != 1 && ${POSTGRES:-0} != 1 && ( ${MONITORING:-0} == 1 || ${VAULT_DEMO:-0} == 1 ) ]]; then
+			[[ -z $joined_name && ${REDIS:-0} != 1 && ${POSTGRES:-0} != 1 && ${NETWORK:-0} != 1 && ( ${MONITORING:-0} == 1 || ${VAULT_DEMO:-0} == 1 ) ]]; then
 			worker_mode=1
 		fi
 	fi
 	if [[ $worker_mode == 1 ]]; then
-		if [[ ${REDIS:-0} == 1 || ${POSTGRES:-0} == 1 ]]; then
-			die "master-worker-node runs system Boxes; use a regular worker for Redis/PostgreSQL (SYSTEM_WORKER=0 on a fresh single-worker demo)"
+		if [[ ${REDIS:-0} == 1 || ${POSTGRES:-0} == 1 || ${NETWORK:-0} == 1 ]]; then
+			die "master-worker-node runs system Boxes; use a regular worker for Redis/PostgreSQL/network (SYSTEM_WORKER=0 on a fresh single-worker demo)"
 		fi
 		if [[ -n $joined_name && $joined_name != master-worker-node ]]; then
 			die "worker data belongs to $joined_name; use fresh demo and worker directories for a dedicated system worker"
@@ -486,6 +489,100 @@ postgres_replication_check() {
 	die "row $row_id was committed on pg-primary but was not visible on pg-standby within 60 seconds"
 }
 
+# network_demo deploys two Boxes, box1 (foo, bar) and box2 (der, dor), and
+# checks from inside their instances that a Box reaches its own workloads by
+# name and internal IP, and reaches neither the names nor the IPs of the other.
+network_demo() (
+	alive "$DEMO_DIR/master.pid" && alive_root "$DEMO_DIR/worker.pid" || die "start the demo with $0 up first"
+	command -v jq >/dev/null || die "jq is required for the network demo"
+	sudo -v
+	say "network: two Boxes, box1 (foo, bar) and box2 (der, dor); each workload answers HTTP on :8080 with its name"
+	show kt apply -f "$root/scripts/samples/network-box1.yaml" --wait
+	show kt apply -f "$root/scripts/samples/network-box2.yaml" --wait
+	show kt get instances --box box1
+	show kt get instances --box box2
+	network_check
+)
+
+# net_instance prints "ID IP" of a ready local instance of a workload.
+net_instance() {
+	"$K" get instances --box "$1" --output json | jq -r --arg w "$2" --arg node "$NODE" \
+		'first(.[] | select(.workload == $w and .node == $node and .ready and (.stopping != true) and (.ip // "") != "")) | "\(.id) \(.ip)"'
+}
+
+# net_get runs wget inside instance $1 against http://$2:8080/.
+net_get() {
+	sudo timeout 15 runc --root "$WORKER_DIR/runc" exec "$1" wget -q -O - -T 4 "http://$2:8080/" 2>&1
+}
+
+network_check() {
+	local w id addr
+	local -A ids=() ips=()
+	for w in box1/foo box1/bar box2/der box2/dor; do
+		id= addr=
+		read -r id addr < <(net_instance "${w%/*}" "${w#*/}") || true
+		[[ -n $id && -n $addr ]] || die "no ready local instance of ${w#*/} in ${w%/*}"
+		ids[${w#*/}]=$id ips[${w#*/}]=$addr
+	done
+
+	local failed=0 passed=0
+	# allowed FROM TARGET WANT: same Box, must answer WANT (DNS may lag a moment).
+	allowed() {
+		local out= i
+		printf '\033[1;36m[%s]$ wget -qO- http://%s:8080/\033[0m   # same Box: allowed\n' "$1" "$2"
+		for i in 1 2 3 4 5; do
+			out=$(net_get "${ids[$1]}" "$2") && [[ $out == "$3" ]] && break
+			sleep 1
+		done
+		if [[ $out == "$3" ]]; then
+			echo "  ok: answered \"$out\""
+			passed=$((passed + 1))
+		else
+			echo "  FAIL: expected \"$3\", got: ${out:-nothing}"
+			failed=$((failed + 1))
+		fi
+	}
+	# blocked FROM TARGET: another Box, must not answer.
+	blocked() {
+		local out
+		printf '\033[1;36m[%s]$ wget -qO- http://%s:8080/\033[0m   # other Box: must be blocked\n' "$1" "$2"
+		if out=$(net_get "${ids[$1]}" "$2"); then
+			echo "  FAIL: reached it, answered \"$out\""
+			failed=$((failed + 1))
+		else
+			echo "  ok: blocked (${out:-no answer})"
+			passed=$((passed + 1))
+		fi
+	}
+
+	say "inside box1: foo and bar reach each other"
+	allowed foo bar bar
+	allowed foo bar.box1 bar
+	allowed bar "${ips[foo]}" foo
+	say "inside box2: der and dor reach each other"
+	allowed der dor dor
+	allowed dor "${ips[der]}" der
+	say "across Boxes: names do not resolve and internal IPs do not answer"
+	blocked foo der
+	blocked foo der.box2
+	blocked foo "${ips[der]}"
+	blocked bar "${ips[dor]}"
+	blocked der bar
+	blocked der "${ips[foo]}"
+	blocked dor "${ips[bar]}"
+
+	echo
+	if ((failed > 0)); then
+		die "network isolation: $failed of $((passed + failed)) checks failed (see 'sudo nft list ruleset')"
+	fi
+	say "network isolation: all $passed checks passed"
+	cat <<EOF
+
+Clean up:  kt delete bx box1 --wait ; kt delete bx box2 --wait
+Rerun the checks:  $0 network
+EOF
+}
+
 # tour deploys the Redis sample Box and walks through the everyday
 # commands: apply, operations, get, describe, and logs.
 tour() {
@@ -583,6 +680,7 @@ EOF
 	[[ ${MONITORING:-0} != 1 ]] || monitoring
 	[[ ${VAULT_DEMO:-0} != 1 ]] || vault_demo
 	[[ ${POSTGRES:-0} != 1 ]] || postgres_demo
+	[[ ${NETWORK:-0} != 1 ]] || network_demo
 	[[ ${REDIS:-0} != 1 ]] || tour
 	;;
 tour) tour ;;
@@ -590,11 +688,12 @@ monitoring) monitoring ;;
 vault) vault_demo ;;
 postgres) postgres_demo ;;
 postgres-check) postgres_check ;;
+network) network_demo ;;
 status) status ;;
 down) stop_all ;;
 purge) purge ;;
 *)
-	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 	;;
 esac
