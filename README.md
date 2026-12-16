@@ -198,8 +198,11 @@ an Ingress to the Box. A single Traefik on `master-worker-node` serves every
 Ingress on ports 80/443 ([Ingress and TLS](docs/networking.md#ingress-public-and-tls)):
 
 ```sh
-kt setup traefik
+kt setup traefik                                  # ports 80 and 443
+kt setup traefik --http-port 8080 --https-port 8443   # other ports; rerun to change them
 ```
+
+See [Choosing or changing the Traefik ports](docs/networking.md#choosing-or-changing-the-traefik-ports) for the firewall and router side.
 
 A worker can also run a Box from a local file without a master: copy `hello.yaml` to `/var/lib/kontiner/boxes/` and run `sudo kt worker run` ([standalone mode](docs/setup-worker.md#standalone-mode-without-a-master)).
 
