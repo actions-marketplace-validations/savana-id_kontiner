@@ -266,6 +266,15 @@ spec: {volume: data}
 	if rec, err := e.m.GetBox("notes"); err != nil || len(rec.Bundle.Agents) != 1 || rec.Bundle.Agents[0].Workload != "backup-agent" {
 		t.Fatalf("notes agent: %+v %v", rec.Bundle.Agents, err)
 	}
+	if code, out, errout := run("describe", "kind", "Backup"); code != 0 || !strings.Contains(out, "Kind:  Kind") || !strings.Contains(out, "plugin-backup") {
+		t.Errorf("describe kind: %d %s %s", code, out, errout)
+	}
+	if code, out, errout := run("describe", "plugin", "backup"); code != 0 || !strings.Contains(out, "Kind:  Plugin") || !strings.Contains(out, "plugin-backup") {
+		t.Errorf("describe plugin: %d %s %s", code, out, errout)
+	}
+	if code, _, errout := run("describe", "objects", "nightly"); code != deploy.ExitInvalid {
+		t.Errorf("describe objects: %d %s", code, errout)
+	}
 	if code, out, errout := run("get", "plugins"); code != 0 || !strings.Contains(out, "backup-agent") || !strings.Contains(out, "plugin-backup") {
 		t.Errorf("get plugins: %d %s %s", code, out, errout)
 	}
