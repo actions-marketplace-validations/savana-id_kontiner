@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/savana-id/kontiner/internal/agent"
+	"github.com/savana-id/kontiner/internal/cgroupstat"
 	"github.com/savana-id/kontiner/internal/image"
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/logbuf"
@@ -84,6 +85,9 @@ type Config struct {
 	// CgroupParent holds each instance's cgroup (default /kontiner), so
 	// executors sharing a host keep their cgroups apart.
 	CgroupParent string
+	// CgroupRoot is where the cgroup v2 hierarchy is mounted (default
+	// /sys/fs/cgroup); CPU sampling reads CgroupRoot/CgroupParent/<id>.
+	CgroupRoot string
 	// Net, when set, gives every instance an internal IP on the worker's
 	// bridge; nil leaves instances with only loopback.
 	Net        Network
@@ -104,6 +108,7 @@ type Executor struct {
 	cfg  Config
 	mu   sync.Mutex
 	inst map[string]*inst
+	cpu  *cgroupstat.Sampler
 }
 
 type inst struct {
@@ -143,11 +148,26 @@ func New(cfg Config) *Executor {
 	if cfg.CgroupParent == "" {
 		cfg.CgroupParent = "/kontiner"
 	}
+	if cfg.CgroupRoot == "" {
+		cfg.CgroupRoot = "/sys/fs/cgroup"
+	}
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
-	return &Executor{cfg: cfg, inst: map[string]*inst{}}
+	return &Executor{cfg: cfg, inst: map[string]*inst{}, cpu: cgroupstat.NewSampler()}
 }
+
+// CPUCores implements agent.CPUSource from the instance's cgroup.
+func (e *Executor) CPUCores(id string) (float64, bool) {
+	if !instanceIDRE.MatchString(id) {
+		return 0, false
+	}
+	u, err := e.cpu.Sample(id, filepath.Join(e.cfg.CgroupRoot, e.cfg.CgroupParent, id))
+	return u.Cores, err == nil && u.HasCores
+}
+
+// Retain implements agent.CPUSource.
+func (e *Executor) Retain(live map[string]bool) { e.cpu.Retain(live) }
 
 // instanceIDRE keeps an instance ID safe as a path element, runc ID, and
 // cgroup name. IDs are <box>-<workload>-<8 hex>: up to 63+1+63+1+8 = 136.

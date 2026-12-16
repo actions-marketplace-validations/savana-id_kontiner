@@ -11,6 +11,8 @@ metadata: {name: operator}
 spec:
   image: {{ quote .Image }}
   replicas: 1
+  # One operator per target Box: two would race writing the same Secrets.
+  scaling: {mode: manual}
   user: "65532:65532"
   resources:
     requests: {cpu: 25m, memory: 32Mi}
