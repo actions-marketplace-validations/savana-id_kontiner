@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/savana-id/kontiner/internal/api"
+	"github.com/savana-id/kontiner/internal/client"
 	"github.com/savana-id/kontiner/internal/logbuf"
 	"github.com/savana-id/kontiner/internal/logship"
 )
@@ -92,7 +94,8 @@ func runLogReplay(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-const logsUsage = `Usage: kt logs NAME                  recent logs of every instance of Box NAME
+const logsUsage = `Usage: kt logs NAME                  recent logs of Box NAME (or, if no Box has that
+                                     name, of the instance or Workload NAME)
        kt logs workload|wk NAME      every instance of a Workload
        kt logs instance|ins ID       one instance (kt get instances lists IDs)
        kt logs --local-dir DIR       on a worker: read one instance's log files directly
@@ -105,23 +108,25 @@ those of instances that start later.
 `
 
 // logTarget reads kt logs' positional arguments: NAME (a Box), or a kind
-// (box|bx, workload|wk|wl, instance|ins|inst) followed by its name.
-func logTarget(args []string) (kind, name string, rest []string) {
+// (box|bx, workload|wk|wl, instance|ins|inst) followed by its name. bare
+// reports a NAME given without a kind, which may also name an instance or
+// a Workload.
+func logTarget(args []string) (kind, name string, bare bool, rest []string) {
 	pos := func(i int) bool { return len(args) > i && args[i] != "" && args[i][0] != '-' }
 	if !pos(0) {
-		return "", "", args
+		return "", "", false, args
 	}
 	if pos(1) {
 		switch args[0] {
 		case "box", "boxes", "bx":
-			return "box", args[1], args[2:]
+			return "box", args[1], false, args[2:]
 		case "workload", "workloads", "wk", "wl":
-			return "workload", args[1], args[2:]
+			return "workload", args[1], false, args[2:]
 		case "instance", "instances", "ins", "inst":
-			return "instance", args[1], args[2:]
+			return "instance", args[1], false, args[2:]
 		}
 	}
-	return "box", args[0], args[1:]
+	return "box", args[0], true, args[1:]
 }
 
 func runLogs(args []string, stdout, stderr io.Writer) int {
@@ -140,7 +145,7 @@ func runLogs(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&follow, "follow", false, "keep printing new lines as they are written, until interrupted (Ctrl-C)")
 	fs.BoolVar(&follow, "f", false, "short for --follow")
 	o := connFlags(fs)
-	kind, name, rest := logTarget(args)
+	kind, name, bare, rest := logTarget(args)
 	if err := fs.Parse(rest); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -173,7 +178,23 @@ func runLogs(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var resp api.LogsResponse
-	if err := c.JSON(ctx, "GET", "/api/v1/logs?"+q.Encode(), nil, &resp); err != nil {
+	err := c.JSON(ctx, "GET", "/api/v1/logs?"+q.Encode(), nil, &resp)
+	if bare && isNotFound(err) {
+		// No Box by that name: kt logs ID (as kt get instances shows it) or
+		// kt logs WORKLOAD is what was meant.
+		for _, k := range []string{"instance", "workload"} {
+			q2 := url.Values{k: {name}, "limit": q["limit"]}
+			if *since > 0 {
+				q2.Set("since", since.String())
+			}
+			var r2 api.LogsResponse
+			if e2 := c.JSON(ctx, "GET", "/api/v1/logs?"+q2.Encode(), nil, &r2); !isNotFound(e2) {
+				kind, resp, err = k, r2, e2
+				break
+			}
+		}
+	}
+	if err != nil {
 		return apiExit(err, stderr)
 	}
 	f := &logFollower{kind: kind, stdout: stdout, stderr: stderr, seen: map[string]string{}, reported: map[string]bool{}}
@@ -193,6 +214,12 @@ func runLogs(args []string, stdout, stderr io.Writer) int {
 		err := c.JSON(ctx, "GET", "/api/v1/logs?"+q.Encode(), nil, &resp)
 		return resp, err
 	})
+}
+
+// isNotFound reports a 404 from the master.
+func isNotFound(err error) bool {
+	var ae *client.APIError
+	return errors.As(err, &ae) && ae.Status == http.StatusNotFound
 }
 
 // stamp is a log line's leading timestamp ("<RFC3339ms> <stream>: <text>").
