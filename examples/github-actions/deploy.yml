@@ -34,9 +34,9 @@ jobs:
       - uses: actions/checkout@v5
 
       - id: deploy
-        uses: savana-id/kontiner/actions/kontiner-deploy@v0.1.0
+        uses: savana-id/kontiner@v0.1.13
         with:
-          kontiner-version: v0.1.0
+          kontiner-version: v0.1.13
           manifest: deploy/box.yaml
           server: ${{ secrets.KONTINER_SERVER }}
           ca-cert: ${{ secrets.KONTINER_CA_CERT }}

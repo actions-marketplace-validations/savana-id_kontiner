@@ -1,6 +1,29 @@
 # Kontiner
 
-A Linux container runtime and orchestrator for small clusters. See the [design](DESIGN.md), the [operator guide](docs/README.md), and the [task list](tasks.md).
+**Multi-tenant ready container orchestration for Linux.** Kontiner runs OCI
+containers on your own servers, from a single host to a small cluster, with one
+static binary (`kt`) and no Kubernetes.
+
+Latest release: [**v0.1.13**](https://github.com/savana-id/kontiner/releases/tag/v0.1.13)
+
+- **Isolated tenants.** Each application lives in a *Box*. A Box is a network
+  boundary: instances only reach instances of their own Box, and internal DNS
+  only answers names inside it.
+- **Scoped access.** Operator, deployer, and monitoring roles with mTLS client
+  certificates. A deployer identity is limited to the Boxes it may use, so each
+  team's CI can deploy only its own application.
+- **Safe rollouts.** Every apply is a versioned Box revision with readiness
+  checks, surge/unavailable limits, automatic restore on failure, and one-command
+  rollback.
+- **Stateful workloads.** Named Btrfs volumes with a single writer, fencing, and
+  proof of stop before another node takes over.
+- **Batteries included.** Internal DNS, NodePort Services, Traefik Ingress with
+  TLS, CronJobs, a private registry, `kt logs`/`kt exec`, Prometheus/Loki/Grafana
+  with `kt setup monitoring`, and a GitHub Action for deploys.
+- **Works across subnets.** Workers on the same LAN are routed directly;
+  workers behind a router are joined with IP-in-IP.
+
+See the [design](DESIGN.md), the [operator guide](docs/README.md), and the [task list](tasks.md).
 
 ## Quick start
 
@@ -234,7 +257,7 @@ kt version
 A specific version (for scripts and CI), with the installer from the same release:
 
 ```sh
-curl -fsSL https://github.com/savana-id/kontiner/releases/download/v0.1.1/install.sh | sh -s -- --version v0.1.1
+curl -fsSL https://github.com/savana-id/kontiner/releases/download/v0.1.13/install.sh | sh -s -- --version v0.1.13
 ```
 
 - The binary goes into `~/.local/bin` by default. Change it with `--bin-dir DIR`.
@@ -339,9 +362,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - id: deploy
-        uses: savana-id/kontiner@v0.1.2
+        uses: savana-id/kontiner@v0.1.13
         with:
-          kontiner-version: v0.1.2
+          kontiner-version: v0.1.13
           manifest: deploy/box.yaml
           server: ${{ secrets.KONTINER_SERVER }}
           ca-cert: ${{ secrets.KONTINER_CA_CERT }}
@@ -352,18 +375,18 @@ jobs:
         run: echo "Box ${{ steps.deploy.outputs.box }}: ${{ steps.deploy.outputs.status }} (${{ steps.deploy.outputs.operation-id }})"
 ```
 
-`savana-id/kontiner@v0.1.2` is the action at the repo root, the same one as on
+`savana-id/kontiner@v0.1.13` is the action at the repo root, the same one as on
 the Marketplace; releases before `v0.1.2` only have the path
 `savana-id/kontiner/actions/kontiner-deploy@<tag>`. The `@v1` tag works only
 after it has been promoted (`promote-action.yml`). For an action version that
-never changes, pin a commit SHA: `savana-id/kontiner@<sha40> # v0.1.2`.
+never changes, pin a commit SHA: `savana-id/kontiner@<sha40> # v0.1.13`.
 
 ### Inputs
 
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
 | `manifest` | yes | | Path to the Box manifest, relative to the workspace |
-| `kontiner-version` | yes | | The `kt` release to run, for example `v0.1.2`. `latest` is rejected so deploys are reproducible. Must be compatible with the master's version. |
+| `kontiner-version` | yes | | The `kt` release to run, for example `v0.1.13`. `latest` is rejected so deploys are reproducible. Must be compatible with the master's version. |
 | `server` | yes, unless `context` is used | | `https://` URL of the Kontiner API |
 | `ca-cert` | with `server` | | PEM of the cluster CA |
 | `client-cert` | with `server` | | PEM of the deployer certificate |
@@ -402,5 +425,5 @@ Run `make test` for the Go tests, `make test-race` for the race detector, and
 TEST_FLAGS=-v` to test a single package.
 
 `make test-install` and `make test-action` run local integration tests.
-`make dist TAG=v0.1.0` builds Linux amd64/arm64 binaries and `SHA256SUMS` in
-`dist/v0.1.0/`. `make clean` removes local binaries from `bin/`.
+`make dist TAG=v0.1.13` builds Linux amd64/arm64 binaries and `SHA256SUMS` in
+`dist/v0.1.13/`. `make clean` removes local binaries from `bin/`.
