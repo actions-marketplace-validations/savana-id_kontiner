@@ -1,0 +1,40 @@
+# Contoh jaringan antar-worker: dua Box, setiap workload dua replika, sehingga
+# scheduler menaruh satu replika di setiap worker.
+#
+#   cross1: apple, berry      cross2: cherry
+#
+#   kt apply -f scripts/samples/network-vms-cross1.yaml --wait
+#   kt apply -f scripts/samples/network-vms-cross2.yaml --wait
+#   scripts/setup-demo.sh qemu          # dua worker di VM QEMU, subnet berbeda
+#   scripts/setup-demo.sh qemu-check    # uji ulang koneksi
+#   kt delete bx cross1 --wait ; kt delete bx cross2 --wait
+#
+# Worker berada di subnet berbeda dengan host sebagai router, jadi instance di
+# worker lain dijangkau lewat tunnel IP-in-IP (tunl0). Di dalam Box yang sama,
+# workload saling menjangkau antar-worker lewat nama dan IP. Antar-Box
+# diblokir, juga antar-worker.
+#
+# Box ini: cross2 (cherry).
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: cross2
+spec:
+  members:
+    - { kind: Workload, name: cherry }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: cherry
+spec:
+  image: docker.io/library/busybox:1.36
+  command: ["sh", "-c", "echo $NAME > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"]
+  env:
+    - { name: NAME, value: cherry }
+  replicas: 2
+  resources:
+    requests: { cpu: 50m, memory: 16Mi }
+    limits: { cpu: 200m, memory: 32Mi, pids: 32 }
+  readiness: { path: /, port: 8080 }
+  progressDeadline: 5m
