@@ -121,6 +121,8 @@ Target awal mendukung tenant yang berbagi cluster dan tunduk pada kebijakan oper
 
 **External Secret Operator Vault.** Kode controller berada di `plugins/external-secret-operator-vault/main.go`, dibangun sebagai executable dan image OCI terpisah. Plugin berjalan sebagai Box sistem dan memakai API/SDK publik. Core menyediakan Secret store, `apiAccess`, pengiriman Secret ke worker, dan installer deklaratif. `kt setup monitoring` tetap bawaan, termasuk provisioning Box observability dan pengumpulan log oleh worker. Monitoring dapat berjalan tanpa plugin Vault.
 
+**Kind plugin.** Plugin juga dapat mendaftarkan kind sendiri (mirip CRD). Objek kind tersebut menjadi anggota Box, divalidasi dengan JSON Schema saat apply, dan dihapus bersama Box. Plugin seperti ini terdiri dari hingga dua bagian yang dideklarasikan di descriptor: operator pusat (`operator`, satu Box `plugin-NAME`, melihat objek di semua Box) dan agent per Box (`boxAgent`, satu workload `NAME-agent` yang ditambahkan master ke setiap Box yang memiliki objek kind plugin, lalu dihapus saat objek terakhir hilang). Agent berjalan di dalam jaringan dan isolasi Box tersebut dan hanya dapat membaca serta melaporkan status objek Box-nya sendiri. Perubahan objek dikirim ke plugin melalui long poll yang langsung kembali saat ada perubahan. [Plugin kinds](docs/plugin-kinds.md)
+
 ### Provisioning per Box
 
 1. Siapkan descriptor tepercaya yang menunjuk image plugin dengan digest, mount Vault KV v2, dan nama Box tujuan. Jalankan setup dengan `--print` untuk melihat identitas Box plugin yang akan dipasang.
