@@ -4,60 +4,101 @@ Runtime container Linux dan orkestrator cluster kecil. Lihat [desain](DESIGN.md)
 
 ## Quick start
 
-### Instal master
+Tiga langkah: master, worker node, lalu CLI di mesin Anda sendiri. Semua
+perintah memasang [rilis](https://github.com/savana-id/kontiner/releases)
+terbaru untuk Linux amd64/arm64 dan memverifikasi checksum-nya.
 
-Siapkan Linux dengan systemd, cgroup v2, `runc`, tooling jaringan, dan direktori
-worker di Btrfs. Perintah di bawah memasang [rilis](https://github.com/savana-id/kontiner/releases)
-terbaru. Ganti `10.0.0.5` dengan IPv4 master yang bisa dijangkau worker.
+### 1. Instal master
 
-Instalasi master otomatis menjalankan `master-worker-node` di host yang sama.
-Node ini menangani Box sistem seperti monitoring dan operator Vault.
-
-```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master --address 10.0.0.5
-```
-
-Installer mengaktifkan `kontiner-control-plane.target`, membuat context admin,
-dan mencetak token enrollment serta fingerprint CA. Direktori data worker sistem
-default adalah `/var/lib/kontiner-system-worker`. [Panduan master](docs/setup-master.md#instal-master)
-
-### Tambah worker node
-
-Tambahkan worker node di host terpisah untuk menjalankan workload aplikasi.
-Ganti `sha256:CA_FINGERPRINT` dengan fingerprint dari master dan tempel token
-saat diminta. Worker tidak boleh lebih baru dari master: bila sudah ada rilis
-yang lebih baru dari master, pasang versi master dengan installer dari
-`releases/download/vX.Y.Z/install.sh` dan `--version vX.Y.Z`.
+Siapkan Linux dengan systemd, cgroup v2, `runc`, tooling jaringan, dan
+`btrfs-progs`, lalu jalankan di host master. Tidak ada opsi yang wajib:
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- master
 ```
 
-Direktori data worker node default adalah `/var/lib/kontiner`. Gunakan
-`--worker-data-dir` pada installer master atau worker jika Btrfs dipasang di
-jalur lain, atau `--btrfs-image 30G` untuk membuat image Btrfs di `DIR.img`
-bila host tidak punya disk Btrfs. Untuk instalasi tanpa terminal, teruskan token lewat environment
-`KONTINER_JOIN_TOKEN`. Menjalankan ulang installer worker memakai identitas
-yang sudah tersimpan. [Panduan worker](docs/setup-worker.md#instal-worker-node)
+Installer langsung menyiapkan semuanya sampai siap pakai:
 
-Installer yang dijalankan lewat `sudo` juga menambahkan context `master` untuk
-user tersebut (kredensial di `~/.kontiner/credentials/master`), sehingga `kt`
-bisa dipakai tanpa `sudo`. Dari host master, verifikasi bahwa kedua node
-mencapai status `Ready`:
+- Alamat master default adalah IPv4 privat host (alamat sumber rute default,
+  atau alamat privat pertama di luar bridge seperti docker0/kontiner0). Pakai
+  `--address 10.0.0.5` untuk memilih IP lain, dan `--advertise kontiner.lab.example`
+  untuk menambah nama DNS atau IP ke sertifikat API.
+- Direktori data worker sistem (`/var/lib/kontiner-system-worker`) harus di
+  Btrfs. Bila belum, installer otomatis membuat image Btrfs sparse 30G di
+  `/var/lib/kontiner-system-worker.img`, mencatatnya di `/etc/fstab`, dan
+  me-mount-nya. Ubah ukurannya dengan `--btrfs-image 50G`, matikan dengan
+  `--no-btrfs-image`, atau pakai mount Btrfs sendiri dengan `--worker-data-dir DIR`.
+- Master API berjalan di `https://ALAMAT:9433` lewat `kontiner-control-plane.target`,
+  bersama `master-worker-node` untuk Box sistem (monitoring, operator Vault).
+- User admin dibuat, dan user yang menjalankan `sudo` mendapat context `master`,
+  sehingga `kt get nodes` langsung jalan tanpa `sudo`.
+- Di akhir, installer mencetak **perintah siap salin untuk memasang worker
+  node** (sudah berisi token, fingerprint CA, dan versi master), serta perintah
+  untuk memakai `kt` dari mesin lain.
+
+Semua opsi tetap bisa ditentukan sendiri, misalnya:
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | \
+  sudo sh -s -- master --address 10.0.0.5 --advertise kontiner.lab.example --btrfs-image 50G
+```
+
+Image Btrfs cocok untuk lab dan host tunggal; untuk produksi, pakai disk Btrfs
+sungguhan. Daftar lengkap opsi: [Panduan master](docs/setup-master.md#opsi)
+
+### 2. Instal worker node
+
+Di host worker, jalankan perintah yang dicetak master di langkah 1. Bentuknya:
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh | sudo env KONTINER_JOIN_TOKEN=TOKEN sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 sha256:CA_FINGERPRINT --version vX.Y.Z
+```
+
+- Token hanya berlaku sekali dan selama 1 jam. Untuk worker berikutnya, buat
+  token baru di master:
+  `sudo -u kontiner-master kt node token create --ttl 1h --data-dir /var/lib/kontiner-master`.
+- Nama node default adalah hostname worker; ubah dengan `--name worker-a`.
+- Installer dan versi worker dipin ke versi master, karena worker tidak boleh
+  lebih baru dari master.
+- Data worker ada di `/var/lib/kontiner`. Seperti master, bila belum di Btrfs
+  installer membuat image Btrfs 30G otomatis; `--btrfs-image SIZE`,
+  `--no-btrfs-image`, dan `--worker-data-dir DIR` juga berlaku di sini. Menjalankan ulang installer
+  memakai identitas worker yang sudah tersimpan. [Panduan worker](docs/setup-worker.md#instal-worker-node)
+
+Cek dari host master bahwa node sudah `Ready`:
 
 ```sh
 kt get nodes
 ```
 
-Kelola layanan dari host masing-masing. Panduan master dan worker juga memuat
-langkah pemasangan unit secara manual dari checkout repositori.
+### 3. Instal CLI
+
+Di host master, `kt` sudah terpasang dan siap pakai. Untuk mesin lain (laptop,
+CI), buat kredensial di master, salin direktorinya ke mesin itu, lalu pasang CLI
+sekaligus context-nya (tanpa `sudo`):
+
+```sh
+# di master
+sudo kt master user create alice --role operator --data-dir /var/lib/kontiner-master --out ./alice && sudo chown -R "$USER" ./alice
+# di mesin lain, setelah menyalin ./alice
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sh -s -- --server https://10.0.0.5:9433 --credentials ./alice
+kt get nodes
+```
+
+Tanpa `--server`/`--credentials`, installer hanya memasang binary `kt` ke
+`~/.local/bin`. Detail lain: [Instal binary CLI saja](#instal-binary-cli-saja).
+
+### Kelola layanan
 
 ```sh
 sudo systemctl restart kontiner-control-plane.target  # master dan worker sistem
-sudo systemctl restart kontiner-master.service        # master saja
 sudo systemctl restart kontiner-worker.service        # dari host worker node
 sudo journalctl -u kontiner-master -u kontiner-master-worker -n 50 --no-pager
 ```
+
+Untuk mencopot, lihat [Uninstall](#uninstall). Untuk memasang langkah demi
+langkah dari checkout repositori (build `kt`, Btrfs, unit systemd, join, dan
+context), lihat [Instal dari source](docs/install-from-source.md).
 
 ### Demo satu host dari source
 
@@ -163,7 +204,7 @@ container yang tersisa, bridge `kontiner0` dan tabel nft `kontiner`, unit
 systemd, serta `/usr/local/bin/kt`. Data dan `/etc/kontiner` tetap ada sehingga
 installer bisa memasang ulang dengan CA, data etcd, identitas worker, dan volume
 yang sama. Tambahkan `--purge` untuk juga menghapus direktori data (termasuk
-semua volume), image Btrfs dari `--btrfs-image` beserta entri fstab-nya,
+semua volume), image Btrfs buatan installer beserta entri fstab-nya,
 `/etc/kontiner`, user `kontiner-master`, serta context `master` dan
 kredensialnya milik user yang menjalankan `sudo`. Skrip meminta konfirmasi; tanpa
 terminal, pakai `--purge --yes`. Penghapusan ini tidak bisa dibatalkan.

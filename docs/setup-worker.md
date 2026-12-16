@@ -11,53 +11,84 @@ Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace
 
 ## Prasyarat
 
-- Host Linux dengan systemd dan cgroup v2 dengan subtree terdelegasi.
-- `runc` dan tooling OCI.
-- Btrfs untuk subvolume volume dan snapshot.
+- Host Linux amd64/arm64 dengan systemd dan cgroup v2 dengan subtree terdelegasi.
+- `runc`, `btrfs-progs`, `iproute2`, `nftables`, dan `util-linux` (`nsenter`), serta `net.ipv4.ip_forward=1`.
+- Btrfs untuk subvolume volume dan snapshot (installer membuat image Btrfs bila belum ada).
 - Rentang UID/GID yang konsisten antar-worker agar volume dapat dipindah.
 - Konektivitas ke API master dan registry.
 
 ## Instal worker node
 
-Worker tidak boleh lebih baru dari master. Bila rilis baru terbit setelah
-master dipasang, pasang worker dengan versi master: unduh installer dari
-`https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh`
-dan tambahkan `--version vX.Y.Z` (lihat `kt version` di master). Ganti alamat API, fingerprint CA,
-dan nama worker sesuai host. Ambil fingerprint dan token dari output installer
-master atau dari [penerbitan token baru](setup-master.md#terbitkan-identitas-dan-token-worker).
-Token berlaku untuk satu join. Tempel token saat installer memintanya.
+Jalankan di host worker perintah yang dicetak installer master. Bentuknya:
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/latest/download/install.sh | sudo sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 sha256:CA_FINGERPRINT --name worker-a
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/savana-id/kontiner/releases/download/vX.Y.Z/install.sh | \
+  sudo env KONTINER_JOIN_TOKEN=TOKEN sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 sha256:CA_FINGERPRINT --version vX.Y.Z
 ```
 
-Installer menjalankan preflight, melakukan enrollment lewat TLS dengan CA yang
-dipin, lalu mengaktifkan
-`kontiner-worker.service`. Direktori data default adalah `/var/lib/kontiner`.
-Pakai `--worker-data-dir /mnt/btrfs/kontiner-worker` untuk mount Btrfs lain.
-Tanpa disk atau partisi Btrfs terpisah, tambahkan `--btrfs-image 30G`: installer
-membuat image Btrfs sparse di `DIR.img`, menambahkannya ke `/etc/fstab`, lalu
-me-mount-nya di direktori data. Direktori itu harus kosong. Cocok untuk lab
-dan host tunggal; untuk produksi, pakai disk Btrfs sungguhan.
-Untuk eksekusi tanpa terminal, teruskan `KONTINER_JOIN_TOKEN` ke proses
-installer, misalnya dengan `sudo --preserve-env=KONTINER_JOIN_TOKEN sh -s -- worker ...`
-setelah variabel di-export. Token dipakai saat join dan tidak disimpan di unit.
+Installer dan `--version` dipin ke versi master, karena worker tidak boleh lebih
+baru dari master. Token berlaku untuk satu join dan selama 1 jam; untuk worker
+berikutnya, [terbitkan token baru](setup-master.md#terbitkan-identitas-dan-token-worker)
+di master dan ganti `TOKEN`. Tanpa `KONTINER_JOIN_TOKEN`, installer meminta token
+di terminal.
 
-Menjalankan installer lagi pada direktori yang sudah join akan memakai identitas
-dan URL master yang tersimpan, lalu merestart service. Dari host dengan context
-operator, verifikasi `kt get nodes` setelah heartbeat pertama.
+Installer lalu:
 
-## Setup manual
+1. Mengunduh `kt` dan unit dari tag yang sama, lalu memverifikasi SHA-256.
+2. Memastikan `/var/lib/kontiner` ada di Btrfs. Bila belum, membuat image Btrfs
+   sparse 30G di `/var/lib/kontiner.img`, mencatatnya di `/etc/fstab`, dan
+   me-mount-nya. Lalu menjalankan preflight.
+3. Melakukan enrollment lewat TLS dengan CA yang dipin: worker membuat kuncinya
+   sendiri dan hanya mengirim CSR ([detail enrollment](#detail-enrollment)).
+4. Menulis `/etc/kontiner/worker.env` dan menyalakan `kontiner-worker.service`.
 
-## 1. Provisioning host
+### Opsi
 
-Pasang dependensi, lalu jalankan preflight untuk memverifikasi systemd, cgroup v2, runc, Btrfs, dan jaringan.
+| Opsi | Default | Fungsi |
+| --- | --- | --- |
+| `--server URL` | (wajib saat join pertama) | URL API master, `https://ALAMAT:9433`. |
+| `--ca-sha256 sha256:...` | (wajib saat join pertama) | Fingerprint CA cluster dari output master. |
+| `--name NODE` | hostname worker | Nama node (huruf kecil, angka, `-`, `.`). |
+| `--worker-data-dir DIR` | `/var/lib/kontiner` | Direktori data worker, misalnya mount Btrfs sendiri. |
+| `--btrfs-image SIZE` | `30G` | Ukuran image Btrfs bila direktori data belum di Btrfs. |
+| `--no-btrfs-image` | | Jangan buat image; gagal bila direktori data belum di Btrfs. |
+| `--version vX.Y.Z` | rilis terbaru | Samakan dengan versi master (`kt version` di master). |
+
+Menjalankan installer lagi pada direktori yang sudah join memakai identitas dan
+URL master yang tersimpan, memperbarui binary dan unit, lalu merestart service;
+`--server`, `--ca-sha256`, dan token tidak diperlukan lagi. Untuk memasang dari
+source tanpa installer, lihat [Instal dari source](install-from-source.md).
+
+### Kelola layanan
+
+```sh
+sudo systemctl restart kontiner-worker
+sudo journalctl -u kontiner-worker -n 50 --no-pager
+```
+
+Konfigurasi ada di `/etc/kontiner/worker.env`:
+
+```ini
+KONTINER_WORKER_DATA_DIR=/var/lib/kontiner
+KONTINER_WORKER_ADVERTISE=10.0.0.12        # kosong: IP lokal yang dipakai ke master
+KONTINER_WORKER_METRICS_LISTEN=10.0.0.12:9108   # opsional, bind ke alamat privat
+```
+
+Saat start kembali, worker membersihkan instance runtime yang tertinggal dan
+merekonsiliasi workload; rencanakan jeda layanan jika workload hanya punya satu
+replika. Untuk mencopot worker, jalankan `kt node drain NODE` dari master lalu
+[uninstall](../README.md#uninstall).
+
+## Preflight
+
+Installer menjalankan preflight sebelum join. Untuk memeriksa host secara manual:
 
 ```sh
 sudo kt worker preflight --data-dir /var/lib/kontiner
 ```
 
-Perbaiki setiap temuan sebelum melanjutkan. Installer berhenti sebelum join jika preflight gagal.
+Preflight memeriksa systemd, cgroup v2, runc, Btrfs, dan jaringan. Perbaiki
+setiap temuan `FAIL`; installer berhenti sebelum join jika preflight gagal.
 
 ### Mode standalone (tanpa master)
 
@@ -77,27 +108,10 @@ sudo kt worker run          # --boxes DIR untuk direktori lain
 - **Dihapus.** Workload dihentikan, lalu dilupakan setelah volume dilepas.
 - **Batasan.** Service dan Ingress butuh master dan diabaikan. Image ditarik berdasarkan tag lewat registry (lihat kredensial pull di bawah). Agent yang di-restart membersihkan container lama, lalu menjalankan instance baru.
 
-## 2. Join ke cluster
+## Detail enrollment
 
-Di master, terbitkan token. Keluarannya memuat fingerprint CA cluster dan perintah join yang siap disalin:
-
-```sh
-kt node token create --ttl 1h
-```
-
-Jika master dijalankan sebagai layanan systemd, gunakan perintah penerbitan token dengan akun dan direktori data master dari [panduan master](setup-master.md#terbitkan-identitas-dan-token-worker).
-
-Di worker, jalankan join sebagai root. Pada contoh ini direktori volume Btrfs dipasang di `/var/lib/kontiner`.
-
-```sh
-sudo kt node join \
-  --data-dir /var/lib/kontiner \
-  --server https://kontiner.lab.example:9433 \
-  --token "$TOKEN_ENROLLMENT" \
-  --ca-sha256 "$CA_FINGERPRINT" \
-  --name worker-a \
-  --label zone=lab
-```
+Installer menjalankan `kt node join`. Langkah manualnya ada di
+[Instal dari source](install-from-source.md#5-worker-node). Aturan yang berlaku:
 
 - **Kepercayaan ke master.** Worker hanya memercayai master lewat CA yang di-pin: `--ca-sha256` (fingerprint dari `node token create`) atau `--ca-file` (salinan `ca.crt`). Salah satunya wajib. Ambil fingerprint atau file CA dari kanal operator tepercaya, bukan dari server yang akan di-join. Bila server tidak menunjukkan CA itu, join ditolak sebelum token terkirim.
 - **Identitas endpoint.** Sertifikat server wajib berlaku untuk nama atau IP di `--server` (pada kedua mode, termasuk saat master dialamatkan lewat IP). Sertifikat dari CA yang benar tetapi untuk endpoint lain ditolak sebelum token terkirim.
@@ -120,37 +134,6 @@ sudo kt node join \
   - **Hanya untuk node tanpa assignment.** Periksa `kt describe box` untuk setiap Box. Master tetap menghitung instance di node lama, dan volume milik node lama tetap terikat ke nama itu. Kosongkan dulu node itu dengan `kt node drain` (instance bervolume tetap tinggal sampai pemindahan volume tersedia di KON-2.5); node yang masih punya instance bervolume jangan di-re-enroll.
   - Langkah: hentikan `worker run` di node lama; pindahkan `<data-dir>/cluster.json` dan `<data-dir>/pki` ke cadangan; terbitkan token baru; `node join --name <nama-huruf-kecil>`; jalankan `worker run`. Saat start, agent membersihkan container sisa. Registrasi lama tetap `NotReady` dan tidak menerima instance.
 - **Token** sekali pakai. Bisa juga lewat env `KONTINER_JOIN_TOKEN`, agar tidak tampil di daftar proses.
-
-## Jalankan worker sebagai layanan systemd
-
-Langkah berikut memasang unit secara manual setelah worker join.
-
-Pasang binary di `/usr/local/bin/kt` dan salin [unit worker](../examples/systemd/kontiner-worker.service) dari root repositori. Unit membutuhkan hasil `kt node join` di direktori data, lalu menjalankan agent sebagai root untuk mengelola namespace, mount, dan jaringan host. `Delegate=yes` memberi worker akses ke cgroup yang didelegasikan systemd.
-
-Unit menjalankan `kt worker run --systemd` dengan `Type=notify`. systemd
-menerima sinyal siap setelah worker selesai inisialisasi lokal dan membuka
-endpoint metrik jika dikonfigurasi. Untuk memeriksa koneksi ke control plane,
-lihat status node di `kt get nodes`.
-
-```sh
-sudo install -m 0644 examples/systemd/kontiner-worker.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now kontiner-worker
-sudo systemctl status kontiner-worker
-sudo journalctl -u kontiner-worker -n 50 --no-pager
-```
-
-Untuk direktori atau alamat khusus, isi `/etc/kontiner/worker.env` sebelum menyalakan unit. Sesuaikan contoh dengan host:
-
-```ini
-KONTINER_WORKER_DATA_DIR=/mnt/btrfs/kontiner-worker
-KONTINER_WORKER_ADVERTISE=10.0.0.12
-KONTINER_WORKER_METRICS_LISTEN=10.0.0.12:9108
-```
-
-Pakai direktori yang sama saat preflight, join, dan menjalankan layanan. Untuk data pada mount lain, tambahkan `RequiresMountsFor=/mnt/btrfs/kontiner-worker` pada bagian `[Unit]` lewat `sudo systemctl edit kontiner-worker`. Alamat advertise ditentukan otomatis bila dikosongkan. Endpoint metrik opsional dan sebaiknya di-bind ke alamat privat.
-
-Untuk memindahkan worker yang sudah berjalan, hentikan proses `kt worker run` lama sebelum menyalakan unit dengan direktori data yang sama. Gunakan `sudo systemctl restart kontiner-worker` untuk memuat binary atau konfigurasi baru. Saat start kembali, worker membersihkan instance runtime yang tertinggal dan merekonsiliasi workload; rencanakan jeda layanan jika workload hanya punya satu replika. Untuk mode standalone manual, lihat [Mode standalone](#mode-standalone-tanpa-master).
 
 ## Perilaku worker terhubung
 
@@ -231,7 +214,7 @@ sudo KONTINER_RUNC_SMOKE=1 KONTINER_SMOKE_DIR=/mnt/btrfs/smoke \
 
 `TestStandaloneSmoke` adalah penerimaan KON-1.2: tanpa master, Box di direktori boxes berjalan sebagai container OCI nyata, menjadi ready, mempertahankan data volume saat spec berubah, dan berhenti saat berkas dihapus.
 
-## 3. Verifikasi
+## Verifikasi
 
 Dari host dengan context operator:
 

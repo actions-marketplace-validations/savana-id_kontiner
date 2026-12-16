@@ -158,7 +158,21 @@ ln -sf "$(command -v uname)" "$path/uname"
 [ "$("$bin" version)" = 0.5.0 ] || fail "installed binary changed after architecture failures"
 pass "architecture selection ($host here, $other chosen for $other_m, riscv64 refused)"
 
-# 9. Custom install directory and help.
+# 9. CLI install that also adds a context for an existing master.
+mkdir -p "$work/creds"
+cp "$work/ca.pem" "$work/creds/ca.crt"
+cp "$work/srv.pem" "$work/creds/client.crt"
+cp "$work/srv.key" "$work/creds/client.key"
+out=$(install --version v0.5.0 --server https://10.0.0.5:9433 --credentials "$work/creds" 2>&1) || fail "--server/--credentials: $out"
+echo "$out" | grep -q 'added context master for https://10.0.0.5:9433' || fail "context message: $out"
+grep -q '"current": *"master"' "$HOME/.kontiner/config.json" && grep -q "$work/creds" "$HOME/.kontiner/config.json" ||
+	fail "context not saved: $(cat "$HOME/.kontiner/config.json" 2>&1)"
+if out=$(install --version v0.5.0 --server https://10.0.0.5:9433 2>&1); then fail 'accepted --server alone'; fi
+echo "$out" | grep -q 'go together' || fail "--server alone: $out"
+if out=$(install --version v0.5.0 --server http://10.0.0.5:9433 --credentials "$work/creds" 2>&1); then fail 'accepted http server'; fi
+pass 'CLI install with --server/--credentials adds and selects a master context'
+
+# 10. Custom install directory and help.
 out=$(install --version v0.5.0 --bin-dir "$work/opt/bin" 2>&1) || fail "--bin-dir: $out"
 [ "$("$work/opt/bin/kt" version)" = 0.5.0 ] || fail "--bin-dir version"
 "$sh_bin" "$root/install.sh" --help | grep -q "Usage: install.sh" || fail "--help"
@@ -268,7 +282,14 @@ case $1 in list) exit 0 ;; delete) printf 'nft %s\n' "$*" >> "$HOST_LOG" ;; *) e
 NFT
 cat > "$work/host-tools/ip" <<'IP'
 #!/bin/sh
-case "$*" in 'link show kontiner0') exit 0 ;; 'link delete kontiner0') printf 'ip %s\n' "$*" >> "$HOST_LOG" ;; *) exit 1 ;; esac
+case "$*" in
+'link show kontiner0') exit 0 ;;
+'link delete kontiner0') printf 'ip %s\n' "$*" >> "$HOST_LOG" ;;
+'-4 -o route get 1.1.1.1') [ -n "${FAKE_SRC:-}" ] && echo "1.1.1.1 via 10.9.9.9 dev eth0 src $FAKE_SRC uid 0" ;;
+'-4 -o addr show scope global')
+	printf '%s\n' "${FAKE_ADDRS:-}" | tr ',' '\n' | awk 'NF { printf "%d: %s    inet %s brd 0.0.0.0 scope global\n", NR + 1, $1, $2 }' ;;
+*) exit 1 ;;
+esac
 IP
 for tool in userdel groupdel; do
 	printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >> "$HOST_LOG"\n' "$tool" > "$work/host-tools/$tool"
@@ -291,8 +312,19 @@ grep -q 'KONTINER_MASTER_LISTEN=10.0.0.5:9433' "$host_dir/config/master.env" || 
 grep -q 'KONTINER_SYSTEM_WORKER_SERVER=https://10.0.0.5:9433' "$host_dir/config/master-worker.env" || fail "system worker server URL"
 grep -q '^restart kontiner-control-plane.target$' "$host_dir/calls" || fail "master target not started"
 [ -f "$host_dir/units/kontiner-control-plane.target" ] && [ -f "$host_dir/config/admin-context.json" ] || fail "incomplete master install"
-echo "$out" | grep -q '^cluster CA: test-fingerprint$' || fail "master did not print join information"
-pass 'master setup configured the target, admin context, and worker enrollment'
+echo "$out" | grep -q 'Kontiner master 0.6.0 is ready' || fail "master did not report ready: $out"
+echo "$out" | grep -q "^  curl .*/download/v0.6.0/install.sh | sudo env KONTINER_JOIN_TOKEN=test-token sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 test-fingerprint --version v0.6.0$" ||
+	fail "master did not print a ready worker command: $out"
+grep -qx 'KONTINER_MASTER_ADVERTISE=10.0.0.5' "$host_dir/config/master.env" || fail "advertise: $(cat "$host_dir/config/master.env")"
+pass 'master setup configured the target, admin context, and a ready worker install command'
+
+# Rerun without --address keeps the installed address; --advertise adds names.
+out=$(setup_host master --advertise kontiner.lab.example,10.0.0.5 2>&1) || fail "master rerun: $out"
+grep -qx 'KONTINER_MASTER_ADVERTISE=10.0.0.5,kontiner.lab.example' "$host_dir/config/master.env" &&
+	grep -qx 'KONTINER_MASTER_LISTEN=10.0.0.5:9433' "$host_dir/config/master.env" || fail "advertise update: $(cat "$host_dir/config/master.env")"
+echo "$out" | grep -q 'certificate names: 10.0.0.5,kontiner.lab.example' || fail "advertise summary: $out"
+if out=$(setup_host master --advertise 'bad name' 2>&1); then fail 'accepted a bad --advertise'; fi
+pass 'master rerun keeps its address and --advertise adds certificate names'
 
 # Run through sudo: the invoking user gets credentials and a context of their own.
 mkdir -p "$host_dir/home"
@@ -329,17 +361,20 @@ pass 'worker setup reused enrollment, preserved its mount, and refused a tampere
 host_dir=$work/host-btrfs
 mkdir -p "$host_dir"
 data=$host_dir/data
-if out=$(FAIL_PREFLIGHT=1 setup_host master --address 10.0.0.5 --worker-data-dir "$data" 2>&1); then fail 'preflight failure ignored'; fi
-echo "$out" | grep -q -- "rerun with --btrfs-image 30G" || fail "no --btrfs-image hint: $out"
+if out=$(FAIL_PREFLIGHT=1 setup_host master --address 10.0.0.5 --worker-data-dir "$data" --no-btrfs-image 2>&1); then fail 'preflight failure ignored'; fi
+echo "$out" | grep -q -- "rerun without --no-btrfs-image" || fail "no --no-btrfs-image hint: $out"
+[ ! -e "$data.img" ] || fail '--no-btrfs-image still created an image'
+if out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G --no-btrfs-image 2>&1); then fail 'accepted both image flags'; fi
 if out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 30 2>&1); then fail 'accepted a size without unit'; fi
 echo "$out" | grep -q 'needs a size such as' || fail "bad size message: $out"
 : > "$data/keep"
-if out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1); then fail 'mounted over a non-empty directory'; fi
+if out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" 2>&1); then fail 'mounted over a non-empty directory'; fi
 echo "$out" | grep -q 'is not empty' || fail "non-empty message: $out"
 [ ! -e "$data.img" ] && [ ! -e "$host_dir/fstab" ] || fail 'non-empty directory still created an image'
 rm "$data/keep"
 printf '# keep me\n' > "$host_dir/fstab"
-out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1) || fail "btrfs image setup: $out"
+out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" 2>&1) || fail "btrfs image setup: $out"
+echo "$out" | grep -q "creating a 30G Btrfs image at $data.img" || fail "default image size: $out"
 [ "$(stat -c %s "$data.img")" -gt 0 ] && grep -q "^mkfs.btrfs $data.img$" "$host_dir/calls" || fail 'image not formatted'
 grep -qx "$data.img $data btrfs loop,nofail 0 0" "$host_dir/fstab" && grep -qx '# keep me' "$host_dir/fstab" || fail "fstab: $(cat "$host_dir/fstab")"
 grep -q "^mount $data$" "$host_dir/calls" && grep -q '^restart kontiner-control-plane.target$' "$host_dir/calls" || fail 'not mounted or not started'
@@ -348,7 +383,48 @@ out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-ima
 rm "$data/.fake-btrfs"
 out=$(setup_host master --address 10.0.0.5 --worker-data-dir "$data" --btrfs-image 1G 2>&1) || fail "btrfs remount: $out"
 [ "$(grep -c '^mkfs.btrfs ' "$host_dir/calls")" = 1 ] && [ "$(grep -c "$data.img" "$host_dir/fstab")" = 1 ] || fail 'remount reformatted or duplicated fstab'
-pass '--btrfs-image formats once, adds one fstab entry, mounts, and refuses non-empty directories'
+pass 'a non-Btrfs data directory gets a 30G image by default: formatted once, one fstab entry, never over data'
+
+# Explicit values still win over the defaults.
+host_dir=$work/host-explicit
+mkdir -p "$host_dir"
+out=$(FAKE_SRC=192.168.1.20 FAKE_ADDRS='eth0 192.168.1.20/24' setup_host master --address 10.1.2.3 \
+	--advertise api.lab.example --worker-data-dir "$host_dir/sysdata" --btrfs-image 5G 2>&1) || fail "explicit master: $out"
+grep -qx 'KONTINER_MASTER_LISTEN=10.1.2.3:9433' "$host_dir/config/master.env" &&
+	grep -qx 'KONTINER_MASTER_ADVERTISE=10.1.2.3,api.lab.example' "$host_dir/config/master.env" &&
+	grep -qx "KONTINER_SYSTEM_WORKER_DATA_DIR=$host_dir/sysdata" "$host_dir/config/master-worker.env" || fail "explicit master config: $out"
+echo "$out" | grep -q "creating a 5G Btrfs image at $host_dir/sysdata.img" || fail "explicit image size: $out"
+cp examples/systemd/kontiner-worker.service "$fixture/" # undo the tampering test above
+host_dir=$work/host-explicit-worker
+mkdir -p "$host_dir"
+out=$(KONTINER_JOIN_TOKEN=t setup_host worker --server https://10.1.2.3:9433 --ca-sha256 sha256:x --name w-9 \
+	--worker-data-dir "$host_dir/wdata" --btrfs-image 2G 2>&1) || fail "explicit worker: $out"
+echo "$out" | grep -q "creating a 2G Btrfs image at $host_dir/wdata.img" || fail "explicit worker image: $out"
+grep -q "^node join --data-dir $host_dir/wdata --server https://10.1.2.3:9433 --ca-sha256 sha256:x --name w-9$" "$host_dir/calls" || fail "explicit join: $(cat "$host_dir/calls")"
+host_dir=$work/host-explicit-noimg
+mkdir -p "$host_dir"
+out=$(KONTINER_JOIN_TOKEN=t setup_host worker --server https://10.1.2.3:9433 --ca-sha256 sha256:x \
+	--worker-data-dir "$host_dir/wdata" --no-btrfs-image 2>&1) || fail "worker --no-btrfs-image: $out"
+[ ! -e "$host_dir/wdata.img" ] || fail 'worker --no-btrfs-image created an image'
+pass 'explicit --address, --advertise, --worker-data-dir, --btrfs-image, --no-btrfs-image, and --name override the defaults'
+
+# A new master without --address picks this host's private IPv4.
+host_dir=$work/host-autoaddr
+mkdir -p "$host_dir"
+out=$(FAKE_SRC=203.0.113.7 FAKE_ADDRS='docker0 172.17.0.1/16,kontiner0 10.88.0.1/24,wlp2s0 192.168.13.2/24' \
+	setup_host master --worker-data-dir "$host_dir/data" 2>&1) || fail "auto address: $out"
+grep -qx 'KONTINER_MASTER_LISTEN=192.168.13.2:9433' "$host_dir/config/master.env" || fail "auto address: $(cat "$host_dir/config/master.env")"
+echo "$out" | grep -q 'using private IPv4 192.168.13.2' || fail "auto address message: $out"
+host_dir=$work/host-autoaddr2
+mkdir -p "$host_dir"
+out=$(FAKE_SRC=192.168.1.20 FAKE_ADDRS='eth0 192.168.1.20/24' setup_host master --worker-data-dir "$host_dir/data" 2>&1) || fail "route address: $out"
+grep -qx 'KONTINER_MASTER_LISTEN=192.168.1.20:9433' "$host_dir/config/master.env" || fail 'route source address not used'
+host_dir=$work/host-noaddr
+mkdir -p "$host_dir"
+if out=$(FAKE_SRC=203.0.113.7 FAKE_ADDRS='eth0 203.0.113.7/24' setup_host master --worker-data-dir "$host_dir/data" 2>&1); then fail 'used a public address'; fi
+echo "$out" | grep -q 'no private IPv4 found' || fail "no private address message: $out"
+pass 'master without --address uses the private IPv4 (route source, else a non-bridge interface)'
+host_dir=$work/host-btrfs
 
 # Uninstall the master from the --btrfs-image host above.
 uninstall_host() {
