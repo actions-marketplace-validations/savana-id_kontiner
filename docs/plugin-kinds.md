@@ -10,6 +10,48 @@ Kontiner stores the objects, checks them against the kind's schema when a
 Box is applied, and tells the owning plugin when they change. It does not
 act on them itself.
 
+## Two parts: a central operator and a per-Box agent
+
+A plugin that provides kinds has up to two parts, both declared in its
+descriptor. It needs at least one.
+
+| | Central operator (`operator`) | Per-Box agent (`boxAgent`) |
+| --- | --- | --- |
+| How many | One, in the plugin's Box (`plugin-NAME`) | One in each Box that has at least one object of the plugin's kinds; none when no Box has any |
+| Created by | The installer, like any plugin Box | The master: it adds the agent to a Box when the Box's first object appears, and removes it with the last object or with the Box |
+| Runs in | The plugin's Box | The user's Box: its network, DNS, isolation, and logs |
+| Sees objects | In every Box | In its own Box only |
+| Reports status | For any object of its kinds | For its own Box's objects |
+| Use it for | Cluster-wide work: summaries, metrics, external systems, shared credentials | Work that must happen inside the Box, such as reaching the Box's Services, which Box isolation hides from everything outside |
+
+For example, an uptime checker: each Box's agent checks the URLs of the
+`UptimeCheck` objects in its Box (only something inside the Box can reach
+`http://web:8080`) and reports up or down as their status. The central
+operator reads every check's status and serves one cluster-wide page and
+Prometheus metrics. The working sample is in
+[plugins/uptime](../plugins/uptime/README.md).
+
+### The per-Box agent
+
+- **Name:** `NAME-agent` (for the plugin `uptime`, the workload
+  `uptime-agent`). A Box cannot have its own workload with that name.
+- **Shape:** the descriptor's `boxAgent.manifest` is one Workload document.
+  The installer renders it with the plugin's inputs and digest-pinned image
+  and registers it with the master, which adds it to each Box that needs it.
+  It runs one replica with `scaling: {mode: manual}`, and has no volumes or
+  Secrets for now.
+- **Environment:** the master sets `KONTINER_BOX` (the Box it serves) and
+  `KONTINER_PLUGIN` (the plugin's name) in the agent.
+- **Lifecycle:** the agent is part of the Box's desired state, so it appears
+  in `kt get wl -b BOX` and `kt describe box`, rolls out with the Box's
+  revisions, and is deleted with the Box. When a Box's objects or the
+  plugin change (a new version, or the plugin is removed), the master
+  records a new revision of each affected Box. A Box with an operation in
+  progress is updated once that operation ends.
+- **API access:** only the agent workload of the Box gets an API identity,
+  not the Box's other workloads. With it, the agent can watch and report
+  status for its plugin's kinds in its own Box, and nothing else.
+
 ## Example
 
 A backup plugin registers the kind `Backup` in the group `backup.example.io`.
@@ -65,44 +107,49 @@ notes  nightly  4         {"lastRun":"2026-12-16T02:00:00Z","ok":true}  3m
   | --- | --- | --- | --- |
   | Operator | ✅ | every Box | ✅ |
   | Deployer | ❌ | the Boxes it may use | ❌ |
-  | The plugin that owns the kind | ❌ | every Box | ✅ |
+  | The plugin's central operator | ❌ | every Box | ✅ |
+  | The plugin's agent in a Box | ❌ | that Box | that Box |
   | Any other plugin | ❌ | ❌ | ❌ |
 
 ## Writing a plugin that provides kinds
 
-### 1. Declare the kinds in the descriptor
-
-A descriptor with `kinds` describes a cluster-wide plugin: one installation,
-in the Box `boxPrefix` (or `plugin-NAME`), owning those kinds in every Box.
+### 1. Declare the kinds and the parts in the descriptor
 
 ```json
 {
-  "name": "backup",
+  "name": "uptime",
   "version": "v0.1.0",
   "apiVersion": "v1",
-  "image": "registry.example.net/plugins/backup@sha256:...",
-  "manifest": "manifest.yaml.tmpl",
+  "image": "registry.example.net/plugins/uptime@sha256:...",
   "inputs": {},
   "kinds": [
     {
-      "kind": "Backup",
-      "group": "backup.example.io",
+      "kind": "UptimeCheck",
+      "group": "uptime.example.io",
       "version": "v1",
       "schema": {
         "type": "object",
-        "required": ["volume"],
+        "required": ["url"],
         "additionalProperties": false,
         "properties": {
-          "volume": {"type": "string", "pattern": "^[a-z0-9-]+$"},
-          "keep":   {"type": "integer", "minimum": 1, "maximum": 365}
+          "url":     {"type": "string", "pattern": "^https?://"},
+          "every":   {"type": "string"},
+          "timeout": {"type": "string"}
         }
       }
     }
-  ]
+  ],
+  "operator": {"manifest": "operator.yaml.tmpl"},
+  "boxAgent": {"manifest": "agent.yaml.tmpl"}
 }
 ```
 
-### 2. Give the plugin's Box API access with scope `objects`
+The plugin's Box is `boxPrefix` (or `plugin-NAME`). It owns the kinds even
+when the plugin has no central operator.
+
+### 2. Write the manifests
+
+The central operator is a Box, with API access scope `objects`:
 
 ```yaml
 apiVersion: kontiner.io/v1alpha1
@@ -117,25 +164,42 @@ kind: Workload
 metadata: {name: operator}
 spec:
   image: {{ quote .Image }}
+  args: [operator]
   replicas: 1
   scaling: {mode: manual}          # a controller runs as one instance
   resources: {requests: {cpu: 25m, memory: 32Mi}}
   env: [{name: KONTINER_API_URL, value: {{ quote .APIURL }}}]
 ```
 
-The installer requires exactly one replica and `scaling: {mode: manual}`.
+The per-Box agent is one Workload document:
+
+```yaml
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: agent}
+spec:
+  image: {{ quote .Image }}
+  args: [agent]
+  replicas: 1
+  scaling: {mode: manual}
+  resources: {requests: {cpu: 10m, memory: 16Mi}}
+  env: [{name: KONTINER_API_URL, value: {{ quote .APIURL }}}]
+```
 
 ### 3. Install it
 
 ```sh
-kt setup backup --descriptor backup.json --api-url https://master.internal:9433
+kt setup uptime --descriptor uptime.json --api-url https://master.internal:9433
 ```
 
-The installer registers each kind with the plugin's Box as owner, then
-applies the Box. Running it again with a new version updates the kinds. A
-new schema is refused while existing objects would break it. Before you
-remove a plugin, delete its objects, then remove its kinds with
-`DELETE /api/v1/kinds/KIND`. A kind with objects cannot be removed.
+The installer registers each kind with the plugin's Box as owner, registers
+the plugin and its agent template, then applies the operator's Box.
+Running it again with a new version updates all of them, and the master
+rolls the agents in every Box to the new version. A new schema is refused
+while existing objects would break it. Before you remove a plugin, delete
+its objects, then remove it with `DELETE /api/v1/plugins/NAME` and its kinds
+with `DELETE /api/v1/kinds/KIND`. Neither can be removed while objects
+exist.
 
 ### 4. Watch and report status
 
@@ -158,6 +222,9 @@ err = c.Watch(ctx, "Backup", func(list *sdk.ObjectList) error {
 	return nil
 })
 ```
+
+An agent runs the same loop. The master limits it to its own Box's
+objects, so its list only ever holds them.
 
 `Watch` hands over the **full list** of the kind's objects every time: once
 at the start, right after any change, and at least every 25 seconds. Write
@@ -189,4 +256,7 @@ the watchers of a kind. A status report does not either.
 | `PUT /api/v1/kinds/KIND` | operator | Register or update: `{"group", "version", "owner", "schema"}` |
 | `DELETE /api/v1/kinds/KIND` | operator | Remove a kind no object uses |
 | `GET /api/v1/kinds/KIND/objects[?box=B][&since=V&wait=D]` | see the table above | List, or wait for a change |
-| `PUT /api/v1/kinds/KIND/objects/BOX/NAME/status` | owner plugin, operator | `{"status": {...}, "observedRevision": N}` |
+| `PUT /api/v1/kinds/KIND/objects/BOX/NAME/status` | owner plugin, its agent in BOX, operator | `{"status": {...}, "observedRevision": N}` |
+| `GET /api/v1/plugins` | operator, deployer | Registered plugins with kinds and an agent |
+| `PUT /api/v1/plugins/NAME` | operator | Register or update: `{"box", "version", "kinds", "agent"}` (`agent` is a Workload spec) |
+| `DELETE /api/v1/plugins/NAME` | operator | Remove a plugin no object uses |
