@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"syscall"
@@ -167,7 +168,8 @@ func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise strin
 		}
 	}
 	instances := worker.NewLayout(dataDir).Instances
-	logs := &agent.LogServer{API: m, Dir: instances, Log: stdout}
+	logs := &agent.LogServer{API: m, Dir: instances, Log: stdout,
+		Exec: agent.RuncExec{Roots: []string{filepath.Join(dataDir, "runc"), filepath.Join(dataDir, bootstrapDir, "runc")}}.Exec}
 	go logs.Run(ctx)
 	s.Ship = &agent.LogShipper{Dir: instances, Node: m.Node, Log: stdout}
 	go s.Ship.Run(ctx)

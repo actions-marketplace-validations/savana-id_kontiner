@@ -17,6 +17,7 @@ import (
 	"github.com/savana-id/kontiner/internal/api"
 	"github.com/savana-id/kontiner/internal/ca"
 	"github.com/savana-id/kontiner/internal/deploy"
+	"github.com/savana-id/kontiner/internal/logrelay"
 	"github.com/savana-id/kontiner/internal/master"
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/version"
@@ -431,6 +432,70 @@ func TestLogsFromWorker(t *testing.T) {
 	}
 	if code, _, stderr := run("logs", "nope"); code != 1 || !strings.Contains(stderr, "box nope has no instances") {
 		t.Errorf("unknown box: %d %q", code, stderr)
+	}
+}
+
+// kt exec runs a command in an instance on its worker, through the master,
+// and exits with the command's exit code.
+func TestExecOnWorker(t *testing.T) {
+	e := startAPI(t)
+	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(stderr)
+	}
+	w, data := joinWorker(t, e, "w1")
+	if code, _, stderr := run("apply", "-f", filepath.Join(e.dir, "web.yaml")); code != 0 {
+		t.Fatal(stderr)
+	}
+	e.m.Reconcile(time.Now())
+	ins, _ := e.m.ListInstances()
+	if len(ins) != 1 {
+		t.Fatalf("instances: %+v", ins)
+	}
+	id := ins[0].ID
+
+	// Without an exec hook the worker answers with an error.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	go (&agent.LogServer{API: w, Dir: filepath.Join(data, "instances")}).Run(ctx1)
+	if code, _, stderr := run("exec", id, "--", "true"); code == 0 || !strings.Contains(stderr, "does not run commands") {
+		t.Errorf("no exec hook: %d %q", code, stderr)
+	}
+	cancel1()
+
+	got := make(chan logrelay.ExecRequest, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go (&agent.LogServer{API: w, Dir: filepath.Join(data, "instances"), Exec: func(_ context.Context, r logrelay.ExecRequest) logrelay.ExecResult {
+		got <- r
+		return logrelay.ExecResult{ExitCode: 3, Stdout: []byte("out\x00\n"), Stderr: []byte("err\n")}
+	}}).Run(ctx)
+	code, out, stderr := run("exec", "--timeout", "5s", id, "--", "wget", "-qO-", "http://bar:8080/")
+	if code != 3 || out != "out\x00\n" || stderr != "err\n" {
+		t.Errorf("exec: %d %q %q", code, out, stderr)
+	}
+	select {
+	case r := <-got:
+		if r.Instance != id || strings.Join(r.Command, " ") != "wget -qO- http://bar:8080/" || r.TimeoutSeconds != 5 {
+			t.Errorf("worker got %+v", r)
+		}
+	default:
+		t.Error("the worker was not asked")
+	}
+	// Without "--" the command starts after the instance.
+	if code, _, _ := run("exec", id, "ls", "-l"); code != 3 {
+		t.Errorf("without --: %d", code)
+	}
+	if r := <-got; strings.Join(r.Command, " ") != "ls -l" {
+		t.Errorf("without --: %+v", r)
+	}
+
+	if code, _, stderr := run("exec", "nope", "--", "true"); code == 0 || !strings.Contains(stderr, "instance nope not found") {
+		t.Errorf("unknown instance: %d %q", code, stderr)
+	}
+	if code, _, _ := run("exec", id); code != deploy.ExitInvalid {
+		t.Errorf("no command: %d", code)
+	}
+	if code, _, stderr := run("exec", "--timeout", "11m", id, "--", "true"); code != deploy.ExitInvalid || !strings.Contains(stderr, "between 1s and 10m") {
+		t.Errorf("long timeout: %d %q", code, stderr)
 	}
 }
 

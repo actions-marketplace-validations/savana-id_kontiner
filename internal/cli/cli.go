@@ -29,6 +29,7 @@ Usage:
   kt help               Show this help
   kt version            Print the Kontiner version
   kt logs NAME          Recent logs of a Box (also: logs wk NAME, logs ins ID)
+  kt exec ID -- CMD...  Run a command inside an instance and print its output
   kt worker preflight   Check Linux host requirements for a worker
   kt worker run         Start the worker agent (standalone: runs Box manifests from <data-dir>/boxes)
   kt worker ship-logs   Replay an instance's retained logs to Loki
@@ -79,6 +80,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "logs":
 		return runLogs(args[1:], stdout, stderr)
+	case "exec":
+		return runExec(args[1:], stdout, stderr)
 	case "worker":
 		return runWorker(args[1:], stdout, stderr)
 	case "box", "bx":
