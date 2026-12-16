@@ -45,7 +45,9 @@ Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR] [--server URL --credentials
   --server, --credentials  CLI: also add and select a "master" context for the
              API at URL with ca.crt, client.crt, client.key from DIR
   --address  master: IPv4 that workers and clients use (default: this host's
-             private IPv4; an installed master keeps its own)
+             private IPv4, asked for when there are several and a terminal is
+             attached; an installed master keeps its own while this host
+             still has it, and otherwise moves to the new one)
   --advertise  master: extra DNS names or IPs for the API certificate,
              comma-separated (e.g. kontiner.lab.example)
   --btrfs-image  size of the Btrfs image made when the worker data directory is
@@ -143,24 +145,84 @@ private_ipv4() {
 	esac
 }
 
-# This host's private IPv4: the default route's source address when private,
-# else the first private address on a physical-looking interface (container
-# and VM bridges such as kontiner0 and docker0 are skipped).
-detect_private_ipv4() {
+# This host's private IPv4 addresses, best first, one "ADDRESS DEVICE" per
+# line: the default route's source address when private, then private
+# addresses on physical-looking interfaces (container and VM bridges such as
+# kontiner0 and docker0 are skipped).
+private_ipv4s() {
 	command -v ip >/dev/null 2>&1 || return 0
-	src=$(ip -4 -o route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }')
-	if [ -n "$src" ] && private_ipv4 "$src"; then
-		echo "$src"
+	{
+		ip -4 -o route get 1.1.1.1 2>/dev/null | awk '{
+			for (i = 1; i < NF; i++) { if ($i == "src") src = $(i + 1); if ($i == "dev") dev = $(i + 1) }
+			if (src != "") print src, dev
+			exit
+		}' | while read -r addr dev; do
+			if private_ipv4 "$addr"; then echo "$addr $dev"; fi
+		done
+		ip -4 -o addr show scope global 2>/dev/null | awk '{ split($4, a, "/"); print $2, a[1] }' |
+			while read -r dev addr; do
+				case $dev in kontiner* | docker* | br-* | virbr* | veth* | incusbr* | lxdbr* | cni* | flannel* | tailscale* | wg*) continue ;; esac
+				if private_ipv4 "$addr"; then echo "$addr $dev"; fi
+			done
+	} | awk '!seen[$1]++'
+}
+
+# The master address for a new install: the only or best private IPv4, or,
+# when there are several and a terminal is attached, the one the operator picks.
+choose_master_address() {
+	candidates=$(private_ipv4s)
+	[ -n "$candidates" ] || die "no private IPv4 found on this host; pass --address with the IPv4 workers reach"
+	count=$(printf '%s\n' "$candidates" | wc -l)
+	first=$(printf '%s\n' "$candidates" | awk 'NR == 1 { print $1 }')
+	if [ "$count" -eq 1 ]; then
+		address=$first
+		echo "kt install: using private IPv4 $address as the master address (pass --address to choose another)"
 		return 0
 	fi
-	ip -4 -o addr show scope global 2>/dev/null | awk '{ split($4, a, "/"); print $2, a[1] }' |
-		while read -r dev addr; do
-			case $dev in kontiner* | docker* | br-* | virbr* | veth* | incusbr* | lxdbr* | cni* | flannel* | tailscale* | wg*) continue ;; esac
-			if private_ipv4 "$addr"; then
-				echo "$addr"
-				break
+	if ! terminal; then
+		address=$first
+		others=$(printf '%s\n' "$candidates" | awk 'NR > 1 { printf "%s%s", sep, $1; sep = ", " }')
+		echo "kt install: using private IPv4 $address as the master address; this host also has $others (pass --address to choose another)"
+		return 0
+	fi
+	{
+		echo "kt install: this host has several private IPv4 addresses; choose the one workers and clients reach:"
+		printf '%s\n' "$candidates" | awk '{ printf "  %d) %-15s  %s%s\n", NR, $1, $2, NR == 1 ? ", default" : "" }'
+	} >&2
+	while :; do
+		printf 'Master address [1]: ' >&2
+		IFS= read -r picked </dev/tty || die "no master address chosen; pass --address"
+		picked=${picked:-1}
+		case $picked in
+		*[!0-9]*) ;;
+		*)
+			if [ "$picked" -ge 1 ] && [ "$picked" -le "$count" ]; then
+				address=$(printf '%s\n' "$candidates" | awk -v n="$picked" 'NR == n { print $1 }')
+				echo "kt install: using private IPv4 $address as the master address"
+				return 0
 			fi
-		done
+			;;
+		esac
+		echo "kt install: enter a number from 1 to $count" >&2
+	done
+}
+
+# Whether this host holds IPv4 address $1 (assumed so when ip cannot tell).
+local_ipv4() {
+	command -v ip >/dev/null 2>&1 || return 0
+	held=$(ip -4 -o addr show 2>/dev/null) || return 0
+	printf '%s\n' "$held" | awk -v want="$1" '{ for (i = 1; i < NF; i++) if ($i == "inet") { split($(i + 1), a, "/"); if (a[1] == want) found = 1 } } END { exit !found }'
+}
+
+terminal() { [ -t 2 ] && { : </dev/tty; } 2>/dev/null; }
+
+# Set KEY=VALUE in env file $1, replacing the first KEY line or appending one.
+set_setting() {
+	awk -v key="$2" -v v="$3" '
+		$0 ~ "^[[:space:]]*" key "[[:space:]]*=" { if (!done) print key "=" v; done = 1; next }
+		{ print }
+		END { if (!done) print key "=" v }' "$1" > "$work/setting.env" &&
+		install -m 0644 "$work/setting.env" "$1"
 }
 
 on_btrfs() { [ "$(stat -f -c %T "$1" 2>/dev/null)" = btrfs ]; }
@@ -303,20 +365,41 @@ read_join_token() (
 
 if [ "$mode" = master ]; then
 	[ -z "$server$fingerprint$node_name$credentials" ] || die "--server, --ca-sha256, --name, and --credentials are not master options"
-	# An installed master keeps its address; a new one defaults to this
-	# host's private IPv4.
-	if [ -z "$address" ]; then
-		existing_listen=$(setting "$config_dir/master.env" KONTINER_MASTER_LISTEN)
-		address=${existing_listen%:*}
+	# An installed master keeps its address, unless that address is no longer
+	# on this host (a laptop on another network): then it moves to a new one,
+	# given with --address or chosen like a new install's. A new master
+	# defaults to this host's private IPv4.
+	existing_listen=$(setting "$config_dir/master.env" KONTINER_MASTER_LISTEN)
+	old_address=${existing_listen%:*}
+	moved_from=
+	if [ -n "$old_address" ] && ! local_ipv4 "$old_address"; then
+		moved_from=$old_address
+		echo "kt install: the master address $old_address is no longer on this host" >&2
+		if [ -z "$address" ]; then
+			terminal || die "the master address $old_address is no longer on this host; pass --address with the IPv4 workers reach now"
+			choose_master_address
+		fi
+		[ "$address" != "$old_address" ] || die "--address $address is not on this host"
+		echo "kt install: moving the master from $old_address to $address"
 	fi
 	if [ -z "$address" ]; then
-		address=$(detect_private_ipv4)
-		[ -n "$address" ] || die "no private IPv4 found on this host; pass --address with the IPv4 workers reach"
-		echo "kt install: using private IPv4 $address as the master address (pass --address to choose another)"
+		address=$old_address
+	fi
+	if [ -z "$address" ]; then
+		choose_master_address
 	fi
 	ipv4 "$address" || die "--address must be an IPv4 address"
 	case $advertise in *[!A-Za-z0-9.,-]* | ,* | *, | *,,*) die "--advertise takes comma-separated DNS names or IPs" ;; esac
 	advertise_list=$address
+	if [ -n "$moved_from" ]; then
+		# Keep the extra certificate names; the old address is dropped.
+		old_ifs=$IFS
+		IFS=,
+		for name in $(setting "$config_dir/master.env" KONTINER_MASTER_ADVERTISE); do
+			case ",$moved_from,$advertise_list," in *",$name,"*) ;; *) advertise_list=$advertise_list,$name ;; esac
+		done
+		IFS=$old_ifs
+	fi
 	old_ifs=$IFS
 	IFS=,
 	for name in $advertise; do
@@ -334,6 +417,7 @@ if [ "$mode" = master ]; then
 		existing_listen=$(setting "$config_dir/master.env" KONTINER_MASTER_LISTEN)
 		case $existing_listen in
 		"$address":[0-9]*) port=${existing_listen#"$address":} ;;
+		"$moved_from":[0-9]*) port=${existing_listen#"$moved_from":} ;;
 		*) die "existing master listen setting differs; keep its address or update $config_dir/master.env first" ;;
 		esac
 		case $port in *[!0-9]*) die "unsupported master listen port in $config_dir/master.env" ;; esac
@@ -529,19 +613,23 @@ if [ "$mode" != cli ]; then
 		if [ ! -e "$config_dir/master.env" ]; then
 			printf 'KONTINER_MASTER_LISTEN=%s:%s\nKONTINER_MASTER_ADVERTISE=%s\n' "$address" "$port" "$advertise_list" > "$work/master.env"
 			install -m 0644 "$work/master.env" "$config_dir/master.env"
-		elif [ -n "$advertise" ]; then
-			# New names: the master issues a matching certificate when it restarts.
-			awk -v v="$advertise_list" '
-				/^[[:space:]]*KONTINER_MASTER_ADVERTISE[[:space:]]*=/ { if (!done) print "KONTINER_MASTER_ADVERTISE=" v; done = 1; next }
-				{ print }
-				END { if (!done) print "KONTINER_MASTER_ADVERTISE=" v }' "$config_dir/master.env" > "$work/master.env"
-			install -m 0644 "$work/master.env" "$config_dir/master.env"
+		else
+			# A new address or names: the master issues a matching certificate
+			# when it restarts.
+			[ -z "$moved_from" ] || set_setting "$config_dir/master.env" KONTINER_MASTER_LISTEN "$address:$port"
+			[ -z "$moved_from$advertise" ] || set_setting "$config_dir/master.env" KONTINER_MASTER_ADVERTISE "$advertise_list"
 		fi
 		advertise_list=$(setting "$config_dir/master.env" KONTINER_MASTER_ADVERTISE)
 		if [ ! -e "$worker_env" ]; then
 			printf '%s=%s\nKONTINER_SYSTEM_WORKER_SERVER=https://%s:%s\nKONTINER_SYSTEM_WORKER_ADVERTISE=%s\n' \
 				"$worker_key" "$worker_dir" "$address" "$port" "$address" > "$work/worker.env"
 			install -m 0644 "$work/worker.env" "$worker_env"
+		elif [ -n "$moved_from" ]; then
+			# The system worker follows the master to its new address.
+			[ "$(setting "$worker_env" KONTINER_SYSTEM_WORKER_SERVER)" != "https://$moved_from:$port" ] ||
+				set_setting "$worker_env" KONTINER_SYSTEM_WORKER_SERVER "https://$address:$port"
+			[ "$(setting "$worker_env" KONTINER_SYSTEM_WORKER_ADVERTISE)" != "$moved_from" ] ||
+				set_setting "$worker_env" KONTINER_SYSTEM_WORKER_ADVERTISE "$address"
 		fi
 	else
 		worker_unit=kontiner-worker.service
@@ -579,6 +667,7 @@ if [ "$mode" != cli ]; then
 		api=https://$address:$port
 		# Workers must not be newer than the master: pin this release.
 		worker_cmd="curl -fsSL --proto '=https' --proto-redir '=https' $base/install.sh | sudo env KONTINER_JOIN_TOKEN=$token sh -s -- worker --server $api --ca-sha256 $ca_fp --version $version"
+		[ -z "$moved_from" ] || echo "kt install: workers on other hosts still use https://$moved_from:$port: set \"server\" to $api in cluster.json in their data directory, then restart kontiner-worker" >&2
 		cat <<READY
 
 Kontiner master $new is ready.
