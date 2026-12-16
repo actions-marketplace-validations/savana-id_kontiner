@@ -281,3 +281,32 @@ spec: {volume: data}
 		t.Errorf("unknown kind: %d %s", code, errout)
 	}
 }
+
+// The sample plugin in plugins/uptime installs as written, and its example
+// Box gets the agent.
+func TestSetupUptimeSample(t *testing.T) {
+	dir := filepath.Join("..", "..", "plugins", "uptime")
+	base := []string{"setup", "uptime", "--descriptor", filepath.Join(dir, "descriptor.json"), "--api-url", "https://master.example"}
+	code, out, errout := run(append(base, "--print")...)
+	if code != 0 || !strings.Contains(out, "args: [operator]") || !strings.Contains(out, "args: [agent]") {
+		t.Fatalf("print: %d %s %s", code, out, errout)
+	}
+	e := startAPI(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	if code, _, errout := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(errout)
+	}
+	oldPoll := pollInterval
+	pollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { pollInterval = oldPoll })
+	if code, out, errout := run(append(base, "--timeout", "25ms")...); code != deploy.ExitTimeout || !strings.Contains(out, "its agent uptime-agent runs in each Box with objects of UptimeCheck") {
+		t.Fatalf("install: %d %s %s", code, out, errout)
+	}
+	if code, out, errout := run("apply", "-f", filepath.Join(dir, "example-box.yaml"), "--timeout", "25ms"); code != 0 && code != deploy.ExitTimeout {
+		t.Fatalf("apply example: %d %s %s", code, out, errout)
+	}
+	rec, err := e.m.GetBox("notes")
+	if err != nil || len(rec.Bundle.Agents) != 1 || rec.Bundle.Agents[0].Workload != "uptime-agent" {
+		t.Fatalf("example Box agents: %+v %v", rec.Bundle.Agents, err)
+	}
+}

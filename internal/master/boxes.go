@@ -102,9 +102,6 @@ func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, kee
 	if err := m.CheckObjects(b); err != nil {
 		return ApplyResult{}, err
 	}
-	if err := m.checkAgentNames(b); err != nil {
-		return ApplyResult{}, err
-	}
 	sum, _, err := digest(b)
 	if err != nil {
 		return ApplyResult{}, err
