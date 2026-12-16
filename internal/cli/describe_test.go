@@ -160,6 +160,9 @@ func TestGetOneAndYAML(t *testing.T) {
 
 	// Every kind prints YAML that parses to the same list as its JSON.
 	for _, k := range kinds {
+		if k.name == "objects" { // kt get objects KIND: a plugin kind's objects
+			continue
+		}
 		_, js, _ := run("get", k.name, "-o", "json")
 		code, ym, stderr := run("get", k.name, "-o", "yaml")
 		var a, b []any

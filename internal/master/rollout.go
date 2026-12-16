@@ -704,7 +704,7 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 		switch {
 		case a.Stop:
 			stopping++
-		case currentFor(a, w) && a.APIAccess == (rec.Bundle.APIAccess != nil) &&
+		case currentFor(a, w) && a.APIAccess == rec.apiAccessFor(w.Name) &&
 			(len(a.Volumes) != 0 || (nodes[a.Node].SystemWorker == systemOnly && !evicting(nodes[a.Node]))):
 			// A stateless instance on a draining or fenced node is replaced
 			// elsewhere like an outdated one; one with volumes stays with
@@ -960,7 +960,7 @@ func (m *Master) create(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], 
 		Assignment: cluster.Assignment{WorkloadID: rec.Name + "/" + w.Name, InstanceID: id,
 			Revision: strconv.FormatInt(rec.Revision, 10), PlacementGeneration: gen, Node: node,
 			Resources: res, Volumes: vols, VolumeGenerations: gens},
-		Box: rec.Name, Workload: w.Name, RevisionNum: rec.Revision, Image: w.Spec.Image, Spec: w.Spec, APIAccess: rec.Bundle.APIAccess != nil,
+		Box: rec.Name, Workload: w.Name, RevisionNum: rec.Revision, Image: w.Spec.Image, Spec: w.Spec, APIAccess: rec.apiAccessFor(w.Name),
 		PlacedEpoch: epoch, CreatedAt: time.Now().UTC(),
 	}
 	return m.putAssignment(a, 0)
@@ -1011,7 +1011,7 @@ func (m *Master) nextGeneration() (uint64, error) {
 // current reports whether a is a current instance of one of rec's workloads.
 func (rec BoxRecord) current(a Assignment) bool {
 	for _, w := range rec.Bundle.Workloads {
-		if currentFor(a, w) && a.APIAccess == (rec.Bundle.APIAccess != nil) {
+		if currentFor(a, w) && a.APIAccess == rec.apiAccessFor(w.Name) {
 			return true
 		}
 	}

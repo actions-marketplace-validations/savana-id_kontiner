@@ -59,3 +59,35 @@ func Example_applyAndWait() {
 		log.Fatalf("rollout %s: %s", res.Phase, res.Reason)
 	}
 }
+
+// The main loop of a plugin that owns a kind (here Backup): it runs in its
+// plugin Box with apiAccess scope objects, and sdk.InCluster uses the
+// identity the worker mounts. Watch hands it the full list of Backup
+// objects in every Box at the start, after each change, and at least every
+// 25 seconds, so it only has to make the world match the list.
+func Example_watchPluginKind() {
+	c, err := sdk.InCluster()
+	if err != nil {
+		log.Fatal(err)
+	}
+	type backupSpec struct {
+		Volume string `json:"volume"`
+		Keep   int    `json:"keep"`
+	}
+	err = c.Watch(context.Background(), "Backup", func(list *sdk.ObjectList) error {
+		for _, o := range list.Items {
+			var spec backupSpec
+			if err := o.DecodeSpec(&spec); err != nil {
+				continue // the master validated it against the kind's schema
+			}
+			// ... schedule or update the backup of o.Box's spec.Volume ...
+			status := map[string]any{"phase": "Scheduled", "volume": spec.Volume}
+			if err := c.SetObjectStatus(context.Background(), "Backup", o.Box, o.Name, status, o.Revision); err != nil {
+				log.Printf("status of %s/%s: %v", o.Box, o.Name, err)
+			}
+		}
+		// ... and stop the backups whose objects are no longer listed.
+		return nil
+	})
+	log.Fatal(err)
+}

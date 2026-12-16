@@ -11,6 +11,7 @@ package manifest
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,18 @@ type BoxSpec struct {
 }
 
 // APIAccess grants an in-cluster Box identity access to a single target Box.
+// API access scopes.
+const (
+	// ScopeSecretsWrite lets the Box's plugin write Secrets of one target Box.
+	ScopeSecretsWrite = "secrets:write"
+	// ScopeObjects lets the Box's plugin read and watch the objects of the
+	// kinds it owns, in every Box, and report their status.
+	ScopeObjects = "objects"
+)
+
+// MaxObjectSpec bounds one plugin object's spec (JSON).
+const MaxObjectSpec = 64 << 10
+
 type APIAccess struct {
 	Scope string   `yaml:"scope" json:"scope"`
 	Boxes []string `yaml:"boxes" json:"boxes"`
@@ -372,6 +385,55 @@ func (c CronJobSpec) Location() *time.Location {
 	return time.UTC
 }
 
+// Object is a document of a kind that a plugin registered (see
+// docs/plugin-kinds.md): its apiVersion is the plugin's GROUP/VERSION, not
+// kontiner.io. The manifest only checks its shape; the master checks the
+// kind is registered and the spec matches the kind's schema.
+type Object struct {
+	APIVersion string          `json:"apiVersion"`
+	Kind       string          `json:"kind"`
+	Name       string          `json:"name"`
+	Spec       json.RawMessage `json:"spec"`
+}
+
+// Group returns the API group of the object's apiVersion.
+func (o Object) Group() string { g, _, _ := strings.Cut(o.APIVersion, "/"); return g }
+
+// BuiltinKind reports whether kind is one of Kontiner's own kinds.
+func BuiltinKind(kind string) bool {
+	switch kind {
+	case "Box", "Volume", "Workload", "Service", "Ingress", "CronJob", "ExternalSecret":
+		return true
+	}
+	return false
+}
+
+var (
+	kindRE = regexp.MustCompile(`^[A-Z][A-Za-z0-9]{0,62}$`)
+	// groupRE: a DNS name with at least one dot, e.g. backup.example.io.
+	groupRE   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	versionRE = regexp.MustCompile(`^v[0-9]+((alpha|beta)[0-9]+)?$`)
+)
+
+// ValidKind reports whether kind can name a plugin kind.
+func ValidKind(kind string) bool { return kindRE.MatchString(kind) && !BuiltinKind(kind) }
+
+// ValidGroup reports whether group can be a plugin kind's API group: a DNS
+// name with a dot, outside kontiner.io.
+func ValidGroup(group string) bool {
+	return len(group) <= 253 && groupRE.MatchString(group) && group != "kontiner.io" && !strings.HasSuffix(group, ".kontiner.io")
+}
+
+// ValidVersion reports whether version can be a plugin kind's version
+// (v1, v1alpha1, v2beta3).
+func ValidVersion(version string) bool { return versionRE.MatchString(version) }
+
+// pluginAPIVersion reports whether apiVersion is GROUP/VERSION of a plugin.
+func pluginAPIVersion(apiVersion string) bool {
+	g, v, ok := strings.Cut(apiVersion, "/")
+	return ok && ValidGroup(g) && ValidVersion(v)
+}
+
 // Named pairs a name with a spec.
 type Named[T any] struct {
 	Name string `json:"name"`
@@ -389,6 +451,49 @@ type Bundle struct {
 	Ingresses       []Named[IngressSpec]        `json:"ingresses,omitempty"`
 	CronJobs        []Named[CronJobSpec]        `json:"cronJobs,omitempty"`
 	ExternalSecrets []Named[ExternalSecretSpec] `json:"externalSecrets,omitempty"`
+	// Objects are the documents of plugin kinds, in manifest order.
+	Objects []Object `json:"objects,omitempty"`
+	// Agents are the workloads the master added for plugins whose kinds
+	// the Box uses (never written in a manifest).
+	Agents []AgentRef `json:"agents,omitempty"`
+}
+
+// AgentRef marks a workload of the Bundle as a plugin's per-Box agent.
+type AgentRef struct {
+	Plugin   string `json:"plugin"`
+	Workload string `json:"workload"`
+}
+
+// Agent returns the plugin whose agent the workload is, if it is one.
+func (b *Bundle) Agent(workload string) (string, bool) {
+	for _, a := range b.Agents {
+		if a.Workload == workload {
+			return a.Plugin, true
+		}
+	}
+	return "", false
+}
+
+// WithoutAgents returns a copy of b without the plugin agents: the Box as
+// its manifest declared it.
+func (b *Bundle) WithoutAgents() *Bundle {
+	c := *b
+	c.Agents = nil
+	if len(b.Agents) == 0 {
+		return &c
+	}
+	c.Members, c.Workloads = nil, nil
+	for _, m := range b.Members {
+		if _, ok := b.Agent(m.Name); !ok || m.Kind != "Workload" {
+			c.Members = append(c.Members, m)
+		}
+	}
+	for _, w := range b.Workloads {
+		if _, ok := b.Agent(w.Name); !ok {
+			c.Workloads = append(c.Workloads, w)
+		}
+	}
+	return &c
 }
 
 // Error collects every validation problem, each prefixed with its location.
@@ -447,8 +552,17 @@ func Parse(r io.Reader) (*Bundle, error) {
 		if h.Kind != "" && h.Metadata.Name != "" {
 			where = fmt.Sprintf("%s %q", h.Kind, h.Metadata.Name)
 		}
-		if h.APIVersion != APIVersion {
-			p.add(where, "apiVersion must be %s, got %q", APIVersion, h.APIVersion)
+		plugin := h.APIVersion != APIVersion && pluginAPIVersion(h.APIVersion)
+		if h.APIVersion != APIVersion && !plugin {
+			p.add(where, "apiVersion must be %s, or GROUP/VERSION of a plugin kind (e.g. backup.example.io/v1), got %q", APIVersion, h.APIVersion)
+			continue
+		}
+		if plugin && !ValidKind(h.Kind) {
+			if BuiltinKind(h.Kind) {
+				p.add(where, "kind %s is built in: use apiVersion %s", h.Kind, APIVersion)
+			} else {
+				p.add(where, "kind %q must start with an uppercase letter (A-Z, a-z, 0-9; at most 63)", h.Kind)
+			}
 			continue
 		}
 		if !nameRE.MatchString(h.Metadata.Name) {
@@ -475,6 +589,24 @@ func Parse(r io.Reader) (*Bundle, error) {
 				return false
 			}
 			return true
+		}
+		if plugin {
+			if h.Spec.Kind != yaml.MappingNode {
+				p.add(where, "spec is required and must be a mapping")
+				continue
+			}
+			var v any
+			if err := h.Spec.Decode(&v); err != nil {
+				p.add(where, "spec: %v", err)
+				continue
+			}
+			spec, err := json.Marshal(jsonable(v))
+			if err != nil {
+				p.add(where, "spec: %v", err)
+				continue
+			}
+			b.Objects = append(b.Objects, Object{APIVersion: h.APIVersion, Kind: h.Kind, Name: h.Metadata.Name, Spec: spec})
+			continue
 		}
 		switch h.Kind {
 		case "Box":
@@ -549,8 +681,19 @@ func Validate(b *Bundle) error {
 func validate(b *Bundle, p *problems) {
 	members := map[string]bool{}
 	where := fmt.Sprintf("Box %q", b.Box)
-	if a := b.APIAccess; a != nil && (a.Scope != "secrets:write" || len(a.Boxes) != 1 || !ValidName(a.Boxes[0]) || a.Boxes[0] == b.Box) {
-		p.add(where, "apiAccess requires secrets:write and exactly one other target Box")
+	if a := b.APIAccess; a != nil {
+		switch a.Scope {
+		case ScopeSecretsWrite:
+			if len(a.Boxes) != 1 || !ValidName(a.Boxes[0]) || a.Boxes[0] == b.Box {
+				p.add(where, "apiAccess scope secrets:write requires exactly one other target Box")
+			}
+		case ScopeObjects:
+			if len(a.Boxes) != 0 {
+				p.add(where, "apiAccess scope objects takes no boxes: it covers the kinds this Box's plugin owns, in every Box")
+			}
+		default:
+			p.add(where, "apiAccess scope must be secrets:write or objects")
+		}
 	}
 	if len(b.Members) == 0 {
 		p.add(where, "spec.members is empty")
@@ -560,7 +703,7 @@ func validate(b *Bundle, p *problems) {
 		switch {
 		case !nameRE.MatchString(m.Name):
 			p.add(where, "member %s: invalid name", key)
-		case m.Kind != "Volume" && m.Kind != "Workload" && m.Kind != "Service" && m.Kind != "Ingress" && m.Kind != "CronJob" && m.Kind != "ExternalSecret":
+		case m.Kind == "Box" || !BuiltinKind(m.Kind) && !ValidKind(m.Kind):
 			p.add(where, "member %s: unknown kind", key)
 		case members[key]:
 			p.add(where, "member %s listed twice", key)
@@ -571,6 +714,19 @@ func validate(b *Bundle, p *problems) {
 		}
 	}
 	docs := map[string]bool{}
+	for _, o := range b.Objects {
+		docs[o.Kind+"/"+o.Name] = true
+		if len(o.Spec) > MaxObjectSpec {
+			p.add(where, "%s %q: spec larger than %d bytes", o.Kind, o.Name, MaxObjectSpec)
+		}
+	}
+	groups := map[string]string{}
+	for _, o := range b.Objects {
+		if g, ok := groups[o.Kind]; ok && g != o.APIVersion {
+			p.add(where, "kind %s is used with two apiVersions (%s, %s)", o.Kind, g, o.APIVersion)
+		}
+		groups[o.Kind] = o.APIVersion
+	}
 	for _, secret := range b.ExternalSecrets {
 		docs["ExternalSecret/"+secret.Name] = true
 		if !ValidVaultPath(secret.Spec.VaultPath) {
@@ -914,4 +1070,28 @@ func absPath(p string) bool {
 		}
 	}
 	return true
+}
+
+// jsonable turns YAML-decoded values into ones encoding/json accepts (YAML
+// mappings may have non-string keys).
+func jsonable(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, x := range t {
+			t[k] = jsonable(x)
+		}
+		return t
+	case map[any]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[fmt.Sprint(k)] = jsonable(x)
+		}
+		return out
+	case []any:
+		for i, x := range t {
+			t[i] = jsonable(x)
+		}
+		return t
+	}
+	return v
 }

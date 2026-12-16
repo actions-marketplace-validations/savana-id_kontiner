@@ -1,0 +1,10 @@
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: agent}
+spec:
+  image: {{ quote .Image }}
+  args: [agent]
+  replicas: 1
+  scaling: {mode: manual}
+  resources: {requests: {cpu: 10m, memory: 16Mi}}
+  env: [{name: KONTINER_API_URL, value: {{ quote .APIURL }}}]

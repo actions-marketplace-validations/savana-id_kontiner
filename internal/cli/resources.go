@@ -31,12 +31,15 @@ func (k kind) key() string {
 	if k.name == "instances" || k.name == "operations" {
 		return "id"
 	}
+	if k.name == "kinds" {
+		return "kind"
+	}
 	return "name"
 }
 
 // boxScoped reports whether items of k belong to a Box (--box applies).
 func (k kind) boxScoped() bool {
-	return k.name != "nodes" && k.name != "boxes" && k.name != "operations"
+	return k.name != "nodes" && k.name != "boxes" && k.name != "operations" && k.name != "kinds" && k.name != "plugins" && k.name != "objects"
 }
 
 type column struct {
@@ -103,6 +106,18 @@ var kinds = []kind{
 			return p
 		}}, {"READY", field("ready")}, {"AGE", age("createdAt")},
 	}},
+	{name: "kinds", aliases: []string{"kind", "crd", "crds"}, title: "Kind", path: "/api/v1/kinds", columns: []column{
+		{"KIND", field("kind")}, {"APIVERSION", func(m map[string]any) string { return fmt.Sprint(m["group"], "/", m["version"]) }},
+		{"OWNER", field("owner")}, {"UPDATED", age("updatedAt")}}},
+	{name: "objects", aliases: []string{"object", "obj"}, title: "Object"},
+	{name: "plugins", aliases: []string{"plugin"}, title: "Plugin", path: "/api/v1/plugins", columns: []column{
+		{"NAME", field("name")}, {"BOX", field("box")}, {"VERSION", field("version")}, {"KINDS", field("kinds")},
+		{"AGENT", func(m map[string]any) string {
+			if m["agent"] == nil {
+				return "-"
+			}
+			return fmt.Sprint(m["name"], "-agent")
+		}}}},
 	{name: "operations", aliases: []string{"operation", "op", "ops"}, title: "Operation", path: "/api/v1/operations", columns: []column{
 		{"ID", field("id")}, {"TYPE", field("type")}, {"TARGET", field("target")}, {"PHASE", field("phase")},
 		{"AGE", age("createdAt")}, {"REASON", func(m map[string]any) string { return truncate(field("reason")(m), 60) }},
@@ -138,6 +153,7 @@ func kindHelp() string {
 	}
 	return "Usage: kt get KIND [NAME] [--box NAME] [--workload NAME] [-o text|json|yaml]\n" +
 		"  NAME: only that item (an ID for instances and operations); kt describe KIND NAME shows more\n" +
+		"       kt get objects PLUGIN-KIND [--box NAME]   (or kt get PLUGIN-KIND: objects of a kind a plugin registered)\n" +
 		"  --box/-b: workloads, instances, services, ingresses, volumes, cronjobs, external-secrets, secrets of one Box\n" +
 		"  --workload/-w: instances and services of one Workload\nKinds (and accepted short names):\n" + strings.Join(parts, "\n")
 }
@@ -149,10 +165,16 @@ func runGet(args []string, stdout, stderr io.Writer) int {
 	}
 	k, ok := resolveKind(args[0])
 	if !ok {
-		fmt.Fprintf(stderr, "unknown kind %q\n%s\n", args[0], kindHelp())
-		return deploy.ExitInvalid
+		// Perhaps a plugin kind: the master knows.
+		return runGetObjects(args[0], args[1:], true, stdout, stderr)
 	}
 	switch k.name {
+	case "objects":
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+			fmt.Fprintln(stderr, "Usage: kt get objects KIND [--box NAME] [-o text|json|yaml]  (kt get kinds lists the kinds)")
+			return deploy.ExitInvalid
+		}
+		return runGetObjects(args[1], args[2:], false, stdout, stderr)
 	case "nodes":
 		return runGetNodes(args[1:], stdout, stderr)
 	case "boxes":
@@ -424,3 +446,85 @@ func runVolume(args []string, stdout, stderr io.Writer) int {
 }
 
 var volumePoll = time.Second
+
+// runGetObjects lists the objects of a plugin kind, given as its name,
+// plural, or any case (backup, Backups). guessed: the name was not a known
+// kind of kt get, so an unknown one gets the general help.
+func runGetObjects(name string, args []string, guessed bool, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("kt get objects", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	output := outputFlag(fs, "text")
+	var box string
+	fs.StringVar(&box, "box", "", "only those of this Box")
+	fs.StringVar(&box, "b", "", "short for --box")
+	o := connFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return deploy.ExitInvalid
+	}
+	if fs.NArg() != 0 || !checkOutput(*output, stderr) || box != "" && !manifest.ValidName(box) {
+		fmt.Fprintln(stderr, "Usage: kt get objects KIND [--box NAME] [-o text|json|yaml]")
+		return deploy.ExitInvalid
+	}
+	c, code := connect(o, stderr)
+	if c == nil {
+		return code
+	}
+	ctx := context.Background()
+	var kinds struct {
+		Items []sdk.Kind `json:"items"`
+	}
+	if err := c.JSON(ctx, "GET", "/api/v1/kinds", nil, &kinds); err != nil {
+		return apiExit(err, stderr)
+	}
+	var kind string
+	for _, k := range kinds.Items {
+		if l := strings.ToLower(name); l == strings.ToLower(k.Kind) || l == strings.ToLower(k.Kind)+"s" || l == strings.ToLower(k.Kind)+"es" {
+			kind = k.Kind
+		}
+	}
+	if kind == "" {
+		if guessed {
+			fmt.Fprintf(stderr, "unknown kind %q\n%s\n", name, kindHelp())
+		} else {
+			fmt.Fprintf(stderr, "no plugin kind %q (kt get kinds lists them)\n", name)
+		}
+		return deploy.ExitInvalid
+	}
+	path := "/api/v1/kinds/" + url.PathEscape(kind) + "/objects"
+	if box != "" {
+		path += "?box=" + url.QueryEscape(box)
+	}
+	var list sdk.ObjectList
+	if err := c.JSON(ctx, "GET", path, nil, &list); err != nil {
+		return apiExit(err, stderr)
+	}
+	if structured(*output) {
+		printData(stdout, *output, list.Items)
+		return 0
+	}
+	if len(list.Items) == 0 {
+		fmt.Fprintf(stderr, "no %s objects\n", kind)
+		return 0
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "BOX\tNAME\tREVISION\tSTATUS\tREPORTED")
+	for _, it := range list.Items {
+		status, reported := "-", "-"
+		if st := it.Status; st != nil {
+			status = string(st.Status)
+			if st.ObservedRevision != it.Revision {
+				status += fmt.Sprintf(" (of revision %d)", st.ObservedRevision)
+			}
+			if len(status) > 80 {
+				status = status[:77] + "..."
+			}
+			reported = shortDuration(time.Since(st.UpdatedAt))
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\n", it.Box, it.Name, it.Revision, status, reported)
+	}
+	_ = tw.Flush()
+	return 0
+}

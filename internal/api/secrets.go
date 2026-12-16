@@ -34,26 +34,64 @@ func (s *Server) secretBoxAllowed(w http.ResponseWriter, r *http.Request, id Ide
 		if id.MayUseBox(target) {
 			return true
 		}
-	} else if !master.SystemBox(target) && len(id.Cert.Subject.OrganizationalUnit) == 1 {
-		instance, epoch, _ := strings.Cut(id.Cert.Subject.OrganizationalUnit[0], "/")
-		if epoch != strconv.FormatInt(s.controlPlaneEpoch(), 10) {
-			forbiddenBox(w, id, target)
-			return false
-		}
-		a, err := s.M.InstanceAssignment(instance)
-		if err == nil && "box:"+a.Box == id.Name && a.APIAccess && !a.Stop {
-			node, nerr := s.M.Nodes.Get(a.Node)
-			rec, rerr := s.M.GetBox(a.Box)
-			if nerr == nil && !node.Fenced && node.FenceEpoch == a.PlacedEpoch && rerr == nil && rec.CurrentPluginAssignment(a) {
-				scope := rec.Bundle.APIAccess
-				if scope != nil && scope.Scope == "secrets:write" && len(scope.Boxes) == 1 && scope.Boxes[0] == target {
-					return true
-				}
+	} else if !master.SystemBox(target) {
+		if rec, ok := s.pluginCaller(id); ok {
+			scope := rec.Bundle.APIAccess
+			if scope.Scope == manifest.ScopeSecretsWrite && len(scope.Boxes) == 1 && scope.Boxes[0] == target {
+				return true
 			}
 		}
 	}
 	forbiddenBox(w, id, target)
 	return false
+}
+
+// pluginCaller returns the plugin Box of a box:NAME identity when it is a
+// live instance of a plugin Box (a central operator) with API access.
+func (s *Server) pluginCaller(id Identity) (master.BoxRecord, bool) {
+	c, ok := s.boxCaller(id)
+	if !ok || c.agentOf != "" {
+		return master.BoxRecord{}, false
+	}
+	return c.rec, true
+}
+
+// boxCaller describes a live instance with an API identity.
+type boxCaller struct {
+	rec master.BoxRecord
+	// agentOf is the plugin whose per-Box agent the instance is; "" for an
+	// instance of a plugin Box.
+	agentOf string
+}
+
+// boxCaller checks a box:NAME identity: a live instance of its Box's
+// current revision with API access (a plugin Box's workload or a plugin's
+// agent), on an unfenced node, issued under the current control-plane
+// epoch.
+func (s *Server) boxCaller(id Identity) (boxCaller, bool) {
+	if id.Role != ca.RoleBox || len(id.Cert.Subject.OrganizationalUnit) != 1 {
+		return boxCaller{}, false
+	}
+	instance, epoch, _ := strings.Cut(id.Cert.Subject.OrganizationalUnit[0], "/")
+	if epoch != strconv.FormatInt(s.controlPlaneEpoch(), 10) {
+		return boxCaller{}, false
+	}
+	a, err := s.M.InstanceAssignment(instance)
+	if err != nil || "box:"+a.Box != id.Name || !a.APIAccess || a.Stop {
+		return boxCaller{}, false
+	}
+	node, nerr := s.M.Nodes.Get(a.Node)
+	rec, rerr := s.M.GetBox(a.Box)
+	if nerr != nil || node.Fenced || node.FenceEpoch != a.PlacedEpoch || rerr != nil {
+		return boxCaller{}, false
+	}
+	if plugin, ok := rec.CurrentAgentAssignment(a); ok {
+		return boxCaller{rec: rec, agentOf: plugin}, true
+	}
+	if rec.CurrentPluginAssignment(a) && rec.Bundle.APIAccess != nil {
+		return boxCaller{rec: rec}, true
+	}
+	return boxCaller{}, false
 }
 
 func secretNames(bundle manifest.Bundle) map[string]bool {
@@ -239,7 +277,8 @@ func (s *Server) instanceMaterial(w http.ResponseWriter, r *http.Request, id Ide
 			fromError(w, err)
 			return
 		}
-		if !box.CurrentPluginAssignment(a) {
+		_, agent := box.CurrentAgentAssignment(a)
+		if !box.CurrentPluginAssignment(a) && !agent {
 			writeErr(w, http.StatusForbidden, CodeForbidden, "Box API access is disabled")
 			return
 		}

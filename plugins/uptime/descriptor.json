@@ -1,0 +1,25 @@
+{
+  "name": "uptime",
+  "version": "v0.1.0",
+  "apiVersion": "v1",
+  "image": "registry.example.net/kontiner/uptime@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "kinds": [
+    {
+      "kind": "UptimeCheck",
+      "group": "uptime.example.io",
+      "version": "v1",
+      "schema": {
+        "type": "object",
+        "required": ["url"],
+        "additionalProperties": false,
+        "properties": {
+          "url": {"type": "string", "pattern": "^https?://", "maxLength": 2048},
+          "every": {"type": "string", "description": "Probe interval, a Go duration (default 30s)"},
+          "timeout": {"type": "string", "description": "Probe timeout, no longer than every (default 5s)"}
+        }
+      }
+    }
+  ],
+  "operator": {"manifest": "operator.yaml.tmpl"},
+  "boxAgent": {"manifest": "agent.yaml.tmpl"}
+}

@@ -49,6 +49,10 @@ func runDescribe(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "unknown kind %q\n%s\n", args[0], describeUsage())
 		return deploy.ExitInvalid
 	}
+	if k.name == "objects" {
+		fmt.Fprintln(stderr, "a plugin kind's objects, with their spec and status: kt get objects KIND --box BOX -o yaml")
+		return deploy.ExitInvalid
+	}
 	fs := flag.NewFlagSet("kt describe "+k.name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	output := outputFlag(fs, "text")
