@@ -24,7 +24,10 @@ The installer sets up the master until it is ready to use:
 1. Downloads `kt` and the systemd units from the same tag, then verifies their SHA-256.
 2. Picks the master address: the host's private IPv4 (the source address of the
    default route, or the first private address outside bridges such as
-   `docker0` and `kontiner0`).
+   `docker0` and `kontiner0`). When the host has several private addresses and
+   the installer runs in a terminal, it lists them and asks which one workers
+   and clients reach; without a terminal it takes the first and names the
+   others.
 3. Makes sure the system worker's data directory is on Btrfs. If it is not, it
    creates a sparse 30G Btrfs image at `/var/lib/kontiner-system-worker.img`
    (installing `btrfs-progs` first if `mkfs.btrfs` is missing), records it in
@@ -51,7 +54,7 @@ Every option may be left out; set one only when the default does not fit.
 
 | Option | Default | Purpose |
 | --- | --- | --- |
-| `--address IPv4` | the host's private IPv4 | The address workers and clients use. An already installed master keeps its address. |
+| `--address IPv4` | the host's private IPv4 (asked for when there are several) | The address workers and clients use. An already installed master keeps its address. |
 | `--advertise NAME,...` | (none) | Extra DNS names or IPs in the API certificate, for example `kontiner.lab.example`. The certificate is reissued when the master restarts. |
 | `--worker-data-dir DIR` | `/var/lib/kontiner-system-worker` | The system worker's data directory, for example your own Btrfs mount. |
 | `--btrfs-image SIZE` | `30G` | Size of the Btrfs image when the data directory is not on Btrfs yet (`512M`, `50G`, `1T`). |
@@ -74,6 +77,16 @@ image is mounted on must be empty.
 Running the installer again is safe: the existing address, port, data, and
 identities are reused, the binary and units are updated, and the services are
 restarted. To install from source without the installer, see [Install from source](install-from-source.md).
+
+If the host no longer has the installed address, for example a laptop that
+joined another network, the master cannot start ("bind: cannot assign requested
+address"). Run the installer again: it moves the master to a new address, given
+with `--address` or picked as on a first install (without a terminal it stops
+and asks for `--address`). It updates `master.env` and `master-worker.env`, keeps
+the port and the extra certificate names, and the master issues a new
+certificate when it restarts. Workers on other hosts still dial the old address:
+set `server` in `cluster.json` in each worker's data directory to the new URL,
+then restart `kontiner-worker`.
 
 ### Manage the services
 
