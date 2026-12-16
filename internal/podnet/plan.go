@@ -2,7 +2,8 @@
 // cluster's private range into one subnet per worker; each worker runs a
 // bridge with the subnet's first address as gateway and attaches every
 // instance to it with a veth pair. An instance reaches only the instances
-// of its own Box, on any worker (routes to the other workers' subnets);
+// of its own Box, on any worker (routes to the other workers' subnets:
+// direct on the local network, IP-in-IP to workers behind a router);
 // other Boxes, the host, and other networks cannot open connections to it,
 // except through a Service's NodePort, which the agent proxies. The agent
 // also answers DNS for the names of the asking instance's own Box and

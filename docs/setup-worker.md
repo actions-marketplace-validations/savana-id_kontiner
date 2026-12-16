@@ -16,6 +16,12 @@ Worker menjalankan runtime: menarik image, menyiapkan rootfs, mengatur namespace
 - Btrfs untuk subvolume volume dan snapshot (installer membuat image Btrfs bila belum ada).
 - Rentang UID/GID yang konsisten antar-worker agar volume dapat dipindah.
 - Konektivitas ke API master dan registry.
+- Konektivitas antar-worker untuk jaringan instance (`10.88.0.0/16`). Worker
+  di jaringan lokal yang sama saling dirutekan langsung. Worker yang berada
+  di balik router (subnet berbeda) dihubungkan dengan tunnel IP-in-IP
+  (`tunl0`, modul kernel `ipip`). Router dan firewall di antaranya harus
+  meneruskan protokol IP 4 antar-alamat worker, tanpa NAT. Contoh untuk
+  nftables: `ip saddr <worker lain> meta l4proto 4 accept`.
 
 ## Instal worker node
 

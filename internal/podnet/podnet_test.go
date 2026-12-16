@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,9 @@ type fakeRunner struct {
 	fail   string
 	routes string // output of `ip -j route show proto 201`
 	links  map[string]bool
+	// offLink maps a worker address to the router `ip route get` reaches it
+	// through; other addresses are on the local network.
+	offLink map[string]string
 }
 
 func (f *fakeRunner) Run(_ context.Context, stdin, name string, args ...string) ([]byte, error) {
@@ -38,6 +42,12 @@ func (f *fakeRunner) Run(_ context.Context, stdin, name string, args ...string) 
 	}
 	if strings.HasPrefix(call, "ip -j route show") {
 		return []byte(f.routes), nil
+	}
+	if strings.HasPrefix(call, "ip -j route get ") {
+		if gw := f.offLink[args[3]]; gw != "" {
+			return []byte(`[{"dst":"` + args[3] + `","gateway":"` + gw + `","dev":"eth0"}]`), nil
+		}
+		return []byte(`[{"dst":"` + args[3] + `","dev":"eth0"}]`), nil
 	}
 	if strings.HasPrefix(call, "ip link show ") {
 		if !f.links[args[2]] {
@@ -149,6 +159,10 @@ func TestRuleset(t *testing.T) {
 		"ether type ip6 drop", // no IPv6 between instances, not even link-local
 		"meta mark 19278 ip daddr 10.88.0.0/16 accept",
 		"ip saddr 10.88.0.0/16 ip daddr != 10.88.0.0/16 masquerade",
+		// The tunnel takes packets only from workers, and only for instances.
+		"meta l4proto 4 ip saddr != @peers drop",
+		"iifname \"tunl0\" ip saddr != 10.88.0.0/16 drop",
+		"oifname \"tunl0\" tcp flags syn tcp option maxseg size set rt mtu",
 	} {
 		if !strings.Contains(rs, want) {
 			t.Errorf("ruleset lacks %q:\n%s", want, rs)
@@ -173,6 +187,7 @@ func TestApplyHostAndRoutes(t *testing.T) {
 		"ip link add kontiner0 type bridge",
 		"ip addr replace 10.88.1.1/24 dev kontiner0",
 		"ip link set kontiner0 up",
+		"ip -j route get 192.168.1.21",
 		"ip -j route show proto 201",
 		"ip route del 10.88.2.0/24 proto 201", // gateway moved
 		"ip route del 10.88.5.0/24 proto 201", // worker gone
@@ -183,6 +198,80 @@ func TestApplyHostAndRoutes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(r.calls, want) {
 		t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(r.calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A worker behind a router is reached through the IP-in-IP tunnel; one on
+// the local network keeps its direct route, and a route that moved
+// between the two is replaced.
+func TestRoutesThroughTunnel(t *testing.T) {
+	r := &fakeRunner{offLink: map[string]string{"192.168.13.2": "192.168.11.254"},
+		routes: `[{"dst":"10.88.0.0/24","gateway":"192.168.13.2","dev":"eth0"},{"dst":"10.88.2.0/24","gateway":"192.168.11.30","dev":"eth0"}]`}
+	err := syncRoutes(context.Background(), r, map[string]string{"10.88.0.0/24": "192.168.13.2", "10.88.2.0/24": "192.168.11.30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"ip -j route get 192.168.11.30",
+		"ip -j route get 192.168.13.2",
+		"ip link show tunl0",
+		"modprobe ipip",
+		"ip link set tunl0 mtu 1480 up",
+		"ip -j route show proto 201",
+		"ip route del 10.88.0.0/24 proto 201", // was direct, now tunnelled
+		"ip route replace 10.88.0.0/24 via 192.168.13.2 dev tunl0 onlink proto 201",
+		"ip route replace 10.88.2.0/24 via 192.168.11.30 proto 201",
+	}
+	got := append([]string(nil), r.calls...)
+	sort.Strings(got[:2]) // peers are looked up in map order
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	// Already tunnelled: left alone.
+	r = &fakeRunner{offLink: r.offLink, links: map[string]bool{"tunl0": true},
+		routes: `[{"dst":"10.88.0.0/24","gateway":"192.168.13.2","dev":"tunl0","flags":["onlink"]}]`}
+	if err := syncRoutes(context.Background(), r, map[string]string{"10.88.0.0/24": "192.168.13.2"}); err != nil {
+		t.Fatal(err)
+	}
+	if joined := strings.Join(r.calls, "\n"); strings.Contains(joined, "route del") || strings.Contains(joined, "modprobe") {
+		t.Errorf("tunnelled route touched again:\n%s", joined)
+	}
+
+	// No ipip module: the direct peer is still routed, the error reported.
+	r = &fakeRunner{offLink: r.offLink, fail: "modprobe"}
+	err = syncRoutes(context.Background(), r, map[string]string{"10.88.0.0/24": "192.168.13.2", "10.88.2.0/24": "192.168.11.30"})
+	if err == nil || !strings.Contains(err.Error(), "IP-in-IP") {
+		t.Errorf("missing tunnel not reported: %v", err)
+	}
+	joined := strings.Join(r.calls, "\n")
+	if !strings.Contains(joined, "ip route replace 10.88.2.0/24 via 192.168.11.30 proto 201") || strings.Contains(joined, "10.88.0.0/24 via") {
+		t.Errorf("routes without the tunnel:\n%s", joined)
+	}
+}
+
+// A worker that cannot be routed leaves this one with its firewall and
+// DNS: instances on this worker still find and reach each other.
+func TestApplyKeepsDNSWhenARouteFails(t *testing.T) {
+	r := &fakeRunner{links: map[string]bool{}, fail: "ip route replace"}
+	n, dnsAddr := newTestNetwork(t, r)
+	if err := n.Apply(context.Background(), plan()); err == nil {
+		t.Fatal("route failure not reported")
+	}
+	if *dnsAddr != "10.88.1.1:53" {
+		t.Errorf("dns not started after a route failure (listening on %q)", *dnsAddr)
+	}
+	if fw := r.lastFirewall(); !strings.Contains(fw, "table inet kontiner") {
+		t.Error("firewall not loaded after a route failure")
+	}
+	// Retried with the next plan, and then done.
+	r.fail = ""
+	if err := n.Apply(context.Background(), plan()); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(r.calls)
+	if err := n.Apply(context.Background(), plan()); err != nil || len(r.calls) != calls {
+		t.Errorf("host wired again after success: %v %v", err, r.calls[calls:])
 	}
 }
 
