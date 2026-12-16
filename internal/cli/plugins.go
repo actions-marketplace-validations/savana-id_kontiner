@@ -35,6 +35,29 @@ type pluginDescriptor struct {
 	Manifest  string                 `json:"manifest"`
 	BoxPrefix string                 `json:"boxPrefix,omitempty"`
 	Inputs    map[string]pluginInput `json:"inputs"`
+	// Kinds, when set, makes the plugin cluster-wide: one installation (Box
+	// BoxPrefix, or plugin-NAME) that owns these kinds in every Box. Its
+	// manifest has apiAccess scope objects.
+	Kinds []pluginKind `json:"kinds,omitempty"`
+}
+
+type pluginKind struct {
+	Kind    string          `json:"kind"`
+	Group   string          `json:"group"`
+	Version string          `json:"version"`
+	Schema  json.RawMessage `json:"schema,omitempty"`
+}
+
+// clusterWide reports whether the plugin owns kinds rather than serving one
+// target Box.
+func (d pluginDescriptor) clusterWide() bool { return len(d.Kinds) > 0 }
+
+// clusterBox is the Box of a cluster-wide plugin.
+func (d pluginDescriptor) clusterBox() string {
+	if d.BoxPrefix != "" {
+		return d.BoxPrefix
+	}
+	return "plugin-" + d.Name
 }
 
 type pluginInput struct {
@@ -104,8 +127,15 @@ func runSetupPlugin(name string, args []string, stdout, stderr io.Writer) int {
 		}
 		return deploy.ExitInvalid
 	}
-	if fs.NArg() != 0 || !manifest.ValidName(*box) || *timeout <= 0 {
-		fmt.Fprintln(stderr, "setup requires --box with a valid Box name and a positive timeout")
+	switch {
+	case fs.NArg() != 0 || *timeout <= 0:
+		fmt.Fprintln(stderr, "setup takes no arguments and needs a positive timeout")
+		return deploy.ExitInvalid
+	case desc.clusterWide() && (*box != "" || *legacyName):
+		fmt.Fprintf(stderr, "plugin %s is cluster-wide (it provides kinds for every Box): omit --box and --legacy-name\n", name)
+		return deploy.ExitInvalid
+	case !desc.clusterWide() && !manifest.ValidName(*box):
+		fmt.Fprintln(stderr, "setup requires --box with a valid Box name")
 		return deploy.ExitInvalid
 	}
 	if *apiURL == "" {
@@ -152,6 +182,9 @@ func runSetupPlugin(name string, args []string, stdout, stderr io.Writer) int {
 	if useFriendlyName && !*legacyName {
 		operatorBox = friendly
 	}
+	if desc.clusterWide() {
+		operatorBox, useFriendlyName = desc.clusterBox(), false
+	}
 	raw, bundle, err := renderPlugin(desc, filepath.Dir(path), operatorBox, *box, "https://"+u.Host, inputs)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -181,6 +214,16 @@ func runSetupPlugin(name string, args []string, stdout, stderr io.Writer) int {
 		case err != nil:
 			return apiExit(err, stderr)
 		}
+	}
+	// The kinds first: the Box may already list objects of them, and the
+	// plugin starts watching as soon as it runs.
+	for _, k := range desc.Kinds {
+		req := map[string]any{"group": k.Group, "version": k.Version, "owner": bundle.Box, "schema": k.Schema}
+		if err := c.JSON(ctx, http.MethodPut, "/api/v1/kinds/"+url.PathEscape(k.Kind), req, nil); err != nil {
+			fmt.Fprintf(stderr, "register kind %s: ", k.Kind)
+			return apiExit(err, stderr)
+		}
+		fmt.Fprintf(stdout, "kind %s (%s/%s) registered, owned by %s\n", k.Kind, k.Group, k.Version, bundle.Box)
 	}
 	h := http.Header{"Content-Type": {"application/yaml"}, "Idempotency-Key": {newKey()}}
 	res, err := submitApply(ctx, c, h, raw)
@@ -268,6 +311,16 @@ func loadPlugin(path, name, version string) (pluginDescriptor, error) {
 		!manifest.ValidName(d.BoxPrefix) || !manifest.ValidName(d.BoxPrefix+"-a")) {
 		return d, errors.New("plugin Box prefix must start with plugin- and leave room for a target name")
 	}
+	if d.clusterWide() && !manifest.ValidName(d.clusterBox()) {
+		return d, errors.New("cluster-wide plugin Box name is too long: set a shorter boxPrefix")
+	}
+	seen := map[string]bool{}
+	for _, k := range d.Kinds {
+		if !manifest.ValidKind(k.Kind) || !manifest.ValidGroup(k.Group) || !manifest.ValidVersion(k.Version) || seen[k.Kind] {
+			return d, fmt.Errorf("plugin kind %q: needs a unique kind (Uppercase, not built in), a group with a dot outside kontiner.io, and a version like v1", k.Kind)
+		}
+		seen[k.Kind] = true
+	}
 	return d, nil
 }
 
@@ -295,9 +348,19 @@ func renderPlugin(d pluginDescriptor, dir, box, target, apiURL string, inputs ma
 	if err != nil {
 		return nil, nil, err
 	}
-	if b.Box != box || b.APIAccess == nil || len(b.APIAccess.Boxes) != 1 || b.APIAccess.Boxes[0] != target || len(b.Workloads) != 1 ||
+	if b.Box != box || b.APIAccess == nil || len(b.Workloads) != 1 ||
 		b.Workloads[0].Spec.Image != d.Image || b.Workloads[0].Spec.Replicas != 1 || len(b.CronJobs) != 0 {
-		return nil, nil, errors.New("plugin manifest must run one replica of the declared image with access to the requested Box")
+		return nil, nil, errors.New("plugin manifest must run one replica of the declared image, with API access")
+	}
+	if d.clusterWide() {
+		if b.APIAccess.Scope != manifest.ScopeObjects {
+			return nil, nil, errors.New("a plugin that provides kinds needs apiAccess scope objects")
+		}
+	} else if b.APIAccess.Scope != manifest.ScopeSecretsWrite || len(b.APIAccess.Boxes) != 1 || b.APIAccess.Boxes[0] != target {
+		return nil, nil, errors.New("plugin manifest must have access to the requested Box")
+	}
+	if sc, _ := b.Workloads[0].Spec.Autoscale(); sc.Mode == "horizontal" {
+		return nil, nil, errors.New("a plugin runs one instance: set scaling: {mode: manual} in its workload")
 	}
 	return raw.Bytes(), b, nil
 }

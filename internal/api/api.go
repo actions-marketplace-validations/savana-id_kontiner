@@ -143,6 +143,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	s.secretRoutes(mux)
 	s.logRoutes(mux)
 	s.execRoutes(mux)
+	s.kindRoutes(mux)
 	mux.HandleFunc("POST /api/v1/monitoring/credentials", s.require(s.monitoringCredentials, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}", s.requireID(s.getBox, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}", s.requireID(s.deleteBox, ca.RoleOperator))

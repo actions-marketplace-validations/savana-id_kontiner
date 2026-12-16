@@ -72,6 +72,15 @@ res, err = c.PatchWorkload(ctx, "shop", "web", map[string]any{
 - The patch result is validated like a manifest (`ErrInvalid` with `Problems`). A deployer can only change Boxes it is allowed to; system Boxes only by an operator.
 - The API: `PATCH /api/v1/boxes/{box}/workloads/{workload}` with a JSON merge patch body, and the optional headers `If-Match: REVISION` and `Idempotency-Key`.
 
+## Plugin kinds
+
+A plugin that owns a kind watches its objects in every Box with `Watch`,
+which calls a function with the full list at the start, after each change,
+and at least every 25 seconds, and reports each object's status with
+`SetObjectStatus`. `ListKinds`, `GetKind`, `ListObjects`, and
+`WatchObjects` are the underlying calls. See [Plugin kinds](plugin-kinds.md)
+and `Example_watchPluginKind` in `sdk/example_test.go`.
+
 ## Idempotency keys
 
 Every `Apply` sends an `Idempotency-Key` header of at most 128 characters.
