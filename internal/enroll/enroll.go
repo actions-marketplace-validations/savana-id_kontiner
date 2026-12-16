@@ -240,6 +240,10 @@ func (s *Store) save(tokens []Token) error {
 		tmp.Close()
 		return err
 	}
+	if err := matchDirOwner(tmp); err != nil {
+		tmp.Close()
+		return fmt.Errorf("enroll: token store owner: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}

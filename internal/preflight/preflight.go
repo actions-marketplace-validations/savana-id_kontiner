@@ -70,6 +70,7 @@ func Run(p Prober, dataDir string) []Result {
 		checkRunc,
 		checkBtrfs(dataDir),
 		checkNetworking,
+		checkFirewall,
 	}
 	out := make([]Result, 0, len(checks))
 	for _, c := range checks {
@@ -203,6 +204,79 @@ func checkNetworking(p Prober) Result {
 	r.Status = Pass
 	r.Detail = fmt.Sprintf("iproute2 at %s, nft, nsenter; IPv4 forwarding enabled", ipPath)
 	return r
+}
+
+// ufw rules that instance networking needs, as ufw stores them. Each entry
+// is a line prefix in user.rules (or before.rules for IP-in-IP).
+var ufwNeeds = []struct {
+	file, prefix, what, fix string
+}{
+	{"/etc/ufw/user.rules", "-A ufw-user-input -i kontiner0 -p udp --dport 53 ", "instance DNS",
+		"ufw allow in on kontiner0 to any port 53"},
+	{"/etc/ufw/user.rules", "-A ufw-user-forward -i kontiner0 -j ACCEPT", "traffic out of instances",
+		"ufw route allow in on kontiner0"},
+	{"/etc/ufw/user.rules", "-A ufw-user-forward -o kontiner0 -j ACCEPT", "traffic into instances",
+		"ufw route allow out on kontiner0"},
+	{"/etc/ufw/before.rules", "-A ufw-before-input -p 4 ", "IP-in-IP from workers on other subnets",
+		"add -A ufw-before-input -p 4 -j ACCEPT before COMMIT in /etc/ufw/before.rules, then ufw reload"},
+}
+
+// checkFirewall warns when ufw is enabled without the rules instances need.
+// ufw's default policy drops DNS queries to the bridge, forwarded instance
+// traffic, and IP-in-IP between workers; the nftables tables of Kontiner
+// still decide which instances may talk to each other.
+func checkFirewall(p Prober) Result {
+	r := Result{Name: "firewall"}
+	conf, err := p.ReadFile("/etc/ufw/ufw.conf")
+	if err != nil || !ufwEnabled(conf) {
+		r.Status = Pass
+		r.Detail = "ufw not enabled"
+		return r
+	}
+	var missing, fixes []string
+	for _, n := range ufwNeeds {
+		rules, err := p.ReadFile(n.file)
+		if err != nil {
+			r.Status = Warn
+			r.Detail = fmt.Sprintf("ufw is enabled and %s is unreadable: %v", n.file, err)
+			r.Fix = "run kt worker preflight as root to check the ufw rules"
+			return r
+		}
+		if !hasRule(rules, n.prefix) {
+			missing = append(missing, n.what)
+			fixes = append(fixes, n.fix)
+		}
+	}
+	if len(missing) > 0 {
+		r.Status = Warn
+		r.Detail = "ufw is enabled and blocks " + strings.Join(missing, ", ")
+		r.Fix = "rerun install.sh, or: " + strings.Join(fixes, "; ")
+		return r
+	}
+	r.Status = Pass
+	r.Detail = "ufw allows instance DNS, forwarding on kontiner0, and IP-in-IP"
+	return r
+}
+
+func ufwEnabled(conf string) bool {
+	for _, line := range strings.Split(conf, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok && strings.TrimSpace(k) == "ENABLED" {
+			return strings.EqualFold(strings.Trim(strings.TrimSpace(v), `"'`), "yes")
+		}
+	}
+	return false
+}
+
+// hasRule reports whether an uncommented line starts with prefix; an
+// optional source (-s ADDR) after "-p 4" still counts.
+func hasRule(rules, prefix string) bool {
+	for _, line := range strings.Split(rules, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func missingControllers(have, want []string) []string {

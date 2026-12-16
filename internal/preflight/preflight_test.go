@@ -190,3 +190,78 @@ func TestStatusJSON(t *testing.T) {
 		t.Errorf("Fail JSON = %s, want \"FAIL\"", b)
 	}
 }
+
+// ufwHost is a healthy host with ufw enabled and the rules install.sh adds.
+func ufwHost() fakeProber {
+	p := healthy()
+	p.files["/etc/ufw/ufw.conf"] = "# /etc/ufw/ufw.conf\nENABLED=yes\nLOGLEVEL=low"
+	p.files["/etc/ufw/user.rules"] = `*filter
+### tuple ### allow any 53 0.0.0.0/0 any 0.0.0.0/0 in_kontiner0
+-A ufw-user-input -i kontiner0 -p tcp --dport 53 -j ACCEPT
+-A ufw-user-input -i kontiner0 -p udp --dport 53 -j ACCEPT
+### tuple ### route:allow any any 0.0.0.0/0 any 0.0.0.0/0 in_kontiner0
+-A ufw-user-forward -i kontiner0 -j ACCEPT
+### tuple ### route:allow any any 0.0.0.0/0 any 0.0.0.0/0 out_kontiner0
+-A ufw-user-forward -o kontiner0 -j ACCEPT
+COMMIT`
+	p.files["/etc/ufw/before.rules"] = "*filter\n# kontiner: IP-in-IP\n-A ufw-before-input -p 4 -j ACCEPT\nCOMMIT"
+	return p
+}
+
+func TestFirewallWithoutUfwPasses(t *testing.T) {
+	r := find(t, Run(healthy(), "/var/lib/kontiner"), "firewall")
+	if r.Status != Pass {
+		t.Errorf("firewall = %s %q, want PASS", r.Status, r.Detail)
+	}
+	p := ufwHost()
+	p.files["/etc/ufw/ufw.conf"] = "ENABLED=no"
+	delete(p.files, "/etc/ufw/user.rules")
+	if r := find(t, Run(p, "/var/lib/kontiner"), "firewall"); r.Status != Pass {
+		t.Errorf("disabled ufw: firewall = %s %q, want PASS", r.Status, r.Detail)
+	}
+}
+
+func TestFirewallUfwWithRulesPasses(t *testing.T) {
+	r := find(t, Run(ufwHost(), "/var/lib/kontiner"), "firewall")
+	if r.Status != Pass {
+		t.Errorf("firewall = %s %q, want PASS", r.Status, r.Detail)
+	}
+	// A source-restricted IP-in-IP rule also counts.
+	p := ufwHost()
+	p.files["/etc/ufw/before.rules"] = "-A ufw-before-input -p 4 -s 192.168.13.2 -j ACCEPT"
+	if r := find(t, Run(p, "/var/lib/kontiner"), "firewall"); r.Status != Pass {
+		t.Errorf("source-restricted IP-in-IP: firewall = %s %q, want PASS", r.Status, r.Detail)
+	}
+}
+
+// The default ufw setup: DNS to the bridge, forwarding, and IP-in-IP are
+// all dropped, which a worker shows as EAI_AGAIN inside every instance.
+func TestFirewallUfwWithoutRulesWarns(t *testing.T) {
+	p := ufwHost()
+	p.files["/etc/ufw/user.rules"] = "*filter\n-A ufw-user-input -p tcp --dport 22 -j ACCEPT\nCOMMIT"
+	p.files["/etc/ufw/before.rules"] = "*filter\n# -A ufw-before-input -p 4 -j ACCEPT\nCOMMIT"
+	r := find(t, Run(p, "/var/lib/kontiner"), "firewall")
+	if r.Status != Warn {
+		t.Fatalf("firewall = %s, want WARN", r.Status)
+	}
+	for _, want := range []string{"instance DNS", "traffic out of instances", "traffic into instances", "IP-in-IP"} {
+		if !strings.Contains(r.Detail, want) {
+			t.Errorf("detail %q does not name %q", r.Detail, want)
+		}
+	}
+	if !strings.Contains(r.Fix, "ufw allow in on kontiner0 to any port 53") || !strings.Contains(r.Fix, "ufw route allow out on kontiner0") {
+		t.Errorf("fix %q lacks the ufw commands", r.Fix)
+	}
+	if HasFailures([]Result{r}) {
+		t.Error("a firewall finding must not fail preflight")
+	}
+}
+
+func TestFirewallUfwRulesUnreadableWarns(t *testing.T) {
+	p := ufwHost()
+	delete(p.files, "/etc/ufw/user.rules")
+	r := find(t, Run(p, "/var/lib/kontiner"), "firewall")
+	if r.Status != Warn || !strings.Contains(r.Fix, "as root") {
+		t.Errorf("firewall = %s %q / %q, want WARN asking for root", r.Status, r.Detail, r.Fix)
+	}
+}
