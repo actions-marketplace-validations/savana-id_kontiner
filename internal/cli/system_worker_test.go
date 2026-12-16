@@ -11,6 +11,7 @@ import (
 	"github.com/savana-id/kontiner/internal/agent"
 	"github.com/savana-id/kontiner/internal/api"
 	"github.com/savana-id/kontiner/internal/cluster"
+	"github.com/savana-id/kontiner/internal/worker"
 )
 
 func TestJoinSystemWorkerAndPlaceSystemBoxes(t *testing.T) {
@@ -90,5 +91,42 @@ func TestJoinSystemWorkerAndPlaceSystemBoxes(t *testing.T) {
 	}
 	if assignments, err := e.m.NodeAssignments("regular-worker"); err != nil || len(assignments) != 1 || assignments[0].Box != "web" {
 		t.Fatalf("system Box fell back to a regular node: %+v %v", assignments, err)
+	}
+}
+
+// A master whose host address changed rejoins its system worker under the
+// new URL with the same identity.
+func TestJoinSystemWorkerMovesToNewMasterURL(t *testing.T) {
+	e := startAPI(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	workerDir := t.TempDir()
+	join := func(server string) (int, string) {
+		code, _, stderr := run("master", "join-system-worker", "--data-dir", e.m.DataDir, "--worker-data-dir", workerDir, "--server", server)
+		return code, stderr
+	}
+	if code, stderr := join(e.url); code != 0 {
+		t.Fatalf("bootstrap: %d %s", code, stderr)
+	}
+	_, before, _, err := worker.LoadIdentity(workerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := strings.Replace(e.url, "127.0.0.1", "localhost", 1)
+	if code, stderr := join(moved); code != 0 {
+		t.Fatalf("move: %d %s", code, stderr)
+	}
+	info, err := agent.LoadCluster(workerDir)
+	if err != nil || info.Server != moved || info.NodeName != cluster.SystemWorkerName {
+		t.Fatalf("cluster after move: %+v %v", info, err)
+	}
+	if _, after, _, _ := worker.LoadIdentity(workerDir); string(after) != string(before) {
+		t.Fatal("moving the URL reissued the worker certificate")
+	}
+	conn, err := agent.ConnectMaster(workerDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Assignments(context.Background()); err != nil {
+		t.Fatalf("worker cannot reach the master at the new URL: %v", err)
 	}
 }

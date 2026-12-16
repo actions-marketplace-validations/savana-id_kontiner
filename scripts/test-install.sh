@@ -288,6 +288,10 @@ case "$*" in
 '-4 -o route get 1.1.1.1') [ -n "${FAKE_SRC:-}" ] && echo "1.1.1.1 via 10.9.9.9 dev eth0 src $FAKE_SRC uid 0" ;;
 '-4 -o addr show scope global')
 	printf '%s\n' "${FAKE_ADDRS:-}" | tr ',' '\n' | awk 'NF { printf "%d: %s    inet %s brd 0.0.0.0 scope global\n", NR + 1, $1, $2 }' ;;
+# Every address this host holds; unset means ip cannot tell.
+'-4 -o addr show')
+	[ -n "${FAKE_HELD+x}" ] || exit 1
+	printf 'lo 127.0.0.1/8,%s\n' "$FAKE_HELD" | tr ',' '\n' | awk 'NF { printf "%d: %s    inet %s scope host\n", NR, $1, $2 }' ;;
 *) exit 1 ;;
 esac
 IP
@@ -338,6 +342,31 @@ grep -qx 'KONTINER_MASTER_ADVERTISE=10.0.0.5,kontiner.lab.example' "$host_dir/co
 echo "$out" | grep -q 'certificate names: 10.0.0.5,kontiner.lab.example' || fail "advertise summary: $out"
 if out=$(setup_host master --advertise 'bad name' 2>&1); then fail 'accepted a bad --advertise'; fi
 pass 'master rerun keeps its address and --advertise adds certificate names'
+
+# A master whose address left this host (a laptop on another network) moves
+# on rerun: never silently without a terminal, and with --address it rewrites
+# the listener, certificate names, and system worker URL.
+host_dir=$work/host-moved
+mkdir -p "$host_dir"
+out=$(FAKE_HELD='eth0 10.0.0.5/24' setup_host master --address 10.0.0.5 --advertise kontiner.lab.example --worker-data-dir "$host_dir/data" 2>&1) ||
+	fail "master before move: $out"
+out=$(FAKE_HELD='eth0 10.0.0.5/24' setup_host master 2>&1 </dev/null) || fail "rerun with the address still held: $out"
+grep -qx 'KONTINER_MASTER_LISTEN=10.0.0.5:9433' "$host_dir/config/master.env" || fail 'moved while the address was still held'
+moved='FAKE_SRC=192.168.1.20 FAKE_ADDRS=eth0\ 192.168.1.20/24 FAKE_HELD=eth0\ 192.168.1.20/24'
+if out=$(eval "$moved" setup_host master 2>&1 </dev/null); then fail 'moved without a terminal or --address'; fi
+echo "$out" | grep -q 'master address 10.0.0.5 is no longer on this host; pass --address' || fail "missing address message: $out"
+grep -qx 'KONTINER_MASTER_LISTEN=10.0.0.5:9433' "$host_dir/config/master.env" || fail 'a refused move changed master.env'
+out=$(eval "$moved" setup_host master --address 192.168.1.20 2>&1) || fail "move: $out"
+grep -qx 'KONTINER_MASTER_LISTEN=192.168.1.20:9433' "$host_dir/config/master.env" &&
+	grep -qx 'KONTINER_MASTER_ADVERTISE=192.168.1.20,kontiner.lab.example' "$host_dir/config/master.env" ||
+	fail "moved master.env: $(cat "$host_dir/config/master.env")"
+grep -qx 'KONTINER_SYSTEM_WORKER_SERVER=https://192.168.1.20:9433' "$host_dir/config/master-worker.env" &&
+	grep -qx 'KONTINER_SYSTEM_WORKER_ADVERTISE=192.168.1.20' "$host_dir/config/master-worker.env" ||
+	fail "moved master-worker.env: $(cat "$host_dir/config/master-worker.env")"
+echo "$out" | grep -q 'moving the master from 10.0.0.5 to 192.168.1.20' && echo "$out" | grep -q 'workers on other hosts still use https://10.0.0.5:9433' ||
+	fail "move messages: $out"
+pass 'master rerun moves to a new address only when the installed one left this host'
+host_dir=$work/host-master
 
 # Run through sudo: the invoking user gets credentials and a context of their own.
 mkdir -p "$host_dir/home"
@@ -436,7 +465,13 @@ host_dir=$work/host-noaddr
 mkdir -p "$host_dir"
 if out=$(FAKE_SRC=203.0.113.7 FAKE_ADDRS='eth0 203.0.113.7/24' setup_host master --worker-data-dir "$host_dir/data" 2>&1); then fail 'used a public address'; fi
 echo "$out" | grep -q 'no private IPv4 found' || fail "no private address message: $out"
-pass 'master without --address uses the private IPv4 (route source, else a non-bridge interface)'
+host_dir=$work/host-multiaddr
+mkdir -p "$host_dir"
+out=$(FAKE_SRC=192.168.1.20 FAKE_ADDRS='eth0 192.168.1.20/24,docker0 172.17.0.1/16,eth1 10.32.57.57/24' \
+	setup_host master --worker-data-dir "$host_dir/data" 2>&1 </dev/null) || fail "several addresses: $out"
+grep -qx 'KONTINER_MASTER_LISTEN=192.168.1.20:9433' "$host_dir/config/master.env" || fail 'several addresses: route source not first'
+echo "$out" | grep -q 'this host also has 10.32.57.57 (pass --address' || fail "several addresses message: $out"
+pass 'master without --address uses the private IPv4 (route source, else a non-bridge interface) and, without a terminal, names the other addresses'
 host_dir=$work/host-btrfs
 
 # An active ufw gets the API port (master), instance DNS and forwarding on
