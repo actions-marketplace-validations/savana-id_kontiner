@@ -13,6 +13,10 @@ func lockFile(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := matchDirOwner(f); err != nil {
+		f.Close()
+		return nil, err
+	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		f.Close()
 		return nil, err

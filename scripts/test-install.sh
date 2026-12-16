@@ -291,6 +291,18 @@ case "$*" in
 *) exit 1 ;;
 esac
 IP
+# ufw stand-in: active only with FAKE_UFW=1; a rule given twice is skipped.
+cat > "$work/host-tools/ufw" <<'UFW'
+#!/bin/sh
+case $1 in
+status) if [ -n "${FAKE_UFW:-}" ]; then echo 'Status: active'; else echo 'Status: inactive'; fi; exit 0 ;;
+reload) printf 'ufw reload\n' >> "$HOST_LOG"; echo 'Firewall reloaded'; exit 0 ;;
+esac
+if grep -qxF "ufw $*" "$HOST_LOG" 2>/dev/null; then echo 'Skipping adding existing rule'; exit 0; fi
+printf 'ufw %s\n' "$*" >> "$HOST_LOG"
+echo 'Rule added'
+UFW
+printf '#!/bin/sh\nexit 1\n' > "$work/host-tools/firewall-cmd"
 for tool in userdel groupdel; do
 	printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >> "$HOST_LOG"\n' "$tool" > "$work/host-tools/$tool"
 done
@@ -299,7 +311,7 @@ chmod 0755 "$work/host-tools/"*
 
 setup_host() {
 	# Relocate paths in the test copy only; service mode installs to fixed paths.
-	sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|^fstab=/etc/fstab$|fstab=$host_dir/fstab|; s|/usr/local/bin|$host_dir/bin|g" \
+	sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|^fstab=/etc/fstab$|fstab=$host_dir/fstab|; s|^ufw_before=/etc/ufw/before.rules$|ufw_before=$host_dir/before.rules|; s|/usr/local/bin|$host_dir/bin|g" \
 		"$root/install.sh" > "$host_dir/install.sh"
 	env PATH="$work/host-tools:$PATH" HOST_LOG="$host_dir/calls" CURL_CA_BUNDLE="$work/ca.pem" \
 		KONTINER_RELEASES_URL="$releases" "$sh_bin" "$host_dir/install.sh" --version v0.6.0 "$@"
@@ -316,6 +328,7 @@ echo "$out" | grep -q 'Kontiner master 0.6.0 is ready' || fail "master did not r
 echo "$out" | grep -q "^  curl .*/download/v0.6.0/install.sh | sudo env KONTINER_JOIN_TOKEN=test-token sh -s -- worker --server https://10.0.0.5:9433 --ca-sha256 test-fingerprint --version v0.6.0$" ||
 	fail "master did not print a ready worker command: $out"
 grep -qx 'KONTINER_MASTER_ADVERTISE=10.0.0.5' "$host_dir/config/master.env" || fail "advertise: $(cat "$host_dir/config/master.env")"
+! grep -q '^ufw ' "$host_dir/calls" || fail "changed an inactive ufw: $(grep '^ufw ' "$host_dir/calls")"
 pass 'master setup configured the target, admin context, and a ready worker install command'
 
 # Rerun without --address keeps the installed address; --advertise adds names.
@@ -424,6 +437,71 @@ mkdir -p "$host_dir"
 if out=$(FAKE_SRC=203.0.113.7 FAKE_ADDRS='eth0 203.0.113.7/24' setup_host master --worker-data-dir "$host_dir/data" 2>&1); then fail 'used a public address'; fi
 echo "$out" | grep -q 'no private IPv4 found' || fail "no private address message: $out"
 pass 'master without --address uses the private IPv4 (route source, else a non-bridge interface)'
+host_dir=$work/host-btrfs
+
+# An active ufw gets the API port (master), instance DNS and forwarding on
+# kontiner0, and IP-in-IP in before.rules, once.
+ufw_before_rules() {
+	printf '%s\n' '*filter' ':ufw-before-input - [0:0]' '-A ufw-before-input -i lo -j ACCEPT' \
+		"# don't delete the 'COMMIT' line or these rules won't be processed" COMMIT > "$host_dir/before.rules"
+}
+host_dir=$work/host-ufw-master
+mkdir -p "$host_dir"
+ufw_before_rules
+out=$(FAKE_UFW=1 setup_host master --address 10.0.0.5 --worker-data-dir "$host_dir/data" 2>&1) || fail "ufw master: $out"
+for rule in 'allow 9433/tcp comment Kontiner API' 'allow in on kontiner0 to any port 53 comment Kontiner instance DNS' \
+	'route allow in on kontiner0 comment Kontiner instance traffic' 'route allow out on kontiner0 comment Kontiner instance traffic'; do
+	grep -qxF "ufw $rule" "$host_dir/calls" || fail "ufw master: missing '$rule' in $(grep '^ufw' "$host_dir/calls")"
+done
+! grep -q '30000:32767' "$host_dir/calls" || fail 'opened NodePorts without --open-nodeports'
+[ "$(grep -c '^-A ufw-before-input -p 4 -j ACCEPT$' "$host_dir/before.rules")" = 1 ] || fail "before.rules: $(cat "$host_dir/before.rules")"
+awk '/-p 4 -j ACCEPT/ { ipip = NR } /^COMMIT/ { commit = NR } END { exit !(ipip && ipip < commit) }' "$host_dir/before.rules" || fail 'IP-in-IP rule after COMMIT'
+[ -f "$host_dir/before.rules.kontiner.bak" ] && [ "$(grep -c '^ufw reload$' "$host_dir/calls")" = 1 ] || fail 'no backup or reload'
+grep -q "^-A ufw-user-input\|^-A ufw-before-input -i lo" "$host_dir/before.rules" || fail 'before.rules lost its rules'
+out=$(FAKE_UFW=1 setup_host master 2>&1) || fail "ufw master rerun: $out"
+[ "$(grep -c '^-A ufw-before-input -p 4' "$host_dir/before.rules")" = 1 ] && [ "$(grep -c '^ufw reload$' "$host_dir/calls")" = 1 ] &&
+	[ "$(grep -c '^ufw allow 9433/tcp' "$host_dir/calls")" = 1 ] || fail 'ufw rerun duplicated rules'
+pass 'master with an active ufw allows the API port, instance DNS, forwarding, and IP-in-IP once'
+
+host_dir=$work/host-ufw-worker
+mkdir -p "$host_dir"
+ufw_before_rules
+out=$(FAKE_UFW=1 KONTINER_JOIN_TOKEN=t setup_host worker --server https://10.0.0.5:9433 --ca-sha256 sha256:x \
+	--worker-data-dir "$host_dir/data" --open-nodeports 2>&1) || fail "ufw worker: $out"
+grep -qxF 'ufw allow 30000:32767/tcp comment Kontiner NodePorts' "$host_dir/calls" &&
+	grep -qxF 'ufw allow in on kontiner0 to any port 53 comment Kontiner instance DNS' "$host_dir/calls" || fail "ufw worker: $(grep '^ufw' "$host_dir/calls")"
+! grep -q '9433/tcp' "$host_dir/calls" || fail 'worker opened the API port'
+grep -q '^-A ufw-before-input -p 4 -j ACCEPT$' "$host_dir/before.rules" || fail 'worker: no IP-in-IP rule'
+host_dir=$work/host-ufw-off
+mkdir -p "$host_dir"
+ufw_before_rules
+out=$(FAKE_UFW=1 KONTINER_JOIN_TOKEN=t setup_host worker --server https://10.0.0.5:9433 --ca-sha256 sha256:x \
+	--worker-data-dir "$host_dir/data" --no-firewall 2>&1) || fail "ufw --no-firewall: $out"
+! grep -q '^ufw ' "$host_dir/calls" && ! grep -q -- '-p 4' "$host_dir/before.rules" || fail '--no-firewall changed ufw'
+if out=$(setup_host worker --no-firewall --open-nodeports 2>&1); then fail 'accepted --no-firewall with --open-nodeports'; fi
+if out=$(setup_host --no-firewall 2>&1); then fail 'accepted --no-firewall for the CLI'; fi
+pass 'worker with ufw opens NodePorts only on request, never the API port, and --no-firewall leaves ufw alone'
+
+# Without mkfs.btrfs, --btrfs-image installs btrfs-progs first. Only the
+# tools below are on PATH, so a real mkfs.btrfs on the runner cannot hide it.
+host_dir=$work/host-noprogs
+mkdir -p "$host_dir" "$work/tools-noprogs"
+cp "$work/host-tools/"* "$work/tools-noprogs/"
+rm "$work/tools-noprogs/mkfs.btrfs"
+cat > "$work/tools-noprogs/apt-get" <<APT
+#!/bin/sh
+printf 'apt-get %s\n' "\$*" >> "\$HOST_LOG"
+case "\$*" in *install*btrfs-progs*) cp "$work/host-tools/mkfs.btrfs" "$work/tools-noprogs/mkfs.btrfs" ;; esac
+APT
+chmod 0755 "$work/tools-noprogs/apt-get"
+mkbin "$work/bin-noprogs" curl cp ls df truncate sed sort head tail wc flock sleep date basename dirname env tee
+# This script defines an install() helper; link the real binary from a fresh shell.
+ln -sf "$(sh -c 'command -v install')" "$work/bin-noprogs/install"
+out=$(env PATH="$work/tools-noprogs:$work/bin-noprogs" HOST_LOG="$host_dir/calls" CURL_CA_BUNDLE="$work/ca.pem" \
+	KONTINER_RELEASES_URL="$releases" KONTINER_JOIN_TOKEN=t "$sh_bin" "$(sed "s|^config_dir=/etc/kontiner$|config_dir=$host_dir/config|; s|^unit_dir=/etc/systemd/system$|unit_dir=$host_dir/units|; s|^fstab=/etc/fstab$|fstab=$host_dir/fstab|; s|/usr/local/bin|$host_dir/bin|g" "$root/install.sh" > "$host_dir/install.sh" && echo "$host_dir/install.sh")" \
+	--version v0.6.0 worker --server https://10.0.0.5:9433 --ca-sha256 sha256:x --worker-data-dir "$host_dir/data" 2>&1) || fail "btrfs-progs install: $out"
+grep -q '^apt-get install -y -q btrfs-progs$' "$host_dir/calls" && grep -q "^mkfs.btrfs $host_dir/data.img$" "$host_dir/calls" || fail "btrfs-progs: $(cat "$host_dir/calls")"
+pass 'a missing mkfs.btrfs is installed with btrfs-progs before the image is made'
 host_dir=$work/host-btrfs
 
 # Uninstall the master from the --btrfs-image host above.
