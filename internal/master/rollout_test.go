@@ -31,6 +31,8 @@ type lab struct {
 	// silent nodes stop reporting (their agent is down)
 	silent map[string]bool
 	ips    map[string]string // instance -> internal address, like the agent's IPAM
+	// cores, when set, is the CPU use each ready instance reports.
+	cores *float64
 }
 
 // ip leases the next address of node's subnet to instance id.
@@ -118,7 +120,7 @@ func (l *lab) workers() {
 			case l.behave[tag] == "slow":
 				r.Phase = instance.PhaseRunning
 			default:
-				r.Phase, r.Ready = instance.PhaseReady, true
+				r.Phase, r.Ready, r.CPUCores = instance.PhaseReady, true, l.cores
 			}
 			reps = append(reps, r)
 		}
@@ -537,7 +539,9 @@ func TestIngressReadinessNeedsAcknowledgement(t *testing.T) {
 		t.Fatalf("succeeded without ingress ack: %s %+v", got.Phase, ing)
 	}
 	c, _ := l.m.IngressConfig()
-	if len(c.Routes) != 1 || len(c.Routes[0].Backends) != 1 || c.Routes[0].Backends[0].Address != "a:8080" {
+	// Backends are on the instance network: the instance's address.
+	if len(c.Routes) != 1 || len(c.Routes[0].Backends) != 1 || !strings.HasPrefix(c.Routes[0].Backends[0].Address, "10.88.0.") ||
+		!strings.HasSuffix(c.Routes[0].Backends[0].Address, ":8080") {
 		t.Errorf("routes = %+v", c.Routes)
 	}
 	if _, err := l.m.AckIngress(c.Generation + 5); !errors.Is(err, ErrFutureGeneration) {

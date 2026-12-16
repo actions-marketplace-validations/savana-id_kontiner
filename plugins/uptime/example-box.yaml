@@ -1,0 +1,31 @@
+# A Box that uses the plugin: its first UptimeCheck makes the master add the
+# workload uptime-agent to it.
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: notes}
+spec:
+  members:
+    - {kind: Workload, name: web}
+    - {kind: Service, name: web}
+    - {kind: UptimeCheck, name: web}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: web}
+spec:
+  image: registry.example.net/notes:1.0
+  replicas: 2
+  resources: {requests: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata: {name: web}
+spec: {workload: web, protocol: http, port: 8080, targetPort: 8080}
+---
+apiVersion: uptime.example.io/v1
+kind: UptimeCheck
+metadata: {name: web}
+spec:
+  url: http://web:8080/healthz
+  every: 30s
+  timeout: 5s

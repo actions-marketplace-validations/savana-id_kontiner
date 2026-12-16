@@ -1,69 +1,68 @@
-# Upgrade bertahap
+# Rolling upgrades
 
-**Status** — Aturan kompatibilitas versi sudah diterapkan saat enrollment dan
-saat agent tersambung ulang (`internal/version`, `internal/master`).
-Perintah node (`cordon`, `drain`, `uncordon`) dan pemeriksaan kapasitas
-mengikuti rancangan dan menunggu API master.
+**Status**: The version compatibility rules are enforced at enrollment and
+when an agent reconnects (`internal/version`, `internal/master`). The node
+commands (`cordon`, `drain`, `uncordon`) and the capacity checks follow the
+design and wait on the master API.
 
-## Aturan versi
+## Version rules
 
-`kt version` ✅ menampilkan versi binary. Master dan worker:
+`kt version` ✅ shows the binary's version. Master and workers:
 
-- harus satu versi **major**;
-- worker boleh tertinggal **paling banyak satu versi minor** dari master;
-- worker **tidak boleh lebih baru** dari master;
-- versi patch bebas.
+- must share the same **major** version;
+- a worker may lag the master by **at most one minor version**;
+- a worker **must not be newer** than the master;
+- patch versions are free.
 
-Contoh untuk master 1.4.x: worker 1.3.x dan 1.4.x diterima, sedangkan 1.2.x,
-1.5.x, dan 2.x ditolak. Konsekuensinya, master selalu di-upgrade lebih dulu,
-dan cluster tidak boleh melompati lebih dari satu versi minor sekaligus.
+For example, with a 1.4.x master, 1.3.x and 1.4.x workers are accepted, while
+1.2.x, 1.5.x, and 2.x are rejected. As a result, the master is always upgraded
+first, and a cluster must never skip more than one minor version at a time.
 
-Master menolak enrollment worker yang tidak kompatibel. Worker yang
-tersambung ulang dengan versi tidak kompatibel, misalnya karena di-upgrade
-melewati master, dicatat versinya dan langsung di-cordon agar tidak menerima
-assignment baru.
+The master rejects enrollment from incompatible workers. A worker that
+reconnects with an incompatible version, for example because it was upgraded
+past the master, has its version recorded and is cordoned at once so it gets
+no new assignments.
 
-## Urutan
+## Order
 
-1. **Backup.** Ambil snapshot etcd dan uji restore di lingkungan terpisah
-   sebelum upgrade control plane.
-2. **Master.** Upgrade master, lalu verifikasi API sehat dan
-   `kt get nodes` menampilkan semua worker. Worker yang tertinggal satu
-   versi minor tetap berjalan.
-3. **Worker, satu node setiap kali.** Ulangi untuk tiap worker.
+1. **Backup.** Take an etcd snapshot and test a restore in a separate
+   environment before upgrading the control plane.
+2. **Master.** Upgrade the master, then check that the API is healthy and that
+   `kt get nodes` lists every worker. Workers one minor version behind keep
+   running.
+3. **Workers, one node at a time.** Repeat for each worker.
 
-Untuk host yang dipasang dengan installer layanan, jalankan ulang
-`install.sh master` dengan tag baru dan alamat yang sama. Perintah itu
-merestart bundle master dan worker sistem. Pada setiap host aplikasi, jalankan
-ulang `install.sh worker` dengan tag baru setelah node siap di-upgrade.
-Installer memakai identitas yang sudah tersimpan, sehingga token baru hanya
-diperlukan untuk worker yang belum join. [Instal master](../README.md#instal-master) · [Tambah worker node](../README.md#tambah-worker-node)
+For hosts installed with the service installer, rerun `install.sh master` with
+the new tag and the same address. This restarts the master bundle and the
+system worker. On each application host, rerun `install.sh worker` with the new
+tag once the node is ready to be upgraded. The installer reuses the stored
+identity, so a new token is only needed for workers that have not joined yet.
+[Install the master](../README.md#1-install-the-master) · [Install a worker node](../README.md#2-install-a-worker-node)
 
-## Upgrade satu worker
+## Upgrading one worker
 
-1. **Cek kapasitas pengganti.** Pastikan worker lain dapat menampung replika
-   stateless dari node ini, termasuk ruang disk. Jika tidak cukup, tambah
-   kapasitas dulu. Jangan memulai drain yang tidak bisa diselesaikan.
-2. **Cordon:** `kt node cordon w1`. Tidak ada placement baru, dan
-   instance yang berjalan tetap hidup.
-3. **Drain:** `kt node drain w1 --wait`. Replika stateless diganti di
-   node lain (pengganti ready dulu, baru yang lama berhenti). Instance
-   bervolume tetap di node ini bersama datanya dan ditampilkan sebagai
-   *blocked*: biarkan bila downtime singkat saat restart agent dapat
-   diterima. Pemindahan volume lewat CLI menyusul di KON-2.5.
-4. **Upgrade binary** dan restart agent. Agent melaporkan versinya saat
-   tersambung ulang. Jika ditolak, perbaiki versinya dan jangan uncordon.
-5. **Verifikasi:** `kt version` di host, `kt get nodes`,
-   preflight lulus, dan metrik `kontiner_agent_up` bernilai 1 di dashboard
-   cluster.
-6. **Uncordon:** `kt node uncordon w1`. Tunggu workload stabil
-   (dashboard Workload dan instance, tanpa probe gagal) sebelum lanjut ke
-   worker berikutnya.
+1. **Check spare capacity.** Make sure the other workers can take this node's
+   stateless replicas, including disk space. If not, add capacity first. Never
+   start a drain that cannot finish.
+2. **Cordon:** `kt node cordon w1`. No new placements, and running instances
+   stay up.
+3. **Drain:** `kt node drain w1 --wait`. Stateless replicas are replaced on
+   other nodes (the replacement becomes ready before the old one stops).
+   Instances with volumes stay on this node with their data and show as
+   *blocked*: leave them if a short downtime while the agent restarts is
+   acceptable. Moving volumes from the CLI comes in KON-2.5.
+4. **Upgrade the binary** and restart the agent. The agent reports its version
+   when it reconnects. If it is rejected, fix the version and do not uncordon.
+5. **Verify:** `kt version` on the host, `kt get nodes`, a passing preflight,
+   and the `kontiner_agent_up` metric at 1 on the cluster dashboard.
+6. **Uncordon:** `kt node uncordon w1`. Wait for workloads to settle (the
+   Workload and instance dashboards, with no failing probes) before moving on
+   to the next worker.
 
 ## Rollback
 
-Jika worker bermasalah setelah upgrade, biarkan tetap cordon, pasang kembali
-binary versi sebelumnya (masih kompatibel karena tertinggal satu minor), lalu
-ulangi verifikasi. Rollback master ke versi minor sebelumnya diperbolehkan
-selama tidak ada worker yang sudah di-upgrade melewatinya. Jika ada, worker
-itu akan ditolak dan di-cordon sampai diturunkan juga.
+If a worker misbehaves after an upgrade, keep it cordoned, reinstall the
+previous binary version (still compatible, because it is one minor behind),
+and verify again. Rolling the master back to the previous minor version is
+allowed as long as no worker has already been upgraded past it. If one has,
+that worker is rejected and cordoned until it is downgraded too.

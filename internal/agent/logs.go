@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/savana-id/kontiner/internal/execstream"
 	"github.com/savana-id/kontiner/internal/logbuf"
 	"github.com/savana-id/kontiner/internal/logrelay"
 )
@@ -32,6 +33,12 @@ type LogServer struct {
 	Dir string
 	Log io.Writer
 	Now func() time.Time
+	// Exec runs kt exec requests, which come through the same relay. Nil:
+	// exec requests are answered with an error.
+	Exec func(context.Context, logrelay.ExecRequest) logrelay.ExecResult
+	// Session runs interactive kt exec sessions (-i/-t); it needs an API
+	// that is also a SessionAPI. Nil: sessions end with an error.
+	Session func(context.Context, execstream.Session, SessionIO) execstream.Result
 }
 
 // Run serves requests until ctx ends. A master without the log routes
@@ -63,10 +70,33 @@ func (l *LogServer) Run(ctx context.Context) {
 		}
 		delay, reported = time.Second, ""
 		for _, req := range reqs {
+			if req.Session != nil {
+				go l.runSession(ctx, req)
+				continue
+			}
+			if req.Exec != nil {
+				// A command may run for minutes: answer it on its own so
+				// log requests are not held up behind it.
+				go l.answerExec(ctx, req)
+				continue
+			}
 			if err := l.API.LogReply(ctx, l.Answer(req)); err != nil && l.Log != nil && ctx.Err() == nil {
 				fmt.Fprintln(l.Log, "worker: log reply:", err)
 			}
 		}
+	}
+}
+
+func (l *LogServer) answerExec(ctx context.Context, req logrelay.Request) {
+	res := logrelay.ExecResult{Error: "this worker does not run commands (kt exec)"}
+	if l.Exec != nil {
+		if l.Log != nil {
+			fmt.Fprintf(l.Log, "worker: exec in %s: %q\n", req.Exec.Instance, req.Exec.Command)
+		}
+		res = l.Exec(ctx, *req.Exec)
+	}
+	if err := l.API.LogReply(ctx, logrelay.Reply{ID: req.ID, Exec: &res}); err != nil && l.Log != nil && ctx.Err() == nil {
+		fmt.Fprintln(l.Log, "worker: exec reply:", err)
 	}
 }
 

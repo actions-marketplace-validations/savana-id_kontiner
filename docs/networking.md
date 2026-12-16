@@ -1,65 +1,83 @@
-# Jaringan dan Service
+# Networking and Services
 
-**Status** — IP internal instance, DNS internal, dan Service NodePort sudah tersedia (✅, KON-3.4/3.5). NGINX Ingress dan DNS nama Service (`*.svc.kontiner.internal`) masih rancangan; lihat [DESIGN.md](../DESIGN.md).
+**Status**: Internal instance IPs, internal DNS, and NodePort Services are available (✅, KON-3.4/3.5). Ingress is served by a single Traefik installed with `kt setup traefik` (see [Ingress](#ingress-public-and-tls)); it has not been tested on a real cluster yet. Service-name DNS (`*.svc.kontiner.internal`) is still a design; see [DESIGN.md](../DESIGN.md).
 
-## IP internal instance
+## Internal instance IPs
 
-Setiap instance mendapat IP internal otomatis saat start:
+Every instance gets an internal IP automatically when it starts:
 
-- Master membagi range cluster `10.88.0.0/16` menjadi satu subnet `/24` per worker (`10.88.0.0/24` untuk worker pertama, `10.88.1.0/24` untuk worker kedua, dan seterusnya), jadi IP tidak pernah bentrok antar-worker. Satu worker menampung sampai 253 instance.
-- Worker membuat bridge `kontiner0` dengan alamat pertama subnet sebagai gateway (misalnya `10.88.0.1`). Setiap instance dihubungkan ke bridge dengan sepasang veth, lalu mendapat alamat berikutnya yang kosong. Alamat dilepas saat instance berhenti.
-- Jaringan dipasang oleh hook runc `kt worker net-attach` sebelum proses aplikasi start, jadi aplikasi sudah punya IP sejak awal.
+- The master splits the cluster range `10.88.0.0/16` into one `/24` subnet per worker (`10.88.0.0/24` for the first worker, `10.88.1.0/24` for the second, and so on), so IPs never clash across workers. One worker holds up to 253 instances.
+- The worker creates a `kontiner0` bridge with the subnet's first address as the gateway (for example `10.88.0.1`). Each instance is connected to the bridge with a veth pair and gets the next free address. The address is released when the instance stops.
+- The network is set up by the runc hook `kt worker net-attach` before the application process starts, so the application has its IP from the beginning.
 
-Lihat IP-nya:
+To see the IPs:
 
 ```sh
-kt get inst -b redis     # kolom IP; -b/--box: hanya Box redis, -w/--workload: satu Workload
-kt describe box redis    # bagian Instances, kolom IP
+kt get inst -b redis     # IP column; -b/--box: only the redis Box, -w/--workload: one Workload
+kt describe box redis    # the Instances section, IP column
 ```
 
-### Siapa yang bisa mengakses
+### Who can connect
 
-Secara default **Box adalah batas jaringan**: instance hanya bisa terhubung ke instance lain di Box yang sama.
+By default **a Box is a network boundary**: an instance can only connect to other instances in the same Box.
 
-| Dari | Ke IP internal instance |
+| From | To an instance's internal IP |
 | --- | --- |
-| Instance lain di **Box yang sama** (worker mana pun) | ✅ boleh |
-| Instance dari Box lain, meski di worker yang sama | ❌ diblokir |
-| Host worker (proses biasa, `curl 10.88.0.2`) | ❌ diblokir |
-| Jaringan luar (LAN, internet) dan cluster lain | ❌ diblokir |
-| Service NodePort (proxy di worker) | ✅ diteruskan ke instance yang ready |
+| Another instance in the **same Box** (any worker) | ✅ allowed |
+| An instance from another Box, even on the same worker | ❌ blocked |
+| The worker host (an ordinary process, `curl 10.88.0.2`) | ❌ blocked |
+| Outside networks (LAN, internet) and other clusters | ❌ blocked |
+| A NodePort Service (the proxy on the worker) | ✅ forwarded to ready instances |
 
-Untuk menghubungkan dua aplikasi, letakkan keduanya dalam satu Box, atau buka salah satunya lewat NodePort. Belum ada cara untuk mengizinkan akses antar-Box tertentu.
+To connect two applications, put them in one Box, or expose one of them through a NodePort. There is no way yet to allow access between specific Boxes.
 
-Instance tetap bisa keluar ke jaringan luar (misalnya untuk unduhan) lewat masquerade di worker.
+Instances can still reach outside networks (for example for downloads) through masquerading on the worker.
 
-Aturan ini dipasang sebagai dua tabel nftables yang diganti utuh (atomik) setiap kali keanggotaan Box berubah: `bridge kontiner` memfilter lalu lintas antar-instance di worker yang sama (lewat bridge), dan `inet kontiner` memfilter lalu lintas antar-worker serta dari host. Setiap Box punya set alamat sendiri. Instance baru masuk ke set Box-nya sebelum prosesnya start, dan dikeluarkan saat berhenti. Di worker lain, instance baru baru terjangkau setelah worker itu menerima rencana jaringan berikutnya dari master (beberapa detik). IPv6 antar-instance diblokir. Di host yang menjalankan Docker, agent menambahkan pengecualian untuk `10.88.0.0/16` di chain `DOCKER-USER`, karena kebijakan `FORWARD DROP` Docker akan memblokir lalu lintas instance. Isolasi tetap ditentukan oleh tabel `kontiner`.
+These rules are installed as two nftables tables that are replaced whole (atomically) whenever Box membership changes: `bridge kontiner` filters traffic between instances on the same worker (across the bridge), and `inet kontiner` filters traffic between workers and from the host. Each Box has its own address set. A new instance joins its Box's set before its process starts and leaves it when it stops. On other workers, a new instance becomes reachable once that worker receives the next network plan from the master (a few seconds). IPv6 between instances is blocked. On hosts running Docker, the agent adds an exception for `10.88.0.0/16` in the `DOCKER-USER` chain, because Docker's `FORWARD DROP` policy would otherwise block instance traffic. Isolation is still decided by the `kontiner` tables.
 
-### Antar-worker
+### Between workers
 
-Worker merutekan subnet worker lain lewat alamat worker tersebut (`ip route … via <alamat worker> proto 201`). Alamat worker adalah yang dilaporkannya ke master (`--advertise`, default alamat lokal yang dipakai untuk menjangkau master). Karena rute langsung, **semua worker harus berada di jaringan L2/subnet yang sama** (atau router di antaranya harus tahu rute `10.88.x.0/24`). Overlay (VXLAN/WireGuard) belum tersedia.
+A worker routes other workers' subnets through those workers' addresses. A worker's address is the one it reports to the master (`--advertise`, by default the local address used to reach the master).
 
-### DNS internal
+- Workers on the same local network (L2/subnet) are routed directly (`ip route … via <worker address> proto 201`).
+- Workers on different subnets, behind a router, are connected with an IP-in-IP tunnel (`tunl0`, the `ipip` kernel module). Routers and firewalls in between must pass IP protocol 4 between the worker addresses, without NAT. On the hosts themselves, see [Host firewall](#host-firewall).
 
-Agent menjalankan DNS di gateway bridge (`10.88.x.1:53`), dan `/etc/resolv.conf` setiap instance menunjuk ke sana. Dari dalam sebuah Box, setiap workload Box itu punya nama:
+### Internal DNS
+
+The agent runs DNS on the bridge gateway (`10.88.x.1:53`), and every instance's `/etc/resolv.conf` points to it. From inside a Box, each of that Box's workloads has a name:
 
 ```
-WORKLOAD                          # misalnya redis
+WORKLOAD                          # for example redis
 WORKLOAD.BOX                      # redis.redis
-WORKLOAD.BOX.kontiner.internal    # bentuk lengkap
+WORKLOAD.BOX.kontiner.internal    # the full form
 ```
 
-Nama itu me-resolve ke IP semua instance workload tersebut yang **ready**, di worker mana pun, sehingga aplikasi tidak bergantung pada IP yang berubah saat instance diganti.
+The name resolves to the IPs of every **ready** instance of that workload, on any worker, so applications don't depend on IPs that change when instances are replaced.
 
-Nama hanya berlaku **di dalam Box-nya sendiri**. DNS mengenali penanya dari alamat sumbernya. Nama workload Box lain dijawab seolah tidak ada (NXDOMAIN), jadi sebuah Box bahkan tidak bisa mengetahui Box lain yang berjalan. Nama lain diteruskan ke resolver host. Nama Box sendiri diperiksa lebih dulu, jadi workload bernama seperti host publik (misalnya `github` di Box `com`) akan menutupi nama itu di dalam Box tersebut.
+Names only work **inside their own Box**. The DNS server identifies the client by its source address. Workload names of other Boxes are answered as if they did not exist (NXDOMAIN), so a Box cannot even learn which other Boxes are running. Other names are forwarded to the host's resolver. The Box's own names are checked first, so a workload named like a public host (for example `github` in a Box `com`) hides that name inside that Box.
 
-### Kebutuhan host
+### Host requirements
 
-`ip` (iproute2), `nft` (nftables), `nsenter` (util-linux), dan `net.ipv4.ip_forward=1`. `kt worker preflight` memeriksa semuanya. Tanpa `nft` atau `nsenter`, jalankan worker dengan `--network=false`: instance hanya punya loopback, seperti sebelumnya. Mode standalone (tanpa master) tidak memakai jaringan ini.
+`ip` (iproute2), `nft` (nftables), `nsenter` (util-linux), and `net.ipv4.ip_forward=1`. `kt worker preflight` checks all of them. Without `nft` or `nsenter`, run the worker with `--network=false`: instances only get loopback, as before. Standalone mode (no master) does not use this network.
 
-## Service (privat)
+### Host firewall
 
-Service memberi nama privat stabil ke kumpulan replika yang ready.
+ufw's default policy (`deny` for incoming and routed) blocks three things instances need: DNS queries to the bridge gateway (the symptom is `EAI_AGAIN` inside the instance), traffic forwarded to and from instances, and IP-in-IP (IP protocol 4) from workers on other subnets. When ufw is active, `install.sh master|worker` adds the rules below, plus the API port on the master:
+
+```sh
+ufw allow 9433/tcp comment 'Kontiner API'                         # master only
+ufw allow in on kontiner0 to any port 53 comment 'Kontiner instance DNS'
+ufw route allow in on kontiner0 comment 'Kontiner instance traffic'
+ufw route allow out on kontiner0 comment 'Kontiner instance traffic'
+# in /etc/ufw/before.rules, before COMMIT in the *filter table, then ufw reload:
+-A ufw-before-input -p 4 -j ACCEPT
+```
+
+IP-in-IP is accepted from any source because the `inet kontiner` table already limits it to known workers. Add `--open-nodeports` to open `30000-32767/tcp`, or `--no-firewall` if you manage the firewall yourself. `kt worker preflight` warns when ufw is active without these rules. For firewalld, the installer only prints a warning; open the same things by hand.
+
+## Service (private)
+
+A Service gives a stable private name to a set of ready replicas.
 
 ```yaml
 apiVersion: kontiner.io/v1alpha1
@@ -73,13 +91,13 @@ spec:
   targetPort: 3000
 ```
 
-- NGINX melakukan round-robin ke backend, lalu ke port aplikasi di container.
-- Hanya generasi instance terkini yang ready masuk ke backend. Tanpa backend ready, NGINX mengembalikan HTTP 503.
-- DNS privat mengarahkan `notes.svc.kontiner.internal` ke alamat ingress privat (rancangan).
+- Traefik load-balances round-robin across the backends, then to the application port in the container.
+- Only ready instances become backends. With no ready backend, Traefik returns HTTP 503.
+- Private DNS points `notes.svc.kontiner.internal` to the private ingress address (design).
 
-## Service NodePort (akses dari luar cluster)
+## NodePort Service (access from outside the cluster)
 
-Untuk mengakses Service dari host lokal atau LAN, pakai `type: NodePort`:
+To reach a Service from the local host or the LAN, use `type: NodePort`:
 
 ```yaml
 apiVersion: kontiner.io/v1alpha1
@@ -90,26 +108,28 @@ spec:
   workload: redis
   protocol: tcp
   port: 6379
-  targetPort: 6379     # port aplikasi di dalam instance
+  targetPort: 6379     # the application port inside the instance
   type: NodePort
-  nodePort: 30379      # opsional; tanpa ini master memilih port kosong terendah
+  nodePort: 30379      # optional; without it the master picks the lowest free port
 ```
 
-- `nodePort` harus di rentang 30000–32767 dan unik di seluruh cluster. Bila port yang diminta sudah dipakai Service lain, apply gagal dengan nama pemiliknya.
-- **Setiap worker** membuka port itu di semua alamatnya dan meneruskan koneksi TCP ke instance yang ready (round-robin, mencoba instance berikutnya bila satu tidak menjawab), termasuk instance di worker lain.
-- Port tetap sama saat instance diganti atau Box di-update, dan dilepas saat Service dihapus, berhenti menjadi NodePort, atau Box dihapus.
-- `kt get svc` menampilkan kolom TYPE dan NODEPORT.
+- `nodePort` must be in the range 30000–32767 and unique across the cluster. If the requested port is already used by another Service, the apply fails and names the owner.
+- **Every worker** opens the port on all its addresses and forwards TCP connections to ready instances (round-robin, trying the next instance if one does not answer), including instances on other workers.
+- The port stays the same when instances are replaced or the Box is updated, and is released when the Service is deleted, stops being a NodePort, or the Box is deleted.
+- `kt get svc` shows the TYPE and NODEPORT columns.
 
 ```sh
-redis-cli -h 127.0.0.1 -p 30379 ping      # dari host worker
-redis-cli -h <alamat-worker> -p 30379 ping   # dari LAN
+redis-cli -h 127.0.0.1 -p 30379 ping      # from the worker host
+redis-cli -h <worker-address> -p 30379 ping   # from the LAN
 ```
 
-Proxy NodePort adalah satu-satunya jalan dari host, atau dari Box lain, ke IP internal: koneksinya diberi packet mark yang diizinkan firewall. Instance Box lain juga bisa mencapai NodePort lewat alamat worker, karena itu sama dengan akses dari luar.
+The NodePort proxy is the only path from the host, or from another Box, to an internal IP: its connections carry a packet mark the firewall allows. Instances of other Boxes can also reach a NodePort through the worker's address, because that is the same as access from outside.
 
-## Ingress (publik) dan TLS
+If the host runs ufw, the NodePort must be allowed too, for example `ufw allow 30080/tcp`, or install the worker with `--open-nodeports`.
 
-Ingress memetakan hostname/path publik ke sebuah Service dan menangani TLS.
+## Ingress (public) and TLS
+
+An Ingress maps a public hostname/path to a Service and handles TLS.
 
 ```yaml
 apiVersion: kontiner.io/v1alpha1
@@ -120,19 +140,81 @@ spec:
   host: notes.lab.example
   path: /
   service: notes
-  tlsRef: kv/ingress/notes
+  tlsRef: notes-tls
 ```
 
-`tlsRef` menunjuk Secret Kontiner milik Box yang berisi sertifikat dan kunci TLS. Jika sumbernya Vault, plugin menyinkronkan pasangan itu ke Secret store. Agent ingress membaca pasangan dari Secret Kontiner dan memantau masa berlaku sertifikat. Validasi konflik hostname/path dilakukan saat apply.
+### Installing Traefik
 
-## Pembaruan NGINX
+A single Traefik serves **every** Ingress of every Box. Install it once from an operator's machine:
 
-Perubahan rute di-coalesce, divalidasi dengan `nginx -t`, lalu reload. Konfigurasi aktif dipertahankan bila pembaruan gagal. Untuk penghentian terencana, tunggu pengakuan ingress dan drain berbatas waktu; endpoint lama tidak dipakai ulang sampai proxy menariknya.
+```sh
+kt setup traefik                     # host ports 80 and 443
+kt setup traefik --http-port 8080 --https-port 8443
+kt setup traefik --print             # print the manifest without applying it
+```
 
-## Selama move
+- Traefik runs in the system Box `traefik` (operators only), on `master-worker-node` if the cluster has one.
+- The worker running Traefik opens the HTTP and HTTPS ports on its address and forwards them to Traefik with a PROXY protocol header, so Traefik's logs record the real client address. Point the DNS of every Ingress host at that worker's address.
+- Traefik reads its routes from the master (`GET /api/v1/ingress/traefik`, Traefik's HTTP provider, mTLS with an `ingress` role identity that may only read those routes). New Ingresses, changed backends, and new certificates take effect without a restart, within a few seconds.
+- Safe to rerun: the identity and ports from the previous install are kept, and an unchanged Box restarts nothing. If the API in your context uses a loopback address, pass `--master-url https://ADDRESS:9433`.
 
-Alamat Service tetap stabil saat workload berpindah worker. Endpoint lama ditarik dari backend sebelum instance baru dipublikasikan; backend baru muncul setelah readiness.
+### Choosing or changing the Traefik ports
 
-## HA ingress (opsional)
+`kt setup traefik` serves HTTP on host port `80` and HTTPS on `443` of the worker running Traefik. Use `--http-port` and `--https-port` to pick other ports, for example when something else on that worker already uses 80/443:
 
-Mulai dari satu NGINX. Untuk dua NGINX, gunakan floating IP atau load balancer eksternal yang memilih ingress sehat dengan konfigurasi terbaru. Versi awal mendukung HTTP(S).
+```sh
+kt setup traefik --http-port 8080 --https-port 8443
+```
+
+To change the ports of a Traefik that is already installed, run the same command again with the new ports. Nothing else changes: the identity and routes are kept, the `traefik` Box gets a new revision, and the worker closes the old ports and opens the new ones. A port you leave out keeps its current value, so `kt setup traefik --https-port 8443` changes only HTTPS. To go back to the defaults, pass them explicitly: `--http-port 80 --https-port 443`.
+
+Check the result:
+
+```sh
+kt get services -b traefik        # the web and websecure Services and their host ports
+curl -I http://WORKER-ADDRESS:8080/ -H 'Host: notes.lab.example'
+```
+
+Then let the traffic through to the new ports:
+
+- **Host firewall:** the installer opens only the API port (and NodePorts with `--open-nodeports`), not the Traefik ports. With ufw on the worker running Traefik (`master-worker-node`, usually the master host):
+
+  ```sh
+  sudo ufw allow 8080/tcp comment 'Kontiner Traefik HTTP'
+  sudo ufw allow 8443/tcp comment 'Kontiner Traefik HTTPS'
+  sudo ufw delete allow 80/tcp     # the old ports, if they were opened
+  sudo ufw delete allow 443/tcp
+  ```
+
+- **Router or cloud:** forward or allow the new ports to that worker's address (a port forward on the router, a security group rule in the cloud). You can also keep public ports 80/443 and forward them to the new host ports, for example public `443` → worker `8443`, so URLs need no port number.
+
+- **Redirect to HTTPS:** for a host with `tlsRef`, Traefik redirects HTTP to `https://HOST/` without a port, that is to 443. With another HTTPS port, either forward public 443 to it as above, or use URLs with the port (`https://notes.lab.example:8443/`).
+
+Use `--print` to see the manifest with the chosen ports without applying it.
+
+### TLS
+
+`tlsRef` is the name of a Kontiner Secret in the same Box, with the keys `tls.crt` and `tls.key` (PEM). If the source is Vault, the plugin syncs that pair into the Secret store.
+
+- A host with a certificate is served over HTTPS, and HTTP for that host is redirected (301) to HTTPS.
+- A host without `tlsRef` is served over HTTP only.
+- If the Secret does not exist, the master creates it with a **self-signed** certificate (ECDSA P-256, valid one year) for every host that uses that `tlsRef`, and logs it. Browsers warn about it, so it is a placeholder: replace it with a trusted certificate by writing the Secret (`tls.crt`/`tls.key`) yourself or letting the Vault plugin sync it. Any such write replaces the generated Secret, and the master never touches it again. While the Secret is still the generated one, the master renews it 30 days before it expires and when a new host joins the `tlsRef`. Its source shows as `self-signed` in the Secret list.
+- If the Secret exists but lacks either key, the host is served with Traefik's default certificate and the master logs the reason.
+
+Hostname/path conflicts are validated at apply time.
+
+### Traffic path and isolation
+
+Boxes are isolated from each other on the instance network. The only exception is Traefik: every worker's firewall lets the Traefik instance open connections to Ingress backends (the IP:port of instances behind the Service an Ingress refers to), and only to those ports. Other backends and Services without an Ingress stay unreachable from the `traefik` Box.
+
+### Configuration acknowledgement
+
+Every route change raises a generation number. The agent on the worker running Traefik reads from Traefik's API which generation is active, then acknowledges it to the master. A Box rollout with a new Ingress is `Succeeded` once the generation that routes that Ingress is active in Traefik.
+
+## During a move
+
+A Service's address stays stable when a workload moves to another worker. The old endpoint is removed from the backends before the new instance is published; the new backend appears after readiness.
+
+## Ingress HA (optional)
+
+This version runs a single Traefik. For two Traefiks later, both read the same routes from the master, and a floating IP or an external load balancer picks a healthy one. The first version supports HTTP(S).

@@ -1,5 +1,5 @@
-// Package logrelay carries log requests from the master's API to workers and
-// their answers back. Workers only connect out to the master, never the
+// Package logrelay carries log and exec requests from the master's API to
+// workers and their answers back. Workers only connect out to the master, never the
 // other way, so a worker long-polls for the requests addressed to its node,
 // reads the logs from its own disk, and posts them back; the API caller
 // waits for that answer. Everything is in memory: a request exists only
@@ -23,6 +23,41 @@ type Request struct {
 	// SinceSeconds, when positive, drops lines older than that many seconds
 	// before the worker's current time.
 	SinceSeconds int64 `json:"sinceSeconds,omitempty"`
+	// Exec, when set, asks the worker to run a command in one instance
+	// (kt exec) instead of reading logs. Instances then names just it.
+	Exec *ExecRequest `json:"exec,omitempty"`
+	// Session, when set, announces an interactive kt exec session (-i/-t):
+	// the worker attaches to it on the master instead of replying.
+	// Instances names its instance, so a worker that predates sessions
+	// answers with logs, which tells the master it cannot run them.
+	Session *SessionRequest `json:"session,omitempty"`
+}
+
+// SessionRequest names a session waiting on the master for its worker.
+type SessionRequest struct {
+	ID string `json:"id"`
+}
+
+// ExecRequest runs Command in Instance, without a terminal or stdin.
+type ExecRequest struct {
+	Instance string   `json:"instance"`
+	Command  []string `json:"command"`
+	// TimeoutSeconds bounds the command; the worker stops it after that.
+	TimeoutSeconds int `json:"timeoutSeconds"`
+}
+
+// ExecResult is how the command ended. Output is raw bytes (base64 in
+// JSON), cut to the worker's limit.
+type ExecResult struct {
+	ExitCode int    `json:"exitCode"`
+	Stdout   []byte `json:"stdout,omitempty"`
+	Stderr   []byte `json:"stderr,omitempty"`
+	// Truncated reports that output beyond the limit was dropped.
+	Truncated bool `json:"truncated,omitempty"`
+	// TimedOut reports that the worker stopped the command at its timeout.
+	TimedOut bool `json:"timedOut,omitempty"`
+	// Error is why the command could not run at all (no such instance).
+	Error string `json:"error,omitempty"`
 }
 
 // InstanceLogs is one instance's answer: its lines in order, oldest first,
@@ -39,6 +74,9 @@ type InstanceLogs struct {
 type Reply struct {
 	ID        string         `json:"id"`
 	Instances []InstanceLogs `json:"instances"`
+	// Exec answers a Request with Exec set. A worker that predates exec
+	// leaves it empty.
+	Exec *ExecResult `json:"exec,omitempty"`
 }
 
 type call struct {
@@ -46,7 +84,7 @@ type call struct {
 	req      Request
 	taken    bool
 	answered bool
-	done     chan []InstanceLogs
+	done     chan Reply
 }
 
 // Relay matches requests to answers. The zero value is ready to use.
@@ -65,9 +103,9 @@ func (r *Relay) init() {
 
 // Ask sends req to node and waits for the answer until ctx ends. The
 // request's ID is assigned here.
-func (r *Relay) Ask(ctx context.Context, node string, req Request) ([]InstanceLogs, error) {
+func (r *Relay) Ask(ctx context.Context, node string, req Request) (Reply, error) {
 	req.ID = newID()
-	c := &call{node: node, req: req, done: make(chan []InstanceLogs, 1)}
+	c := &call{node: node, req: req, done: make(chan Reply, 1)}
 	r.mu.Lock()
 	r.init()
 	r.calls[req.ID] = c
@@ -85,7 +123,7 @@ func (r *Relay) Ask(ctx context.Context, node string, req Request) ([]InstanceLo
 	case out := <-c.done:
 		return out, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return Reply{}, ctx.Err()
 	}
 }
 
@@ -131,11 +169,14 @@ func (r *Relay) Deliver(node string, rep Reply) bool {
 		return false
 	}
 	c.answered = true
-	out := make([]InstanceLogs, 0, len(rep.Instances))
+	out := Reply{ID: rep.ID, Instances: make([]InstanceLogs, 0, len(rep.Instances))}
 	for _, il := range rep.Instances {
 		if slices.Contains(c.req.Instances, il.Instance) {
-			out = append(out, il)
+			out.Instances = append(out.Instances, il)
 		}
+	}
+	if c.req.Exec != nil {
+		out.Exec = rep.Exec
 	}
 	c.done <- out // buffered: never blocks, and only one answer is sent
 	return true

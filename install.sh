@@ -9,6 +9,9 @@
 #   --btrfs-image SIZE (master/worker)    if the worker data directory is not on
 #                      Btrfs, create a sparse Btrfs image of SIZE (e.g. 30G) at
 #                      DIR.img, add it to /etc/fstab, and mount it at DIR
+#                      (installs btrfs-progs with apt-get or dnf when missing)
+#   --no-firewall      (master/worker) leave an active ufw as it is
+#   --open-nodeports   (master/worker) also open NodePorts 30000-32767/tcp in ufw
 #   KONTINER_RELEASES_URL  a mirror laid out like GitHub Releases
 #                          (default https://github.com/savana-id/kontiner/releases)
 #
@@ -24,22 +27,37 @@ bin_dir=${KONTINER_INSTALL_DIR:-}
 releases=${KONTINER_RELEASES_URL:-https://github.com/savana-id/kontiner/releases}
 releases=${releases%/}
 mode=cli
-address= server= fingerprint= node_name= worker_dir= btrfs_image=
+address= server= fingerprint= node_name= worker_dir= btrfs_image= no_btrfs_image= advertise= credentials=
+no_firewall= open_nodeports=
 config_dir=/etc/kontiner
 unit_dir=/etc/systemd/system
 fstab=/etc/fstab
+ufw_before=/etc/ufw/before.rules
 
 die() { echo "kt install: $*" >&2; exit 1; }
 usage() {
 	cat <<'USAGE'
-Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR]
-       install.sh master --address IPv4 [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE]
-       install.sh worker --server URL --ca-sha256 SHA256 [--name NODE] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE]
+Usage: install.sh [--version vX.Y.Z] [--bin-dir DIR] [--server URL --credentials DIR]
+       install.sh master [--address IPv4] [--advertise NAMES] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE | --no-btrfs-image] [--no-firewall | --open-nodeports]
+       install.sh worker --server URL --ca-sha256 SHA256 [--name NODE] [--version vX.Y.Z] [--worker-data-dir DIR] [--btrfs-image SIZE | --no-btrfs-image] [--no-firewall | --open-nodeports]
   --version  release to install (default: latest; env KONTINER_VERSION)
   --bin-dir  CLI install directory (default: ~/.local/bin; env KONTINER_INSTALL_DIR)
-  --btrfs-image  when the worker data directory is not on Btrfs, create a sparse
-             Btrfs image of SIZE (e.g. 30G) at DIR.img, add it to /etc/fstab,
-             and mount it at DIR (for hosts without a spare disk)
+  --server, --credentials  CLI: also add and select a "master" context for the
+             API at URL with ca.crt, client.crt, client.key from DIR
+  --address  master: IPv4 that workers and clients use (default: this host's
+             private IPv4, asked for when there are several and a terminal is
+             attached; an installed master keeps its own while this host
+             still has it, and otherwise moves to the new one)
+  --advertise  master: extra DNS names or IPs for the API certificate,
+             comma-separated (e.g. kontiner.lab.example)
+  --btrfs-image  size of the Btrfs image made when the worker data directory is
+             not on Btrfs (default 30G): a sparse file at DIR.img, listed in
+             /etc/fstab and mounted at DIR
+  --no-btrfs-image  fail instead when the data directory is not on Btrfs
+  --no-firewall  leave an active ufw unchanged (default: allow the API port on
+             a master, instance DNS and forwarding on kontiner0, and IP-in-IP
+             between workers)
+  --open-nodeports  also allow Service NodePorts (30000-32767/tcp) in ufw
   first worker setup reads the token from the terminal or KONTINER_JOIN_TOKEN
 USAGE
 }
@@ -51,9 +69,14 @@ while [ $# -gt 0 ]; do
 	--server) [ $# -ge 2 ] || die "--server needs a value"; server=$2; shift 2 ;;
 	--ca-sha256) [ $# -ge 2 ] || die "--ca-sha256 needs a value"; fingerprint=$2; shift 2 ;;
 	--name) [ $# -ge 2 ] || die "--name needs a value"; node_name=$2; shift 2 ;;
+	--advertise) [ $# -ge 2 ] || die "--advertise needs a value"; advertise=$2; shift 2 ;;
+	--credentials) [ $# -ge 2 ] || die "--credentials needs a directory"; credentials=$2; shift 2 ;;
 	--worker-data-dir) [ $# -ge 2 ] || die "--worker-data-dir needs a value"; worker_dir=$2; shift 2 ;;
 	--btrfs-image) [ $# -ge 2 ] || die "--btrfs-image needs a size"; btrfs_image=$2; shift 2 ;;
 	--btrfs-image=*) btrfs_image=${1#*=}; shift ;;
+	--no-btrfs-image) no_btrfs_image=1; shift ;;
+	--no-firewall) no_firewall=1; shift ;;
+	--open-nodeports) open_nodeports=1; shift ;;
 	--version) [ $# -ge 2 ] || die "--version needs a value"; version=$2; shift 2 ;;
 	--version=*) version=${1#*=}; shift ;;
 	--bin-dir) [ $# -ge 2 ] || die "--bin-dir needs a value"; bin_dir=$2; shift 2 ;;
@@ -65,7 +88,15 @@ done
 
 case $mode in
 cli)
-	[ -z "$address$server$fingerprint$node_name$worker_dir$btrfs_image" ] || die "choose master or worker for service options"
+	[ -z "$address$advertise$fingerprint$node_name$worker_dir$btrfs_image$no_btrfs_image$no_firewall$open_nodeports" ] || die "choose master or worker for service options"
+	if [ -n "$server$credentials" ]; then
+		[ -n "$server" ] && [ -n "$credentials" ] || die "--server and --credentials go together"
+		case $server in https://*) ;; *) die "--server must be an https:// URL" ;; esac
+		for f in ca.crt client.crt client.key; do
+			[ -r "$credentials/$f" ] || die "$credentials/$f is missing or unreadable"
+		done
+		credentials=$(cd "$credentials" && pwd) || die "cannot open $credentials"
+	fi
 	bin_dir=${bin_dir:-${HOME:?HOME is not set}/.local/bin}
 	;;
 master | worker)
@@ -101,6 +132,99 @@ setting() {
 		}' "$1"
 }
 
+# RFC 1918 addresses only.
+private_ipv4() {
+	case $1 in
+	10.* | 192.168.*) return 0 ;;
+	172.*)
+		second=${1#172.}
+		second=${second%%.*}
+		[ "$second" -ge 16 ] 2>/dev/null && [ "$second" -le 31 ]
+		;;
+	*) return 1 ;;
+	esac
+}
+
+# This host's private IPv4 addresses, best first, one "ADDRESS DEVICE" per
+# line: the default route's source address when private, then private
+# addresses on physical-looking interfaces (container and VM bridges such as
+# kontiner0 and docker0 are skipped).
+private_ipv4s() {
+	command -v ip >/dev/null 2>&1 || return 0
+	{
+		ip -4 -o route get 1.1.1.1 2>/dev/null | awk '{
+			for (i = 1; i < NF; i++) { if ($i == "src") src = $(i + 1); if ($i == "dev") dev = $(i + 1) }
+			if (src != "") print src, dev
+			exit
+		}' | while read -r addr dev; do
+			if private_ipv4 "$addr"; then echo "$addr $dev"; fi
+		done
+		ip -4 -o addr show scope global 2>/dev/null | awk '{ split($4, a, "/"); print $2, a[1] }' |
+			while read -r dev addr; do
+				case $dev in kontiner* | docker* | br-* | virbr* | veth* | incusbr* | lxdbr* | cni* | flannel* | tailscale* | wg*) continue ;; esac
+				if private_ipv4 "$addr"; then echo "$addr $dev"; fi
+			done
+	} | awk '!seen[$1]++'
+}
+
+# The master address for a new install: the only or best private IPv4, or,
+# when there are several and a terminal is attached, the one the operator picks.
+choose_master_address() {
+	candidates=$(private_ipv4s)
+	[ -n "$candidates" ] || die "no private IPv4 found on this host; pass --address with the IPv4 workers reach"
+	count=$(printf '%s\n' "$candidates" | wc -l)
+	first=$(printf '%s\n' "$candidates" | awk 'NR == 1 { print $1 }')
+	if [ "$count" -eq 1 ]; then
+		address=$first
+		echo "kt install: using private IPv4 $address as the master address (pass --address to choose another)"
+		return 0
+	fi
+	if ! terminal; then
+		address=$first
+		others=$(printf '%s\n' "$candidates" | awk 'NR > 1 { printf "%s%s", sep, $1; sep = ", " }')
+		echo "kt install: using private IPv4 $address as the master address; this host also has $others (pass --address to choose another)"
+		return 0
+	fi
+	{
+		echo "kt install: this host has several private IPv4 addresses; choose the one workers and clients reach:"
+		printf '%s\n' "$candidates" | awk '{ printf "  %d) %-15s  %s%s\n", NR, $1, $2, NR == 1 ? ", default" : "" }'
+	} >&2
+	while :; do
+		printf 'Master address [1]: ' >&2
+		IFS= read -r picked </dev/tty || die "no master address chosen; pass --address"
+		picked=${picked:-1}
+		case $picked in
+		*[!0-9]*) ;;
+		*)
+			if [ "$picked" -ge 1 ] && [ "$picked" -le "$count" ]; then
+				address=$(printf '%s\n' "$candidates" | awk -v n="$picked" 'NR == n { print $1 }')
+				echo "kt install: using private IPv4 $address as the master address"
+				return 0
+			fi
+			;;
+		esac
+		echo "kt install: enter a number from 1 to $count" >&2
+	done
+}
+
+# Whether this host holds IPv4 address $1 (assumed so when ip cannot tell).
+local_ipv4() {
+	command -v ip >/dev/null 2>&1 || return 0
+	held=$(ip -4 -o addr show 2>/dev/null) || return 0
+	printf '%s\n' "$held" | awk -v want="$1" '{ for (i = 1; i < NF; i++) if ($i == "inet") { split($(i + 1), a, "/"); if (a[1] == want) found = 1 } } END { exit !found }'
+}
+
+terminal() { [ -t 2 ] && { : </dev/tty; } 2>/dev/null; }
+
+# Set KEY=VALUE in env file $1, replacing the first KEY line or appending one.
+set_setting() {
+	awk -v key="$2" -v v="$3" '
+		$0 ~ "^[[:space:]]*" key "[[:space:]]*=" { if (!done) print key "=" v; done = 1; next }
+		{ print }
+		END { if (!done) print key "=" v }' "$1" > "$work/setting.env" &&
+		install -m 0644 "$work/setting.env" "$1"
+}
+
 on_btrfs() { [ "$(stat -f -c %T "$1" 2>/dev/null)" = btrfs ]; }
 
 # Back the worker data directory with a loop-mounted Btrfs image file. Safe to
@@ -108,16 +232,24 @@ on_btrfs() { [ "$(stat -f -c %T "$1" 2>/dev/null)" = btrfs ]; }
 # directory that already holds data is never mounted over.
 provision_btrfs_image() {
 	image=$worker_dir.img
+	command -v mkfs.btrfs >/dev/null 2>&1 || install_btrfs_progs
 	for tool in stat truncate mkfs.btrfs mount; do
-		command -v "$tool" >/dev/null 2>&1 || die "$tool is required for --btrfs-image (install btrfs-progs)"
+		command -v "$tool" >/dev/null 2>&1 || die "$worker_dir is not on Btrfs and $tool is missing: install btrfs-progs, or mount Btrfs there yourself"
 	done
-	[ -z "$(ls -A "$worker_dir")" ] || die "$worker_dir is not on Btrfs and is not empty; move its contents away before using --btrfs-image"
-	existing=$(awk -v dir="$worker_dir" '$1 !~ /^#/ && $2 == dir { print $1 }' "$fstab" 2>/dev/null)
+	[ -z "$(ls -A "$worker_dir")" ] || die "$worker_dir is not on Btrfs and is not empty; move its contents away so a Btrfs image can be mounted there (or pass --no-btrfs-image)"
+	existing=
+	[ ! -f "$fstab" ] || existing=$(awk -v dir="$worker_dir" '$1 !~ /^#/ && $2 == dir { print $1 }' "$fstab")
 	[ -z "$existing" ] || [ "$existing" = "$image" ] || die "$fstab already mounts $existing at $worker_dir; mount it or remove that entry"
 	if [ -e "$image" ]; then
 		echo "kt install: reusing the Btrfs image $image"
 	else
 		echo "kt install: creating a $btrfs_image Btrfs image at $image"
+		size_k=${btrfs_image%?}
+		case $btrfs_image in *M) size_k=$((size_k * 1024)) ;; *G) size_k=$((size_k * 1048576)) ;; *T) size_k=$((size_k * 1073741824)) ;; esac
+		avail_k=$(df -Pk "${image%/*}" 2>/dev/null | awk 'NR == 2 { print $4 }')
+		if [ -n "$avail_k" ] && [ "$avail_k" -lt "$size_k" ]; then
+			echo "kt install: warning: only $((avail_k / 1048576))G free for a $btrfs_image image; it is sparse, but writes fail once the disk is full (pass --btrfs-image with a smaller size)" >&2
+		fi
 		truncate -s "$btrfs_image" "$image" || { rm -f "$image"; die "cannot create $image"; }
 		chmod 0600 "$image"
 		mkfs.btrfs -q "$image" || { rm -f "$image"; die "mkfs.btrfs failed for $image"; }
@@ -130,6 +262,66 @@ provision_btrfs_image() {
 	mount "$worker_dir" || die "cannot mount $image at $worker_dir"
 	on_btrfs "$worker_dir" || die "$worker_dir is still not on Btrfs after mounting $image"
 	echo "kt install: mounted Btrfs at $worker_dir"
+}
+
+# mkfs.btrfs (and the btrfs tool preflight checks for) come from btrfs-progs.
+install_btrfs_progs() {
+	if command -v apt-get >/dev/null 2>&1; then
+		echo "kt install: installing btrfs-progs with apt-get (needed for the Btrfs image)"
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -q btrfs-progs >/dev/null 2>&1 || {
+			DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null 2>&1 &&
+				DEBIAN_FRONTEND=noninteractive apt-get install -y -q btrfs-progs >/dev/null 2>&1
+		} || die "apt-get could not install btrfs-progs; install it, or mount Btrfs at $worker_dir yourself"
+	elif command -v dnf >/dev/null 2>&1; then
+		echo "kt install: installing btrfs-progs with dnf (needed for the Btrfs image)"
+		dnf install -y -q btrfs-progs >/dev/null 2>&1 ||
+			die "dnf could not install btrfs-progs; install it, or mount Btrfs at $worker_dir yourself"
+	fi
+	hash -r 2>/dev/null || true
+}
+
+# ufw drops DNS queries from instances to the bridge, forwarded instance
+# traffic (on hosts without Docker's DOCKER-USER accepts), and IP-in-IP
+# between workers on different subnets. Allow those, and the API port on a
+# master; Kontiner's own nftables tables still decide which instances may
+# talk to each other, so IP-in-IP is accepted here from any source.
+setup_firewall() {
+	[ -z "$no_firewall" ] || return 0
+	if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+		echo "kt install: ufw is active; allowing Kontiner traffic (pass --no-firewall to manage it yourself)"
+		[ "$mode" != master ] || ufw_rule allow "$port/tcp" comment 'Kontiner API'
+		ufw_rule allow in on kontiner0 to any port 53 comment 'Kontiner instance DNS'
+		ufw_rule route allow in on kontiner0 comment 'Kontiner instance traffic'
+		ufw_rule route allow out on kontiner0 comment 'Kontiner instance traffic'
+		[ -z "$open_nodeports" ] || ufw_rule allow 30000:32767/tcp comment 'Kontiner NodePorts'
+		ufw_ipip
+	elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+		echo "kt install: warning: firewalld is running and was left as it is; allow instance DNS (port 53 from 10.88.0.0/16), forwarding on kontiner0, IP protocol 4 from other workers${port:+, and $port/tcp for the API}" >&2
+	fi
+}
+
+ufw_rule() {
+	out=$(ufw "$@" 2>&1) || die "ufw $* failed: $out"
+	case $out in *Skipping*) ;; *) echo "kt install: ufw $*" ;; esac
+}
+
+# IP-in-IP is IP protocol 4, which the ufw command line cannot express.
+ufw_ipip() {
+	[ -f "$ufw_before" ] || die "$ufw_before is missing; pass --no-firewall to manage ufw yourself"
+	grep -Eq '^[[:space:]]*-A ufw-before-input -p (4|ipencap)( |$)' "$ufw_before" && return 0
+	awk '
+		/^\*filter/ { filter = 1 }
+		filter && /^COMMIT/ && !done {
+			print "# Kontiner: IP-in-IP (protocol 4) between workers on different subnets"
+			print "-A ufw-before-input -p 4 -j ACCEPT"
+			done = 1
+		}
+		{ print }
+		END { exit !done }' "$ufw_before" > "$work/before.rules" || die "no *filter COMMIT line in $ufw_before"
+	cp -p "$ufw_before" "$ufw_before.kontiner.bak"
+	cat "$work/before.rules" > "$ufw_before"
+	out=$(ufw reload 2>&1) || die "ufw reload failed: $out"
+	echo "kt install: added IP-in-IP to $ufw_before (previous copy: $ufw_before.kontiner.bak)"
 }
 
 safe_dir() {
@@ -172,8 +364,48 @@ read_join_token() (
 )
 
 if [ "$mode" = master ]; then
-	[ -z "$server$fingerprint$node_name" ] || die "--server, --ca-sha256, and --name are worker options"
-	ipv4 "$address" || die "master requires --address with its reachable IPv4 address"
+	[ -z "$server$fingerprint$node_name$credentials" ] || die "--server, --ca-sha256, --name, and --credentials are not master options"
+	# An installed master keeps its address, unless that address is no longer
+	# on this host (a laptop on another network): then it moves to a new one,
+	# given with --address or chosen like a new install's. A new master
+	# defaults to this host's private IPv4.
+	existing_listen=$(setting "$config_dir/master.env" KONTINER_MASTER_LISTEN)
+	old_address=${existing_listen%:*}
+	moved_from=
+	if [ -n "$old_address" ] && ! local_ipv4 "$old_address"; then
+		moved_from=$old_address
+		echo "kt install: the master address $old_address is no longer on this host" >&2
+		if [ -z "$address" ]; then
+			terminal || die "the master address $old_address is no longer on this host; pass --address with the IPv4 workers reach now"
+			choose_master_address
+		fi
+		[ "$address" != "$old_address" ] || die "--address $address is not on this host"
+		echo "kt install: moving the master from $old_address to $address"
+	fi
+	if [ -z "$address" ]; then
+		address=$old_address
+	fi
+	if [ -z "$address" ]; then
+		choose_master_address
+	fi
+	ipv4 "$address" || die "--address must be an IPv4 address"
+	case $advertise in *[!A-Za-z0-9.,-]* | ,* | *, | *,,*) die "--advertise takes comma-separated DNS names or IPs" ;; esac
+	advertise_list=$address
+	if [ -n "$moved_from" ]; then
+		# Keep the extra certificate names; the old address is dropped.
+		old_ifs=$IFS
+		IFS=,
+		for name in $(setting "$config_dir/master.env" KONTINER_MASTER_ADVERTISE); do
+			case ",$moved_from,$advertise_list," in *",$name,"*) ;; *) advertise_list=$advertise_list,$name ;; esac
+		done
+		IFS=$old_ifs
+	fi
+	old_ifs=$IFS
+	IFS=,
+	for name in $advertise; do
+		case ",$advertise_list," in *",$name,"*) ;; *) advertise_list=$advertise_list,$name ;; esac
+	done
+	IFS=$old_ifs
 	[ "$address" != 0.0.0.0 ] || die "--address must identify this master host"
 	for tool in getent useradd runuser; do command -v "$tool" >/dev/null 2>&1 || die "$tool is required for master setup"; done
 	master_dir=$(setting "$config_dir/master.env" KONTINER_MASTER_DATA_DIR)
@@ -185,6 +417,7 @@ if [ "$mode" = master ]; then
 		existing_listen=$(setting "$config_dir/master.env" KONTINER_MASTER_LISTEN)
 		case $existing_listen in
 		"$address":[0-9]*) port=${existing_listen#"$address":} ;;
+		"$moved_from":[0-9]*) port=${existing_listen#"$moved_from":} ;;
 		*) die "existing master listen setting differs; keep its address or update $config_dir/master.env first" ;;
 		esac
 		case $port in *[!0-9]*) die "unsupported master listen port in $config_dir/master.env" ;; esac
@@ -215,7 +448,10 @@ if [ "$mode" != cli ]; then
 	if [ "$mode" = master ] && [ "${worker_dir%/}" = "${master_dir%/}" ]; then
 		die "master and system worker must use separate data directories"
 	fi
-	if [ -n "$btrfs_image" ]; then
+	[ -z "$btrfs_image" ] || [ -z "$no_btrfs_image" ] || die "choose --btrfs-image or --no-btrfs-image"
+	[ -z "$no_firewall" ] || [ -z "$open_nodeports" ] || die "choose --no-firewall or --open-nodeports"
+	if [ -z "$no_btrfs_image" ]; then
+		btrfs_image=${btrfs_image:-30G}
 		printf '%s\n' "$btrfs_image" | grep -Eq '^[1-9][0-9]*[MGT]$' || die "--btrfs-image needs a size such as 512M, 30G, or 1T"
 	fi
 	if systemctl is-active --quiet "$opposite" || systemctl is-enabled --quiet "$opposite"; then
@@ -321,8 +557,10 @@ if [ "$mode" != cli ]; then
 	for unit in $units; do fetch_verified "$unit" "$work/$unit"; done
 	mkdir -p "$worker_dir"
 	if [ -n "$btrfs_image" ] && ! on_btrfs "$worker_dir"; then provision_btrfs_image; fi
+	setup_firewall
 	if ! "$tmp" worker preflight --data-dir "$worker_dir"; then
-		on_btrfs "$worker_dir" || echo "kt install: without a spare disk, rerun with --btrfs-image 30G to back $worker_dir with a Btrfs image file" >&2
+		on_btrfs "$worker_dir" || [ -z "$no_btrfs_image" ] ||
+			echo "kt install: rerun without --no-btrfs-image to back $worker_dir with a 30G Btrfs image file" >&2
 		die "worker preflight failed; resolve the findings before installing services"
 	fi
 	if [ "$mode" = worker ]; then
@@ -360,6 +598,12 @@ case ":$PATH:" in
 *) echo "kt install: add $bin_dir to PATH, e.g. echo 'export PATH=\"$bin_dir:\$PATH\"' >> ~/.profile" ;;
 esac
 
+if [ "$mode" = cli ] && [ -n "$server" ]; then
+	"$target" context add master --server "$server" --credentials "$credentials" --use >/dev/null ||
+		die "kt is installed, but adding the context failed; check --server and --credentials"
+	echo "kt install: added context master for $server (credentials in $credentials); run kt get nodes"
+fi
+
 if [ "$mode" != cli ]; then
 	mkdir -p "$config_dir" "$unit_dir"
 	for unit in $units; do install -m 0644 "$work/$unit" "$unit_dir/$unit"; done
@@ -367,13 +611,25 @@ if [ "$mode" != cli ]; then
 		worker_unit=kontiner-master-worker.service
 		getent passwd kontiner-master >/dev/null || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kontiner-master
 		if [ ! -e "$config_dir/master.env" ]; then
-			printf 'KONTINER_MASTER_LISTEN=%s:%s\nKONTINER_MASTER_ADVERTISE=%s\n' "$address" "$port" "$address" > "$work/master.env"
+			printf 'KONTINER_MASTER_LISTEN=%s:%s\nKONTINER_MASTER_ADVERTISE=%s\n' "$address" "$port" "$advertise_list" > "$work/master.env"
 			install -m 0644 "$work/master.env" "$config_dir/master.env"
+		else
+			# A new address or names: the master issues a matching certificate
+			# when it restarts.
+			[ -z "$moved_from" ] || set_setting "$config_dir/master.env" KONTINER_MASTER_LISTEN "$address:$port"
+			[ -z "$moved_from$advertise" ] || set_setting "$config_dir/master.env" KONTINER_MASTER_ADVERTISE "$advertise_list"
 		fi
+		advertise_list=$(setting "$config_dir/master.env" KONTINER_MASTER_ADVERTISE)
 		if [ ! -e "$worker_env" ]; then
 			printf '%s=%s\nKONTINER_SYSTEM_WORKER_SERVER=https://%s:%s\nKONTINER_SYSTEM_WORKER_ADVERTISE=%s\n' \
 				"$worker_key" "$worker_dir" "$address" "$port" "$address" > "$work/worker.env"
 			install -m 0644 "$work/worker.env" "$worker_env"
+		elif [ -n "$moved_from" ]; then
+			# The system worker follows the master to its new address.
+			[ "$(setting "$worker_env" KONTINER_SYSTEM_WORKER_SERVER)" != "https://$moved_from:$port" ] ||
+				set_setting "$worker_env" KONTINER_SYSTEM_WORKER_SERVER "https://$address:$port"
+			[ "$(setting "$worker_env" KONTINER_SYSTEM_WORKER_ADVERTISE)" != "$moved_from" ] ||
+				set_setting "$worker_env" KONTINER_SYSTEM_WORKER_ADVERTISE "$address"
 		fi
 	else
 		worker_unit=kontiner-worker.service
@@ -402,11 +658,39 @@ if [ "$mode" != cli ]; then
 		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" context add master \
 			--server "https://$address:$port" --credentials "$admin_dir" --use >/dev/null
 		KONTINER_CONFIG="$config_dir/admin-context.json" "$target" get nodes >/dev/null
-		if ! user_context; then
-			echo "kt install: to check nodes, run sudo env KONTINER_CONFIG=$config_dir/admin-context.json $target get nodes"
-		fi
+		kt_cmd="sudo env KONTINER_CONFIG=$config_dir/admin-context.json kt"
+		if user_context; then kt_cmd=kt; fi
 		join=$(runuser -u kontiner-master -- "$target" node token create --ttl 1h --data-dir "$master_dir")
-		printf '%s\n' "$join" | sed -n '1,2p'
+		token=$(printf '%s\n' "$join" | awk '/^enrollment token/ { print $NF; exit }')
+		ca_fp=$(printf '%s\n' "$join" | awk '/^cluster CA:/ { print $3; exit }')
+		[ -n "$token" ] && [ -n "$ca_fp" ] || die "could not create a worker enrollment token"
+		api=https://$address:$port
+		# Workers must not be newer than the master: pin this release.
+		worker_cmd="curl -fsSL --proto '=https' --proto-redir '=https' $base/install.sh | sudo env KONTINER_JOIN_TOKEN=$token sh -s -- worker --server $api --ca-sha256 $ca_fp --version $version"
+		[ -z "$moved_from" ] || echo "kt install: workers on other hosts still use https://$moved_from:$port: set \"server\" to $api in cluster.json in their data directory, then restart kontiner-worker" >&2
+		cat <<READY
+
+Kontiner master $new is ready.
+  API          $api (certificate names: $advertise_list)
+  Nodes        $kt_cmd get nodes
+  CA           $ca_fp
+
+Add a worker node: run this on the worker host. Its data goes to /var/lib/kontiner
+(a 30G Btrfs image is made there if it is not on Btrfs). The token works once,
+for 1 hour.
+
+  $worker_cmd
+
+  More workers: sudo -u kontiner-master kt node token create --ttl 1h --data-dir $master_dir
+  then run the same command with the new token. Add --name NODE to pick a node name
+  (default: the worker's hostname).
+
+Use kt from another machine: create credentials here, copy the directory there,
+then install the CLI with them:
+
+  sudo kt master user create NAME --role operator --data-dir $master_dir --out ./NAME && sudo chown -R "\$USER" ./NAME
+  curl -fsSL --proto '=https' --proto-redir '=https' $base/install.sh | sh -s -- --version $version --server $api --credentials ./NAME
+READY
 	else
 		systemctl is-active --quiet kontiner-worker.service || die "worker did not start; check journalctl -u kontiner-worker"
 	fi

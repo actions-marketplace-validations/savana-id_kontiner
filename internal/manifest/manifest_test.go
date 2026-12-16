@@ -82,6 +82,8 @@ func TestRejections(t *testing.T) {
 		{"relative mount", box(m+"    - {kind: Volume, name: data}\n") + strings.Replace(workload("web", "  volumes: [{name: data, mountPath: ../etc}]\n"), "replicas: 2", "replicas: 1", 1), "absolute path"},
 		{"secret ref", box(m) + workload("web", "  secrets: [{ref: '../x', mountPath: /run/secrets/x}]\n"), "Box-local name"},
 		{"hpa stateful", box(m+"    - {kind: Volume, name: data}\n") + strings.Replace(workload("web", "  volumes: [{name: data, mountPath: /data}]\n  scaling: {mode: horizontal, minReplicas: 1, maxReplicas: 3, targetCPUUtilization: 0.6}\n"), "replicas: 2", "replicas: 1", 1), "stateless"},
+		{"hpa without cpu request", box(m) + strings.Replace(workload("web", "  scaling: {mode: horizontal, minReplicas: 1, maxReplicas: 3, targetCPUUtilization: 0.6}\n"), "cpu: 100m, ", "", 1), "needs resources.requests.cpu"},
+		{"bounds without cpu request", box(m) + strings.Replace(workload("web", "  scaling: {maxReplicas: 3}\n"), "cpu: 100m, ", "", 1), "needs resources.requests.cpu"},
 		{"hpa fields in manual", box(m) + workload("web", "  scaling: {mode: manual, maxReplicas: 3}\n"), "apply only to scaling mode horizontal"},
 		{"bad mode", box(m) + workload("web", "  scaling: {mode: auto}\n"), "scaling.mode"},
 		{"service ref", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: other, protocol: http, port: 80, targetPort: 8080}\n", `workload "other" is not in this Box`},
@@ -175,5 +177,29 @@ func TestCronJob(t *testing.T) {
 		{"not member", box("    - {kind: Workload, name: web}\n") + workload("web", "") + cronJob("backup", ""), "CronJob/backup has a document but is not a member"},
 	} {
 		expectProblem(t, c.name, c.doc, c.want)
+	}
+}
+
+func TestAutoscaleDefaults(t *testing.T) {
+	cpu := Resources{Requests: ResourceList{CPU: "100m"}}
+	for _, c := range []struct {
+		name string
+		spec WorkloadSpec
+		ok   bool
+		want Scaling
+	}{
+		{"default", WorkloadSpec{Replicas: 1, Resources: cpu}, true, Scaling{"horizontal", 1, 2, 0.7}},
+		{"replicas above default max", WorkloadSpec{Replicas: 3, Resources: cpu}, true, Scaling{"horizontal", 1, 3, 0.7}},
+		{"bounds only", WorkloadSpec{Replicas: 1, Resources: cpu, Scaling: Scaling{MaxReplicas: 5}}, true, Scaling{"horizontal", 1, 5, 0.7}},
+		{"min above default max", WorkloadSpec{Replicas: 1, Resources: cpu, Scaling: Scaling{Mode: "horizontal", MinReplicas: 4}}, true, Scaling{"horizontal", 4, 4, 0.7}},
+		{"manual", WorkloadSpec{Replicas: 1, Resources: cpu, Scaling: Scaling{Mode: "manual"}}, false, Scaling{Mode: "manual"}},
+		{"volumes", WorkloadSpec{Replicas: 1, Resources: cpu, Volumes: []VolumeMount{{Name: "d", MountPath: "/d"}}}, false, Scaling{}},
+		{"no cpu request", WorkloadSpec{Replicas: 1}, false, Scaling{}},
+		{"stopped", WorkloadSpec{Replicas: 0, Resources: cpu}, false, Scaling{}},
+	} {
+		got, ok := c.spec.Autoscale()
+		if ok != c.ok || got != c.want {
+			t.Errorf("%s: %+v %v, want %+v %v", c.name, got, ok, c.want, c.ok)
+		}
 	}
 }

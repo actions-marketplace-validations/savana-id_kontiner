@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,10 @@ type BoxRecord struct {
 	Digest    string          `json:"digest"` // sha256 of the canonical bundle
 	Bundle    manifest.Bundle `json:"bundle"`
 	UpdatedAt time.Time       `json:"updatedAt"`
+	// DeclaredReplicas is, per workload, the replicas of the manifest last
+	// applied (not of a patch): a horizontally scaled workload keeps its
+	// scaled count while this stays the same.
+	DeclaredReplicas map[string]int `json:"declaredReplicas,omitempty"`
 }
 
 // OpApplyBox is the operation type of a Box apply.
@@ -82,7 +87,21 @@ type ApplyResult struct {
 // the same key finishes the recording, and the controller fails an unbound
 // operation after UnboundGrace. An orphan history entry is never reused: the
 // next revision number is above every recorded one.
+//
+// A workload in scaling mode horizontal keeps the replica count of the
+// current revision (bounded by the new min/max) when it was already
+// horizontal there: the autoscaler owns that count, so applying the
+// manifest again does not undo its last decision.
 func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (ApplyResult, error) {
+	return m.applyBox(b, idempotencyKey, caller, true)
+}
+
+// applyBox is ApplyBox; keepScaled false records b's replica counts as
+// given (PatchWorkload: the patch says what it changes).
+func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, keepScaled bool) (ApplyResult, error) {
+	if err := m.CheckObjects(b); err != nil {
+		return ApplyResult{}, err
+	}
 	sum, _, err := digest(b)
 	if err != nil {
 		return ApplyResult{}, err
@@ -98,7 +117,7 @@ func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (Ap
 		return ApplyResult{Operation: op, Box: rec}, err
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := m.recordApply(op, b, sum)
+		res, err := m.recordApply(op, b, sum, keepScaled)
 		if errors.Is(err, store.ErrConflict) && attempt < 3 {
 			continue // a concurrent retry of this same request moved first
 		}
@@ -110,7 +129,9 @@ func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (Ap
 	}
 }
 
-func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum string) (ApplyResult, error) {
+// sum, the digest of b as requested, fingerprints the operation; the
+// revision records the digest of what is stored.
+func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum string, keepScaled bool) (ApplyResult, error) {
 	rec, rev, err := m.getBox(b.Box)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -118,19 +139,40 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 	case err != nil:
 		return ApplyResult{}, err
 	}
-	changed := rec.Digest != sum
+	declared := rec.DeclaredReplicas
+	if keepScaled {
+		declared = declaredReplicas(b.WithoutAgents())
+		if kept := keepScaledReplicas(rec, b); kept != nil {
+			b = kept
+		}
+	}
+	// The agents of the plugins whose kinds the Box uses, as registered now.
+	if b, err = m.withAgents(b); err != nil {
+		return ApplyResult{}, err
+	}
+	if sum, _, err = digest(b); err != nil {
+		return ApplyResult{}, err
+	}
+	// A new declared count is recorded too, so the next apply compares
+	// with it.
+	changed := rec.Digest != sum || !maps.Equal(rec.DeclaredReplicas, declared)
 	msg := fmt.Sprintf("no changes; converging to revision %d", rec.Revision)
 	if changed {
 		top, err := m.highestRevision(b.Box)
 		if err != nil {
 			return ApplyResult{}, err
 		}
+		old := rec.Bundle
 		rec.Revision = max(rec.Revision, top) + 1
-		rec.Digest, rec.Bundle, rec.UpdatedAt = sum, *b, time.Now().UTC()
+		rec.Digest, rec.Bundle, rec.UpdatedAt, rec.DeclaredReplicas = sum, *b, time.Now().UTC(), declared
 		if err := m.recordRevision(rec, rev); err != nil {
 			return ApplyResult{}, err
 		}
 		msg = fmt.Sprintf("recorded revision %d", rec.Revision)
+		// The revision is recorded: a failure here only delays watchers
+		// until their next deadline, when they get the full list anyway.
+		_ = m.dropRemovedStatuses(rec.Name, &old, b)
+		_ = m.objectsChanged(objectKinds(&old, b))
 	}
 	if op, err = m.Operations.SetRef(op.ID, revRef(rec.Name, rec.Revision)); err != nil {
 		return ApplyResult{}, err

@@ -3,6 +3,7 @@ package podnet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os/exec"
@@ -21,6 +22,15 @@ const ProxyMark = 0x4b4e
 // routeProto tags the routes to other workers' subnets, so stale ones can
 // be found and removed without touching anyone else's routes.
 const routeProto = "201"
+
+// Tunnel is the kernel's IP-in-IP device (from the ipip module). A worker
+// on this host's own network is reached directly; one behind a router is
+// reached by wrapping instance packets in IP-in-IP to its address, since
+// the routers between them know nothing of the instance range.
+const Tunnel = "tunl0"
+
+// TunnelMTU leaves room for the 20-byte outer header on a 1500-byte link.
+const TunnelMTU = 1480
 
 // Runner runs a host command (ip, nft, nsenter); stdin may be nil.
 type Runner interface {
@@ -51,6 +61,7 @@ type Firewall struct {
 	Subnet      string              // this worker's
 	Peers       []string            // other workers' addresses
 	Boxes       map[string][]string // Box -> its instances' addresses, cluster-wide
+	Ingress     *IngressAccess      // the ingress controller's way to the backends
 }
 
 // key identifies a firewall, so an unchanged one is not reloaded.
@@ -62,7 +73,11 @@ func (f Firewall) key() string { return Ruleset(f) }
 //   - an instance reaches only instances of its own Box: on this worker
 //     (the bridge table filters frames between bridge ports) and on others
 //     (the inet table filters routed packets);
-//   - other workers reach this worker's instances (NodePort proxy hops);
+//   - the ingress controller's instances reach the Ingress backends, on
+//     their ports only (and the backends answer them);
+//   - other workers reach this worker's instances (NodePort proxy hops),
+//     directly or through the IP-in-IP tunnel, which accepts packets only
+//     from them;
 //   - instances reach other networks through masquerade;
 //   - nothing else opens connections to instances: not this host (except
 //     the marked NodePort proxy), not other networks.
@@ -84,6 +99,23 @@ func Ruleset(f Firewall) string {
 		fmt.Fprintf(&sets, "\tset box%d {\n\t\ttype ipv4_addr\n\t\tcomment \"box %s\"\n\t\telements = { %s }\n\t}\n", i, b, strings.Join(ips, ", "))
 		fmt.Fprintf(&sameBox, "\t\tip saddr @box%d ip daddr @box%d accept\n", i, i)
 	}
+	if in := f.Ingress; in != nil && len(in.Sources) > 0 && len(in.Backends) > 0 {
+		src := slices.Compact(slices.Sorted(slices.Values(in.Sources)))
+		var dst []string
+		for _, ep := range in.Backends {
+			if ap, err := netip.ParseAddrPort(ep); err == nil {
+				dst = append(dst, fmt.Sprintf("%s . %d", ap.Addr(), ap.Port()))
+			}
+		}
+		sort.Strings(dst)
+		dst = slices.Compact(dst)
+		if len(dst) > 0 {
+			fmt.Fprintf(&sets, "\tset ingress_src {\n\t\ttype ipv4_addr\n\t\tcomment \"ingress controller\"\n\t\telements = { %s }\n\t}\n", strings.Join(src, ", "))
+			fmt.Fprintf(&sets, "\tset ingress_dst {\n\t\ttype ipv4_addr . inet_service\n\t\tcomment \"ingress backends\"\n\t\telements = { %s }\n\t}\n", strings.Join(dst, ", "))
+			sameBox.WriteString("\t\tip saddr @ingress_src ip daddr . tcp dport @ingress_dst accept\n")
+			sameBox.WriteString("\t\tip saddr . tcp sport @ingress_dst ip daddr @ingress_src accept\n")
+		}
+	}
 	elements := ""
 	if len(peers) > 0 {
 		elements = "\n\t\telements = { " + strings.Join(peers, ", ") + " }"
@@ -95,8 +127,14 @@ table inet kontiner {
 	set peers {
 		type ipv4_addr%[4]s
 	}
-%[5]s	chain forward {
+%[5]s	chain input {
+		type filter hook input priority filter; policy accept;
+		meta l4proto 4 ip saddr != @peers drop # IP-in-IP (not "ipip": that name is protocol 94)
+	}
+	chain forward {
 		type filter hook forward priority filter; policy accept;
+		oifname "%[7]s" tcp flags syn tcp option maxseg size set rt mtu
+		iifname "%[7]s" ip saddr != %[1]s drop
 		ip daddr %[1]s ct state established,related accept
 		ip saddr @peers ip daddr %[2]s accept
 %[6]s		ip daddr %[1]s drop
@@ -122,7 +160,7 @@ table bridge kontiner {
 %[6]s		ip saddr %[1]s ip daddr %[1]s drop
 	}
 }
-`, c, f.Subnet, ProxyMark, elements, sets.String(), sameBox.String())
+`, c, f.Subnet, ProxyMark, elements, sets.String(), sameBox.String(), Tunnel)
 }
 
 // applyHost brings the bridge and routes in line with p.
@@ -144,10 +182,8 @@ func applyHost(ctx context.Context, r Runner, p Plan) error {
 	for _, peer := range p.Peers {
 		want[peer.Subnet] = peer.Address
 	}
-	if err := syncRoutes(ctx, r, want); err != nil {
-		return err
-	}
-	return allowThroughDocker(ctx, r, p.ClusterCIDR)
+	routeErr := syncRoutes(ctx, r, want)
+	return errors.Join(routeErr, allowThroughDocker(ctx, r, p.ClusterCIDR))
 }
 
 // applyFirewall loads f, replacing the kontiner tables.
@@ -177,27 +213,63 @@ func allowThroughDocker(ctx context.Context, r Runner, clusterCIDR string) error
 	return nil
 }
 
+// route is how a peer worker's subnet is reached: via its address, on
+// the local network or (tunnel) through the IP-in-IP device.
+type route struct {
+	via    string
+	tunnel bool
+}
+
 // syncRoutes routes each peer subnet via its worker and removes the routes
-// this agent added for subnets no longer in the plan.
-func syncRoutes(ctx context.Context, r Runner, want map[string]string) error {
+// this agent added for subnets no longer in the plan. A worker on a
+// directly connected network gets a plain route; one behind a router gets
+// a route through the tunnel. A peer that cannot be routed does not keep
+// the others from being routed: every failure is returned together.
+func syncRoutes(ctx context.Context, r Runner, peers map[string]string) error {
+	var errs []error
+	want := map[string]route{}
+	tunnel := false
+	for subnet, addr := range peers {
+		onLink, err := directlyConnected(ctx, r, addr)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("route to worker %s: %w", addr, err))
+			continue
+		}
+		want[subnet] = route{via: addr, tunnel: !onLink}
+		tunnel = tunnel || !onLink
+	}
+	if tunnel {
+		if err := ensureTunnel(ctx, r); err != nil {
+			// Without the device no tunnel route can be added.
+			errs = append(errs, err)
+			for s, rt := range want {
+				if rt.tunnel {
+					delete(want, s)
+				}
+			}
+		}
+	}
 	out, err := r.Run(ctx, "", "ip", "-j", "route", "show", "proto", routeProto)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	var have []struct {
 		Dst     string `json:"dst"`
 		Gateway string `json:"gateway"`
+		Dev     string `json:"dev"`
 	}
 	if len(strings.TrimSpace(string(out))) > 0 {
 		if err := json.Unmarshal(out, &have); err != nil {
-			return fmt.Errorf("read routes: %w", err)
+			return errors.Join(append(errs, fmt.Errorf("read routes: %w", err))...)
 		}
 	}
 	for _, rt := range have {
-		if gw, ok := want[rt.Dst]; !ok || gw != rt.Gateway {
-			if _, err := r.Run(ctx, "", "ip", "route", "del", rt.Dst, "proto", routeProto); err != nil {
-				return err
-			}
+		w, ok := want[rt.Dst]
+		if ok && w.via == rt.Gateway && w.tunnel == (rt.Dev == Tunnel) {
+			continue
+		}
+		if _, err := r.Run(ctx, "", "ip", "route", "del", rt.Dst, "proto", routeProto); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	subnets := make([]string, 0, len(want))
@@ -206,9 +278,44 @@ func syncRoutes(ctx context.Context, r Runner, want map[string]string) error {
 	}
 	sort.Strings(subnets)
 	for _, s := range subnets {
-		if _, err := r.Run(ctx, "", "ip", "route", "replace", s, "via", want[s], "proto", routeProto); err != nil {
-			return err
+		args := []string{"route", "replace", s, "via", want[s].via}
+		if want[s].tunnel {
+			args = append(args, "dev", Tunnel, "onlink")
 		}
+		if _, err := r.Run(ctx, "", "ip", append(args, "proto", routeProto)...); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// directlyConnected reports whether addr is on one of this host's networks
+// (the kernel's route to it has no gateway).
+func directlyConnected(ctx context.Context, r Runner, addr string) (bool, error) {
+	out, err := r.Run(ctx, "", "ip", "-j", "route", "get", addr)
+	if err != nil {
+		return false, err
+	}
+	var rts []struct {
+		Gateway string `json:"gateway"`
+		Dev     string `json:"dev"`
+	}
+	if err := json.Unmarshal(out, &rts); err != nil || len(rts) == 0 {
+		return false, fmt.Errorf("no route to %s", addr)
+	}
+	return rts[0].Gateway == "", nil
+}
+
+// ensureTunnel brings up the IP-in-IP device, loading the ipip module the
+// first time.
+func ensureTunnel(ctx context.Context, r Runner) error {
+	if _, err := r.Run(ctx, "", "ip", "link", "show", Tunnel); err != nil {
+		if _, merr := r.Run(ctx, "", "modprobe", "ipip"); merr != nil {
+			return fmt.Errorf("IP-in-IP tunnel to workers on other networks: %w", merr)
+		}
+	}
+	if _, err := r.Run(ctx, "", "ip", "link", "set", Tunnel, "mtu", fmt.Sprint(TunnelMTU), "up"); err != nil {
+		return fmt.Errorf("IP-in-IP tunnel to workers on other networks: %w", err)
 	}
 	return nil
 }

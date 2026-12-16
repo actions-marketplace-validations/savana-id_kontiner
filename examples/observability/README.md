@@ -1,16 +1,16 @@
-# Box observability
+# Observability Box
 
-Contoh ini menyiapkan Prometheus dan Grafana sebagai satu Box dengan dua volume
-Btrfs bernama. Loki disediakan oleh Box terpisah. Manifest mengikuti
-[rancangan Box](../../docs/deploy-box.md). Deployment melalui `kt apply`
-menunggu API dan rekonsiliasi Box.
+This example sets up Prometheus and Grafana as one Box with two named Btrfs
+volumes. Loki is provided by a separate Box. The manifest follows the
+[Box design](../../docs/deploy-box.md). Deploying through `kt apply` waits on
+the API and Box reconciliation.
 
-## Build dan konfigurasi
+## Build and configuration
 
-Dari direktori ini, build kedua image. Ganti `registry.lab.example` dengan
-registry privat yang dapat diakses worker. Untuk rilis, gunakan
-`--build-arg BASE_IMAGE=repository@sha256:...` untuk mematok digest image dasar,
-lalu catat digest hasil build untuk deployment.
+From this directory, build both images. Replace `registry.lab.example` with a
+private registry the workers can reach. For a release, use
+`--build-arg BASE_IMAGE=repository@sha256:...` to pin the base image digest,
+then record the digest of the built image for deployment.
 
 ```sh
 docker build -f Containerfile.prometheus -t registry.lab.example/observability/prometheus:1 .
@@ -19,39 +19,41 @@ docker push registry.lab.example/observability/prometheus:1
 docker push registry.lab.example/observability/grafana:1
 ```
 
-- Buat `prometheus-data` dan `grafana-data` sebagai dua volume independen dengan
-  akses tulis untuk UID/GID masing-masing image. Kontiner memasangnya ke
-  `/prometheus` dan `/var/lib/grafana`.
-- Simpan admin awal Grafana di Vault dengan referensi `kv/observability/grafana`.
-  Renderer harus menghasilkan file `/run/secrets/grafana/admin_password` yang
-  dapat dibaca UID Grafana. Password awal hanya digunakan ketika database
-  Grafana dibuat. Untuk volume lama, gunakan mekanisme rotasi Grafana.
-- Provisioning memberi Grafana datasource `kontiner-prometheus` dan
-  `kontiner-loki`, dengan Prometheus sebagai default. URL memakai DNS Service
-  privat. Jika alamat lab berbeda, override `KONTINER_PROMETHEUS_URL` dan
-  `KONTINER_LOKI_URL` di lingkungan Grafana.
-- Konfigurasi Prometheus memulai scrape terhadap dirinya sendiri. Aktifkan
-  blok `http_sd_configs` di `prometheus.yml` setelah API master melayani
-  discovery. Siapkan file CA dan sertifikat client sebagai secret runtime
-  sesuai policy deployment, dan sesuaikan skema serta kredensial scrape dalam
-  jaringan privat. Rebuild image dengan konfigurasi lab. Endpoint Prometheus
-  dan Grafana pada contoh hanya diakses melalui Service privat.
+- Create `prometheus-data` and `grafana-data` as two independent volumes,
+  writable by each image's UID/GID. Kontiner mounts them at `/prometheus` and
+  `/var/lib/grafana`.
+- Store Grafana's initial admin in Vault under the reference
+  `kv/observability/grafana`. The renderer must produce the file
+  `/run/secrets/grafana/admin_password`, readable by the Grafana UID. The
+  initial password is only used when the Grafana database is created. For an
+  existing volume, use Grafana's rotation mechanism.
+- Provisioning gives Grafana the datasources `kontiner-prometheus` and
+  `kontiner-loki`, with Prometheus as the default. The URLs use private Service
+  DNS. If the lab's addresses differ, override `KONTINER_PROMETHEUS_URL` and
+  `KONTINER_LOKI_URL` in Grafana's environment.
+- The Prometheus configuration starts by scraping itself. Enable the
+  `http_sd_configs` block in `prometheus.yml` once the master API serves
+  discovery. Provide the CA file and client certificate as runtime secrets per
+  the deployment's policy, and adjust the scrape scheme and credentials within
+  the private network. Rebuild the image with the lab configuration. The
+  Prometheus and Grafana endpoints in the example are only reached through
+  private Services.
 
-- Base `grafana/grafana:*-slim` tidak membawa plugin datasource Prometheus dan
-  Loki dan akan mengunduhnya dari grafana.com setiap start ke volume data.
-  `Containerfile.grafana` memasang keduanya saat build ke
-  `/usr/share/grafana/plugins-kontiner` (di image, bukan volume) dan mematikan
-  instalasi runtime (`GF_PLUGINS_PREINSTALL_DISABLED=true`), jadi Grafana bisa
-  boot dari volume kosong tanpa akses internet. Build tetap membutuhkan akses ke
-  grafana.com; untuk rilis, patok versi dengan
+- The `grafana/grafana:*-slim` base does not ship the Prometheus and Loki
+  datasource plugins and would download them from grafana.com into the data
+  volume on every start. `Containerfile.grafana` installs both at build time
+  into `/usr/share/grafana/plugins-kontiner` (in the image, not the volume) and
+  turns off runtime installation (`GF_PLUGINS_PREINSTALL_DISABLED=true`), so
+  Grafana can boot from an empty volume without internet access. The build
+  still needs access to grafana.com; for a release, pin the versions with
   `--build-arg PROMETHEUS_PLUGIN_VERSION=... --build-arg LOKI_PLUGIN_VERSION=...`.
-- Image Grafana juga mem-provision dashboard bawaan Kontiner (`dashboards.yml`
-  dan `dashboards/`) ke folder Kontiner. File JSON dihasilkan dari
-  `internal/dashboards`; setelah mengubah definisi, jalankan
-  `go test ./internal/dashboards -update` sebelum build. Lihat
-  [dashboard Grafana](../../docs/observability.md#dashboard-grafana).
+- The Grafana image also provisions Kontiner's built-in dashboards
+  (`dashboards.yml` and `dashboards/`) into the Kontiner folder. The JSON files
+  are generated from `internal/dashboards`; after changing a definition, run
+  `go test ./internal/dashboards -update` before building. See
+  [Grafana dashboards](../../docs/observability.md#grafana-dashboards).
 
-Cek sintaks scrape sebelum push:
+Check the scrape syntax before pushing:
 
 ```sh
 docker run --rm --entrypoint /bin/promtool \
@@ -59,19 +61,20 @@ docker run --rm --entrypoint /bin/promtool \
   check config /etc/prometheus/prometheus.yml
 ```
 
-## Retensi dan pemulihan
+## Retention and recovery
 
-Prometheus menyimpan TSDB selama 15 hari atau sampai batas ukuran retensi
-5 GB terpicu. Sisakan ruang tambahan untuk WAL dan compaction. Retensi Grafana
-dan Loki terpisah. Volume Grafana menyimpan SQLite dan state Grafana, sedangkan
-sampel metrik dan log tetap mengikuti retensi datasource masing-masing.
-[Retensi penyimpanan Prometheus](https://prometheus.io/docs/prometheus/latest/storage/) · [Provisioning Grafana](https://grafana.com/docs/grafana/latest/administration/provisioning/)
+Prometheus keeps its TSDB for 15 days or until the 5 GB size retention limit
+is hit. Leave extra room for the WAL and compaction. Grafana and Loki retention
+are separate. The Grafana volume stores SQLite and Grafana state, while metric
+samples and logs follow each datasource's own retention.
+[Prometheus storage retention](https://prometheus.io/docs/prometheus/latest/storage/) · [Grafana provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/)
 
-Untuk mulai dari kosong, siapkan dua volume baru, secret admin, dan DNS Service.
-Setelah kedua workload ready, cek query `up{job="prometheus"}` melalui Grafana
-dan cari satu log yang telah dikirim ke Loki. Untuk uji restart, buat ulang
-instance dengan volume lama dan ulangi query untuk timestamp sebelum restart.
-Pastikan state Grafana masih ada. Untuk pemulihan dari backup, hentikan writer
-sebelum mengambil snapshot yang konsisten, pulihkan ke volume baru, verifikasi
-data, lalu pasang volume hasil restore. Mulai dengan volume kosong akan
-menginisialisasi penyimpanan baru dan provisioning datasource dari image.
+To start from scratch, prepare two new volumes, the admin secret, and Service
+DNS. Once both workloads are ready, check the query `up{job="prometheus"}`
+through Grafana and look for one log line that was shipped to Loki. To test a
+restart, recreate the instances with the old volumes and repeat the query for a
+timestamp before the restart. Make sure the Grafana state is still there. To
+recover from a backup, stop the writers before taking a consistent snapshot,
+restore it to a new volume, verify the data, then mount the restored volume.
+Starting with empty volumes initializes new storage and datasource
+provisioning from the image.

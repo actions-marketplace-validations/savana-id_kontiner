@@ -29,6 +29,11 @@ type Controller struct {
 	Interval time.Duration
 	// Resync queues every open Box this often (default 15 Intervals).
 	Resync time.Duration
+	// ScaleInterval paces the horizontal autoscaler (default 15s).
+	ScaleInterval time.Duration
+	// AgentInterval paces bringing plugin agents in line with the
+	// registered plugins (default 5s).
+	AgentInterval time.Duration
 	// Log receives errors, each distinct message once in a row.
 	Log io.Writer
 	// Now is the clock (tests).
@@ -56,6 +61,12 @@ func (c *Controller) Run(ctx context.Context) {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
+	if c.ScaleInterval <= 0 {
+		c.ScaleInterval = 15 * time.Second
+	}
+	if c.AgentInterval <= 0 {
+		c.AgentInterval = 5 * time.Second
+	}
 	c.q, c.lastLog = newQueue(), map[string]string{}
 	kick := c.q.Add
 	c.M.kick.Store(&kick)
@@ -71,7 +82,7 @@ func (c *Controller) Run(ctx context.Context) {
 
 	tick := time.NewTicker(c.Interval)
 	defer tick.Stop()
-	lastResync := c.Now()
+	lastResync, lastScale, lastAgents := c.Now(), c.Now(), time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -85,6 +96,14 @@ func (c *Controller) Run(ctx context.Context) {
 			err = cerr
 		}
 		c.report("cluster", err)
+		if now.Sub(lastScale) >= c.ScaleInterval {
+			c.report("autoscale", c.M.ScaleWorkloads(now))
+			lastScale = now
+		}
+		if now.Sub(lastAgents) >= c.AgentInterval {
+			c.report("plugin agents", c.M.SyncAgents())
+			lastAgents = now
+		}
 		if now.Sub(lastResync) >= c.Resync {
 			c.resync()
 			lastResync = now

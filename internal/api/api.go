@@ -27,9 +27,14 @@
 //	PATCH /api/v1/boxes/{name}/workloads/{workload} operator, deployer  merge-patch a workload spec (new revision)
 //	GET  /api/v1/ingress/config            worker (ingress agent)     routes + generation
 //	POST /api/v1/ingress/ack               worker (ingress agent)     generation applied
+//	GET  /api/v1/ingress/traefik           ingress, operator          the routes as Traefik dynamic config
+//	POST /api/v1/ingress/credentials       operator                   ingress identity for Traefik
 //	GET  /api/v1/logs?box=|workload=|instance= operator, deployer  recent logs, read from the workers
 //	GET  /api/v1/nodes/{name}/log-requests worker (own node)       long poll for log requests
 //	POST /api/v1/nodes/{name}/log-replies  worker (own node)       answer a log request
+//	POST /api/v1/exec                      operator                   run a command in an instance (kt exec)
+//	POST /api/v1/exec/session              operator                   interactive kt exec -i/-t (streams both ways)
+//	POST /api/v1/nodes/{name}/exec-sessions/{id} worker (own node)  join an interactive exec session
 //	POST /api/v1/monitoring/credentials    operator                   monitoring identity for Prometheus
 //	GET  /metrics, /api/v1/metrics/targets operator, monitoring
 //
@@ -81,7 +86,8 @@ type Server struct {
 	Targets []metrics.Target // operator-configured scrape targets
 	Now     func() time.Time
 
-	logs logrelay.Relay // log requests waiting for workers (kt logs)
+	logs     logrelay.Relay // log requests waiting for workers (kt logs)
+	sessions sessions       // interactive kt exec sessions
 }
 
 func (s *Server) now() time.Time {
@@ -140,6 +146,9 @@ func (s *Server) Handler() (http.Handler, error) {
 	s.resourceRoutes(mux)
 	s.secretRoutes(mux)
 	s.logRoutes(mux)
+	s.execRoutes(mux)
+	s.kindRoutes(mux)
+	s.sessionRoutes(mux)
 	mux.HandleFunc("POST /api/v1/monitoring/credentials", s.require(s.monitoringCredentials, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}", s.requireID(s.getBox, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}", s.requireID(s.deleteBox, ca.RoleOperator))
@@ -147,6 +156,8 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("PATCH /api/v1/boxes/{name}/workloads/{workload}", s.requireID(s.patchWorkload, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/ingress/config", s.require(s.ingressConfig, ca.RoleWorker))
 	mux.HandleFunc("POST /api/v1/ingress/ack", s.require(s.ingressAck, ca.RoleWorker))
+	mux.HandleFunc("GET /api/v1/ingress/traefik", s.require(s.traefikConfig, ca.RoleIngress, ca.RoleOperator))
+	mux.HandleFunc("POST /api/v1/ingress/credentials", s.require(s.ingressCredentials, ca.RoleOperator))
 	scrape := s.require(metricsHandler.ServeHTTP, ca.RoleOperator, ca.RoleMonitoring)
 	mux.HandleFunc("GET /metrics", scrape)
 	mux.HandleFunc("GET /api/v1/metrics/targets", scrape)

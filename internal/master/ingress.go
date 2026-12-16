@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -104,7 +105,11 @@ func (m *Master) buildRoutes() ([]IngressRoute, error) {
 					continue
 				}
 				if port := portOf(rec.Name, a.RevisionNum, in.Spec.Service); port > 0 {
-					r.Backends = append(r.Backends, Backend{endpointAddr(nodes[a.Node], port), a.InstanceID, a.RevisionNum})
+					addr := endpointAddr(nodes[a.Node], port)
+					if ip := instanceIP(a, nodes); ip != "" {
+						addr = net.JoinHostPort(ip, strconv.Itoa(port)) // on the instance network
+					}
+					r.Backends = append(r.Backends, Backend{addr, a.InstanceID, a.RevisionNum})
 				}
 			}
 			sort.Slice(r.Backends, func(i, j int) bool { return r.Backends[i].Address < r.Backends[j].Address })
@@ -253,4 +258,69 @@ func (m *Master) ingressStatus(rec BoxRecord, in manifest.Named[manifest.Ingress
 	}
 	mem.Phase, mem.Reason = string(operation.Succeeded), fmt.Sprintf("routed; generation %d applied", acked)
 	return mem
+}
+
+// TLSPair is the certificate and key of one Ingress host.
+type TLSPair struct {
+	Host string
+	Cert []byte
+	Key  []byte
+}
+
+// TLS secret keys: a Secret named by an Ingress's tlsRef holds both.
+const (
+	TLSCertKey = "tls.crt"
+	TLSKeyKey  = "tls.key"
+)
+
+// IngressTLS returns the certificate of every routed host whose tlsRef
+// Secret holds tls.crt and tls.key, and a note for each that does not (the
+// host is then served with the controller's default certificate). A tlsRef
+// Secret that does not exist is created first with a self-signed
+// certificate for its hosts.
+func (m *Master) IngressTLS(routes []IngressRoute) ([]TLSPair, []string) {
+	var out []TLSPair
+	var notes []string
+	type ref struct{ box, name string }
+	hosts := map[ref][]string{}
+	var refs []ref
+	for _, r := range routes {
+		if r.TLSRef == "" || !manifest.ValidName(r.TLSRef) {
+			continue
+		}
+		k := ref{r.Box, r.TLSRef}
+		if _, ok := hosts[k]; !ok {
+			refs = append(refs, k)
+		}
+		if !slices.Contains(hosts[k], r.Host) {
+			hosts[k] = append(hosts[k], r.Host)
+		}
+	}
+	for _, k := range refs {
+		if err := m.ensureIngressCert(k.box, k.name, hosts[k]); err != nil {
+			notes = append(notes, fmt.Sprintf("%s: generating Secret %s: %v", k.box, k.name, err))
+		}
+	}
+	seen := map[string]bool{}
+	for _, r := range routes {
+		if r.TLSRef == "" || seen[r.Host] {
+			continue
+		}
+		seen[r.Host] = true
+		if !manifest.ValidName(r.TLSRef) {
+			notes = append(notes, fmt.Sprintf("%s/%s: tlsRef %q is not a Secret name", r.Box, r.Ingress, r.TLSRef))
+			continue
+		}
+		v, err := m.SecretValues(r.Box, r.TLSRef)
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("%s/%s: Secret %s: %v", r.Box, r.Ingress, r.TLSRef, err))
+			continue
+		}
+		if len(v[TLSCertKey]) == 0 || len(v[TLSKeyKey]) == 0 {
+			notes = append(notes, fmt.Sprintf("%s/%s: Secret %s needs keys %s and %s", r.Box, r.Ingress, r.TLSRef, TLSCertKey, TLSKeyKey))
+			continue
+		}
+		out = append(out, TLSPair{Host: r.Host, Cert: v[TLSCertKey], Key: v[TLSKeyKey]})
+	}
+	return out, notes
 }

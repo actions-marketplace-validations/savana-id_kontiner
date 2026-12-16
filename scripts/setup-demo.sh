@@ -7,13 +7,19 @@
 #   scripts/setup-demo.sh vault     start Vault dev TLS, install the operator, and verify secret env
 #   scripts/setup-demo.sh postgres  deploy PostgreSQL and run the replication check
 #   scripts/setup-demo.sh postgres-check  insert on the primary and read from the standby
+#   scripts/setup-demo.sh network   deploy box1 (foo, bar) and box2 (der, dor), then test
+#                                   connections from inside: same Box allowed, cross-Box blocked
+#   scripts/setup-demo.sh qemu      boot two workers in QEMU VMs (kt-vm1, kt-vm2), each on its
+#                                   own subnet, and test the instance network across them
+#   scripts/setup-demo.sh qemu-check  rerun the cross-worker network test
+#   scripts/setup-demo.sh qemu-down   stop the VMs and remove their host network (disks kept)
 #   scripts/setup-demo.sh status    show processes and nodes
 #   scripts/setup-demo.sh restart   rebuild, purge, then up: a fresh demo
-#   scripts/setup-demo.sh down      stop worker, its containers, and master
-#   scripts/setup-demo.sh purge     down, then delete all demo state
+#   scripts/setup-demo.sh down      stop worker, its containers, VMs, and master
+#   scripts/setup-demo.sh purge     down, then delete all demo state, the VMs,
 #                                   and its network (internal IP, NodePort, firewall)
 #
-# Run as your normal user; sudo is used only for the worker. Settings
+# Run as your normal user; sudo is used only for the worker and the VM network. Settings
 # (environment variables):
 #   PORT=9443                         master API port
 #   DEMO_DIR=~/kontiner-demo          master state, credentials, logs, CLI config
@@ -29,10 +35,17 @@
 #                                     (empty: do not install)
 #   REDIS=1                           up/restart: deploy Redis and run the tour
 #   POSTGRES=1                        run the PostgreSQL demo (defaults to up with no subcommand)
+#   NETWORK=1                         up/restart: run the network isolation demo
 #   MONITORING=1                      up/restart: kt setup monitoring
 #   VAULT_DEMO=1                      up/restart: run the Vault demo
 #   VAULT_DEMO_PORT=18200             Vault dev TLS port on the Kontiner bridge
 #   VAULT_DEMO_API_URL=https://IP:9443  master URL reachable from the operator
+#   QEMU=1                            up/restart: also run the two-VM test (qemu)
+#   VM_NETS="192.168.201 192.168.202" the VMs' /24 networks: host .1, VM .10
+#   VM_CPU=2 VM_MEMORY=2048           per VM (memory in MiB)
+#   VM_DNS=1.1.1.1,8.8.8.8            resolvers inside the VMs
+#   VM_IMAGE_URL=...                  VM image (default Ubuntu 24.04 cloud image,
+#                                     cached in ~/.cache/kontiner-demo)
 #
 # The demo uses its own CLI config ($DEMO_DIR/config.json); to use it from
 # your shell:  export KONTINER_CONFIG=$DEMO_DIR/config.json
@@ -120,13 +133,13 @@ configure_worker_mode() {
 	if [[ -z $worker_mode ]]; then
 		worker_mode=0
 		if [[ $joined_name == master-worker-node ]] ||
-			[[ -z $joined_name && ${REDIS:-0} != 1 && ${POSTGRES:-0} != 1 && ( ${MONITORING:-0} == 1 || ${VAULT_DEMO:-0} == 1 ) ]]; then
+			[[ -z $joined_name && ${REDIS:-0} != 1 && ${POSTGRES:-0} != 1 && ${NETWORK:-0} != 1 && ( ${MONITORING:-0} == 1 || ${VAULT_DEMO:-0} == 1 ) ]]; then
 			worker_mode=1
 		fi
 	fi
 	if [[ $worker_mode == 1 ]]; then
-		if [[ ${REDIS:-0} == 1 || ${POSTGRES:-0} == 1 ]]; then
-			die "master-worker-node runs system Boxes; use a regular worker for Redis/PostgreSQL (SYSTEM_WORKER=0 on a fresh single-worker demo)"
+		if [[ ${REDIS:-0} == 1 || ${POSTGRES:-0} == 1 || ${NETWORK:-0} == 1 ]]; then
+			die "master-worker-node runs system Boxes; Redis/PostgreSQL/network need a regular worker. Start a fresh demo (deletes demo state): SYSTEM_WORKER=0 $0 restart"
 		fi
 		if [[ -n $joined_name && $joined_name != master-worker-node ]]; then
 			die "worker data belongs to $joined_name; use fresh demo and worker directories for a dedicated system worker"
@@ -171,6 +184,9 @@ start_worker() {
 	fi
 	say "starting worker $NODE ($WORKER_DIR)"
 	# The shell, not root, writes the log, so it stays yours.
+	# Advertise the host IP, not the 127.0.0.1 used to reach the master:
+	# other workers (the QEMU VMs) route to this worker's instances through it.
+	[[ -z $ip ]] || extra+=(--advertise "$ip")
 	sudo nohup "$K" worker run --data-dir "$WORKER_DIR" "${extra[@]}" > "$DEMO_DIR/worker.log" 2>&1 &
 	echo $! > "$DEMO_DIR/worker.pid"
 	for _ in $(seq 60); do
@@ -182,6 +198,7 @@ start_worker() {
 }
 
 stop_all() {
+	vm_stop
 	if alive_root "$DEMO_DIR/worker.pid"; then
 		say "stopping worker agent"
 		sudo kill "$(cat "$DEMO_DIR/worker.pid")" || true
@@ -250,6 +267,7 @@ remove_network() {
 purge() {
 	stop_all
 	remove_network
+	vm_net_down
 	if sudo test -d "$WORKER_DIR"; then
 		say "deleting $WORKER_DIR"
 		# Volumes are Btrfs subvolumes: delete them (deepest first) before the tree.
@@ -269,6 +287,7 @@ status() {
 	if [[ -d $vault_dir ]]; then
 		alive "$vault_dir/vault.pid" && echo "Vault dev: running (pid $(cat "$vault_dir/vault.pid"))" || echo "Vault dev: stopped"
 	fi
+	vm_status
 	alive "$DEMO_DIR/master.pid" && "$K" get nodes || true
 }
 
@@ -486,6 +505,498 @@ postgres_replication_check() {
 	die "row $row_id was committed on pg-primary but was not visible on pg-standby within 60 seconds"
 }
 
+# network_demo deploys two Boxes, box1 (foo, bar) and box2 (der, dor), and
+# checks from inside their instances that a Box reaches its own workloads by
+# name and internal IP, and reaches neither the names nor the IPs of the other.
+network_demo() (
+	alive "$DEMO_DIR/master.pid" && alive_root "$DEMO_DIR/worker.pid" || die "start the demo with $0 up first"
+	command -v jq >/dev/null || die "jq is required for the network demo"
+	# box1/box2 are application Boxes: they need a worker other than
+	# master-worker-node, which runs system Boxes only.
+	if ! "$K" get nodes --output json | jq -e 'any(.[]; .name != "master-worker-node")' >/dev/null; then
+		die "this demo's only worker is master-worker-node, which runs system Boxes only, so box1/box2 cannot be placed.
+Start a fresh demo with a regular worker (deletes the current demo state):
+  SYSTEM_WORKER=0 NETWORK=1 $0 restart"
+	fi
+	say "network: two Boxes, box1 (foo, bar) and box2 (der, dor); each workload answers HTTP on :8080 with its name"
+	show kt apply -f "$root/scripts/samples/network-box1.yaml" --wait
+	show kt apply -f "$root/scripts/samples/network-box2.yaml" --wait
+	show kt get instances --box box1
+	show kt get instances --box box2
+	network_check
+)
+
+# net_instance BOX WORKLOAD [NODE] prints "ID IP" of a ready instance of a
+# workload, on NODE when given.
+net_instance() {
+	"$K" get instances --box "$1" --output json | jq -r --arg w "$2" --arg n "${3:-}" \
+		'first(.[] | select(.workload == $w and ($n == "" or .node == $n) and .ready and (.stopping != true) and (.ip // "") != "")) | "\(.id) \(.ip)"'
+}
+
+# net_get runs wget inside instance $1 against http://$2:8080/ with kt exec.
+# busybox wget has no connect timeout, so the container's own timeout bounds
+# it: a dropped connection reports "timed out" instead of hanging.
+net_get() {
+	local out rc=0
+	out=$("$K" exec --timeout 15s "$1" -- timeout 5 wget -q -O - "http://$2:8080/" 2>&1) || rc=$?
+	case $rc in
+	0) printf '%s' "$out" ;;
+	124 | 143) printf 'timed out after 5s%s' "${out:+: $out}"; return 1 ;;
+	*) printf 'exit %s%s' "$rc" "${out:+: $out}"; return 1 ;;
+	esac
+}
+
+# net_allowed ID TARGET WANT NOTE: from instance ID, TARGET must answer WANT
+# (DNS may lag a moment). net_blocked ID TARGET NOTE: TARGET must not answer.
+# They count into net_passed and net_failed; net_result reports the total.
+net_allowed() {
+	local out= i
+	printf '\033[1;36m$ kt exec %s -- wget -qO- http://%s:8080/\033[0m   # %s: allowed\n' "$1" "$2" "$4"
+	for i in 1 2 3; do
+		out=$(net_get "$1" "$2") && [[ $out == "$3" ]] && break
+		sleep 1
+	done
+	if [[ $out == "$3" ]]; then
+		echo "  ok: answered \"$out\""
+		net_passed=$((net_passed + 1))
+	else
+		echo "  FAIL: expected \"$3\", got: ${out:-no output}"
+		net_failed=$((net_failed + 1))
+	fi
+}
+net_blocked() {
+	local out
+	printf '\033[1;36m$ kt exec %s -- wget -qO- http://%s:8080/\033[0m   # %s: must be blocked\n' "$1" "$2" "$3"
+	if out=$(net_get "$1" "$2"); then
+		echo "  FAIL: reached it, answered \"$out\""
+		net_failed=$((net_failed + 1))
+	else
+		echo "  ok: blocked (${out:-no answer})"
+		net_passed=$((net_passed + 1))
+	fi
+}
+net_result() {
+	echo
+	if ((net_failed > 0)); then
+		die "$1: $net_failed of $((net_passed + net_failed)) checks failed (see 'sudo nft list ruleset')"
+	fi
+	say "$1: all $net_passed checks passed"
+}
+
+network_check() {
+	local w id addr
+	local -A ids=() ips=()
+	for w in box1/foo box1/bar box2/der box2/dor; do
+		id= addr=
+		read -r id addr < <(net_instance "${w%/*}" "${w#*/}") || true
+		[[ -n $id && -n $addr ]] || die "no ready instance of ${w#*/} in ${w%/*}"
+		ids[${w#*/}]=$id ips[${w#*/}]=$addr
+	done
+
+	net_passed=0 net_failed=0
+	say "inside box1: foo and bar reach each other"
+	net_allowed "${ids[foo]}" bar bar "[foo] same Box"
+	net_allowed "${ids[foo]}" bar.box1 bar "[foo] same Box"
+	net_allowed "${ids[bar]}" "${ips[foo]}" foo "[bar] same Box"
+	say "inside box2: der and dor reach each other"
+	net_allowed "${ids[der]}" dor dor "[der] same Box"
+	net_allowed "${ids[dor]}" "${ips[der]}" der "[dor] same Box"
+	say "across Boxes: names do not resolve and internal IPs do not answer"
+	net_blocked "${ids[foo]}" der "[foo] other Box"
+	net_blocked "${ids[foo]}" der.box2 "[foo] other Box"
+	net_blocked "${ids[foo]}" "${ips[der]}" "[foo] other Box"
+	net_blocked "${ids[bar]}" "${ips[dor]}" "[bar] other Box"
+	net_blocked "${ids[der]}" bar "[der] other Box"
+	net_blocked "${ids[der]}" "${ips[foo]}" "[der] other Box"
+	net_blocked "${ids[dor]}" "${ips[bar]}" "[dor] other Box"
+	net_result "network isolation"
+	cat <<EOF
+
+Clean up:  kt delete bx box1 --wait ; kt delete bx box2 --wait
+Rerun the checks:  $0 network
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# Two workers in QEMU VMs, kt-vm1 and kt-vm2, each on its own subnet with this
+# host as the router between them. Workers that are not on-link reach each
+# other's instances through IP-in-IP (tunl0), which this test exercises:
+#
+#   bridge ktvm1  ${VM_NETS[0]}.1/24  <- host routes ->  bridge ktvm2  ${VM_NETS[1]}.1/24
+#   kt-vm1        ${VM_NETS[0]}.10                       kt-vm2        ${VM_NETS[1]}.10
+#
+# Each VM is the Ubuntu 24.04 cloud image with a Btrfs data disk at
+# /var/lib/kontiner and kt running as kontiner-worker.service. The VMs reach
+# the master at https://$ip:$PORT and the internet through NAT on this host.
+
+vm_dir=$DEMO_DIR/vms
+VM_CACHE=${VM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/kontiner-demo}
+read -r -a VM_NETS <<< "${VM_NETS:-192.168.201 192.168.202}"
+VM_CPU=${VM_CPU:-2}
+VM_MEMORY=${VM_MEMORY:-2048}
+VM_DNS=${VM_DNS:-1.1.1.1,8.8.8.8}
+
+vm_ip() { echo "${VM_NETS[$1 - 1]}.10"; }
+vm_ssh_opts=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+	-o LogLevel=ERROR -o ConnectTimeout=5)
+# vm_ssh N COMMAND runs COMMAND on kt-vmN as user kt (passwordless sudo).
+vm_ssh() {
+	local i=$1
+	shift
+	ssh "${vm_ssh_opts[@]}" -i "$vm_dir/id_ed25519" "kt@$(vm_ip "$i")" "$@"
+}
+
+node_ready() {
+	"$K" get nodes 2>/dev/null | awk -v n="$1" '$1 == n && $2 == "Ready" {f=1} END {exit !f}'
+}
+
+qemu_deps() {
+	local dep
+	for dep in qemu-system-x86_64 qemu-img curl ssh ssh-keygen sha256sum jq nft; do
+		command -v "$dep" >/dev/null || die "$dep is required for the QEMU demo"
+	done
+	command -v genisoimage >/dev/null || command -v mkisofs >/dev/null || command -v xorriso >/dev/null ||
+		die "genisoimage, mkisofs, or xorriso is required to build the cloud-init seed"
+	[[ $(uname -m) == x86_64 ]] || die "the QEMU demo runs x86_64 VMs; this host is $(uname -m)"
+	[[ -r /dev/kvm && -w /dev/kvm ]] || die "no access to /dev/kvm (add yourself to group kvm, then log in again)"
+	((${#VM_NETS[@]} == 2)) || die "VM_NETS must name two /24 networks, e.g. \"192.168.201 192.168.202\""
+	[[ -n $ip ]] || die "no host IP for the VMs to reach the master on"
+	[[ ,$ADVERTISE, == *,"$ip",* ]] || die "ADVERTISE ($ADVERTISE) must include $ip, the master address the VMs use"
+}
+
+# vm_base_image downloads the cloud image once into VM_CACHE and checks it
+# against Ubuntu's SHA256SUMS. It sets vm_base.
+vm_base_image() {
+	local url=${VM_IMAGE_URL:-https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img}
+	local want
+	vm_base=$VM_CACHE/${url##*/}
+	[[ -s $vm_base ]] && return
+	mkdir -p "$VM_CACHE"
+	say "downloading $url (once, into $VM_CACHE)"
+	curl -fL --progress-bar --proto '=https' --retry 3 -o "$vm_base.part" "$url"
+	if [[ -z ${VM_IMAGE_URL:-} ]]; then
+		want=$(curl -fsSL --proto '=https' "${url%/*}/SHA256SUMS" |
+			awk -v f="${url##*/}" '$2 == f || $2 == "*" f {print $1}')
+		if [[ -z $want ]] || ! sha256sum -c --quiet <<< "$want  $vm_base.part"; then
+			rm -f "$vm_base.part"
+			die "$url does not match its SHA256SUMS"
+		fi
+	fi
+	mv "$vm_base.part" "$vm_base"
+}
+
+# vm_net_up creates the bridges and taps, NAT to the internet (never between
+# the VMs: workers must see each other's real addresses), and lets the VMs
+# through iptables FORWARD and to the master port when Docker or ufw filter.
+vm_net_up() {
+	local i net br tap rule
+	sudo -v
+	for i in 1 2; do
+		net=${VM_NETS[i - 1]} br=ktvm$i tap=ktvm$i-tap
+		if ! ip link show "$br" >/dev/null 2>&1; then
+			if ip -4 -o addr show | awk -v p="$net." 'index($4, p) == 1 {f=1} END {exit !f}'; then
+				die "$net.0/24 is already in use on this host; choose others with VM_NETS"
+			fi
+			say "creating bridge $br ($net.1/24) for kt-vm$i"
+			sudo ip link add "$br" type bridge
+		fi
+		sudo ip addr replace "$net.1/24" dev "$br"
+		sudo ip link set "$br" up
+		if ! ip link show "$tap" >/dev/null 2>&1; then
+			sudo ip tuntap add dev "$tap" mode tap user "$(id -un)"
+		fi
+		sudo ip link set "$tap" master "$br" up
+	done
+	if [[ $(sysctl -n net.ipv4.ip_forward) != 1 ]]; then
+		say "enabling IPv4 forwarding on this host: it routes between the VMs"
+		sudo sysctl -qw net.ipv4.ip_forward=1
+	fi
+	sudo nft -f - <<EOF
+table ip kontiner_vms
+delete table ip kontiner_vms
+table ip kontiner_vms {
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip saddr { ${VM_NETS[0]}.0/24, ${VM_NETS[1]}.0/24 } oifname != "ktvm*" masquerade
+	}
+}
+EOF
+	if sudo iptables -n -L FORWARD >/dev/null 2>&1; then
+		for rule in "FORWARD -i ktvm+ -j ACCEPT" "FORWARD -o ktvm+ -j ACCEPT" \
+			"INPUT -i ktvm+ -p tcp --dport $PORT -j ACCEPT"; do
+			# shellcheck disable=SC2086 # the rule is split into words on purpose
+			sudo iptables -C $rule 2>/dev/null || sudo iptables -I $rule
+		done
+	fi
+}
+
+vm_net_down() {
+	local i rule
+	for i in 1 2; do
+		if ip link show "ktvm$i-tap" >/dev/null 2>&1; then sudo ip link del "ktvm$i-tap"; fi
+		if ip link show "ktvm$i" >/dev/null 2>&1; then
+			say "removing bridge ktvm$i"
+			sudo ip link del "ktvm$i"
+		fi
+	done
+	sudo nft delete table ip kontiner_vms 2>/dev/null || true
+	if sudo iptables -n -L FORWARD >/dev/null 2>&1; then
+		for rule in "FORWARD -i ktvm+ -j ACCEPT" "FORWARD -o ktvm+ -j ACCEPT" \
+			"INPUT -i ktvm+ -p tcp --dport $PORT -j ACCEPT"; do
+			# shellcheck disable=SC2086
+			while sudo iptables -D $rule 2>/dev/null; do :; done
+		done
+	fi
+}
+
+# vm_seed writes the cloud-init NoCloud seed of kt-vmN: a static address, an
+# ssh key for user kt, the worker prerequisites, and Btrfs on the data disk.
+vm_seed() {
+	local i=$1 d=$vm_dir/kt-vm$1 net=${VM_NETS[$1 - 1]}
+	cat > "$d/meta-data" <<EOF
+instance-id: kt-vm$i
+local-hostname: kt-vm$i
+EOF
+	cat > "$d/network-config" <<EOF
+version: 2
+ethernets:
+  eth0:
+    match: { macaddress: "52:54:00:4b:00:0$i" }
+    set-name: eth0
+    addresses: [$net.10/24]
+    routes: [{ to: default, via: $net.1 }]
+    nameservers: { addresses: [${VM_DNS//,/, }] }
+EOF
+	cat > "$d/user-data" <<EOF
+#cloud-config
+users:
+  - name: kt
+    groups: [sudo]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys: ["$(cat "$vm_dir/id_ed25519.pub")"]
+package_update: true
+packages: [runc, btrfs-progs, nftables, iproute2]
+write_files:
+  - path: /etc/sysctl.d/90-kontiner.conf
+    content: "net.ipv4.ip_forward = 1\n"
+  - path: /etc/modules-load.d/kontiner.conf
+    content: "btrfs\nipip\n"
+runcmd:
+  - [sh, -ec, "modprobe btrfs; modprobe ipip; sysctl -q --system"]
+  - [sh, -ec, "mkfs.btrfs -q -L kontiner /dev/vdb; mkdir -p /var/lib/kontiner; echo 'LABEL=kontiner /var/lib/kontiner btrfs defaults,nofail 0 0' >> /etc/fstab; mount /var/lib/kontiner"]
+EOF
+	local iso=(genisoimage)
+	command -v genisoimage >/dev/null || iso=(mkisofs)
+	command -v "${iso[0]}" >/dev/null || iso=(xorriso -as mkisofs)
+	(cd "$d" && "${iso[@]}" -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data network-config)
+}
+
+vm_start() {
+	local i=$1 n=kt-vm$1 d=$vm_dir/kt-vm$1
+	if alive "$d/qemu.pid"; then
+		say "VM $n already running (pid $(cat "$d/qemu.pid"))"
+		return
+	fi
+	mkdir -p "$d"
+	if [[ ! -f $d/root.qcow2 ]]; then
+		say "creating VM $n ($(vm_ip "$i"), $VM_CPU CPU, $VM_MEMORY MiB, Btrfs data disk)"
+		qemu-img create -q -f qcow2 -F qcow2 -b "$vm_base" "$d/root.qcow2" 16G
+		qemu-img create -q -f qcow2 "$d/data.qcow2" 20G
+		vm_seed "$i"
+	fi
+	say "starting VM $n (console: $d/console.log)"
+	qemu-system-x86_64 -name "$n" -machine q35,accel=kvm -cpu host -smp "$VM_CPU" -m "$VM_MEMORY" \
+		-drive "file=$d/root.qcow2,if=virtio,format=qcow2" \
+		-drive "file=$d/data.qcow2,if=virtio,format=qcow2" \
+		-drive "file=$d/seed.iso,if=virtio,format=raw,readonly=on" \
+		-netdev "tap,id=net0,ifname=ktvm$i-tap,script=no,downscript=no" \
+		-device "virtio-net-pci,netdev=net0,mac=52:54:00:4b:00:0$i" \
+		-display none -serial "file:$d/console.log" -daemonize -pidfile "$d/qemu.pid"
+}
+
+# vm_ready waits for ssh and for cloud-init (packages, Btrfs, ipip) to finish.
+vm_ready() {
+	local i=$1 n=kt-vm$1 d=$vm_dir/kt-vm$1
+	say "waiting for $n (first boot installs packages: a few minutes)"
+	for _ in $(seq 150); do
+		vm_ssh "$i" true 2>/dev/null && break
+		alive "$d/qemu.pid" || die "VM $n exited; see $d/console.log"
+		sleep 2
+	done
+	vm_ssh "$i" true || die "no ssh to $n at $(vm_ip "$i"); see $d/console.log"
+	vm_ssh "$i" 'sudo cloud-init status --wait >/dev/null || true
+		findmnt -rn -t btrfs /var/lib/kontiner >/dev/null && command -v runc nft >/dev/null && lsmod | grep -qw ipip' ||
+		die "$n is not ready (Btrfs at /var/lib/kontiner, runc, nft, ipip); see: ssh -i $vm_dir/id_ed25519 kt@$(vm_ip "$i") sudo cloud-init status --long"
+}
+
+# vm_worker installs the current kt and the worker unit, joins kt-vmN once,
+# and (re)starts kontiner-worker.service.
+vm_worker() {
+	local i=$1 n=kt-vm$1 sum changed=0
+	sum=$(sha256sum "$K" | awk '{print $1}')
+	if ! vm_ssh "$i" "echo '$sum  /usr/local/bin/kt' | sha256sum -c --status 2>/dev/null"; then
+		say "installing kt on $n"
+		vm_ssh "$i" 'cat > /tmp/kt && sudo install -m 0755 /tmp/kt /usr/local/bin/kt.new && sudo mv -f /usr/local/bin/kt.new /usr/local/bin/kt && rm -f /tmp/kt' < "$K"
+		vm_ssh "$i" 'sudo tee /etc/systemd/system/kontiner-worker.service >/dev/null && sudo systemctl daemon-reload' \
+			< "$root/examples/systemd/kontiner-worker.service"
+		changed=1
+	fi
+	if ! vm_ssh "$i" 'sudo test -s /var/lib/kontiner/cluster.json'; then
+		say "worker preflight on $n"
+		vm_ssh "$i" 'sudo kt worker preflight --data-dir /var/lib/kontiner' || die "preflight failed on $n"
+		say "joining worker $n"
+		local out token fp
+		out=$("$K" node token create --ttl 10m --data-dir "$M")
+		token=$(awk '/^enrollment token/ {print $NF}' <<< "$out")
+		fp=$(awk '/^cluster CA:/ {print $3}' <<< "$out")
+		[[ -n $token && -n $fp ]] || die "could not read the enrollment token"
+		vm_ssh "$i" "sudo kt node join --server $(printf %q "https://$ip:$PORT") --token $(printf %q "$token") \
+			--ca-sha256 $(printf %q "$fp") --name $n --data-dir /var/lib/kontiner" >/dev/null
+		changed=1
+	fi
+	if [[ $changed == 1 ]]; then
+		vm_ssh "$i" 'sudo systemctl enable -q kontiner-worker && sudo systemctl restart kontiner-worker'
+	else
+		vm_ssh "$i" 'sudo systemctl enable -q --now kontiner-worker'
+	fi
+}
+
+vm_stop() {
+	local i d
+	for i in 1 2; do
+		d=$vm_dir/kt-vm$i
+		if ! alive "$d/qemu.pid"; then
+			rm -f "$d/qemu.pid"
+			continue
+		fi
+		say "stopping VM kt-vm$i"
+		timeout 15 ssh "${vm_ssh_opts[@]}" -i "$vm_dir/id_ed25519" "kt@$(vm_ip "$i")" sudo systemctl poweroff 2>/dev/null || true
+		for _ in $(seq 60); do alive "$d/qemu.pid" || break; sleep 0.5; done
+		if alive "$d/qemu.pid"; then kill "$(cat "$d/qemu.pid")" || true; fi
+		rm -f "$d/qemu.pid"
+	done
+}
+
+vm_status() {
+	local i d
+	[[ -d $vm_dir ]] || return 0
+	for i in 1 2; do
+		d=$vm_dir/kt-vm$i
+		[[ -d $d ]] || continue
+		if alive "$d/qemu.pid"; then
+			echo "VM kt-vm$i: running (pid $(cat "$d/qemu.pid"), $(vm_ip "$i"))"
+		else
+			echo "VM kt-vm$i: stopped"
+		fi
+	done
+}
+
+# qemu_demo brings up the master (no local worker needed), both VMs, and
+# their workers, then runs the cross-worker test.
+qemu_demo() {
+	qemu_deps
+	start_master
+	mkdir -p "$vm_dir"
+	[[ -f $vm_dir/id_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -C kontiner-demo -f "$vm_dir/id_ed25519"
+	vm_base_image
+	vm_net_up
+	local i
+	for i in 1 2; do vm_start "$i"; done
+	for i in 1 2; do
+		vm_ready "$i"
+		vm_worker "$i"
+	done
+	for _ in $(seq 90); do
+		node_ready kt-vm1 && node_ready kt-vm2 && break
+		sleep 1
+	done
+	node_ready kt-vm1 && node_ready kt-vm2 ||
+		die "the VM workers did not become Ready; see: ssh -i $vm_dir/id_ed25519 kt@$(vm_ip 1) sudo journalctl -u kontiner-worker"
+	show kt get nodes
+	qemu_test
+	cat <<EOF
+
+VMs: ssh -i $vm_dir/id_ed25519 kt@$(vm_ip 1)   (kt-vm1; kt-vm2 is $(vm_ip 2))
+     worker log: sudo journalctl -u kontiner-worker
+Clean up:  kt delete bx cross1 --wait ; kt delete bx cross2 --wait
+Rerun the checks:  $0 qemu-check     Stop the VMs: $0 qemu-down
+EOF
+}
+
+# qemu_test places one replica of apple, berry (Box cross1), and cherry
+# (Box cross2) on each VM worker and tests, across workers: the tunnel
+# routes, same-Box reachability by IP and name, and cross-Box isolation.
+qemu_test() (
+	alive "$DEMO_DIR/master.pid" || die "start the demo with $0 qemu first"
+	command -v jq >/dev/null || die "jq is required for the QEMU demo"
+	local i n others
+	for i in 1 2; do
+		node_ready "kt-vm$i" || die "worker kt-vm$i is not Ready; start the VMs with $0 qemu"
+	done
+	# Two replicas spread one per worker; keep other workers out while placing.
+	others=$("$K" get nodes --output json | jq -r '.[] | select((.name | test("^kt-vm[12]$") | not)
+		and (.systemWorker or .cordoned or .draining or .fenced | not)) | .name')
+	if [[ -n $others ]]; then
+		trap 'for n in $others; do "$K" node uncordon "$n" >/dev/null || true; done' EXIT
+		for n in $others; do
+			say "cordoning $n while the test Boxes are placed (uncordoned right after)"
+			"$K" node cordon "$n" >/dev/null
+		done
+	fi
+	say "cross-worker network: cross1 (apple, berry) and cross2 (cherry), one replica of each on kt-vm1 and kt-vm2"
+	show kt apply -f "$root/scripts/samples/network-vms-cross1.yaml" --wait
+	show kt apply -f "$root/scripts/samples/network-vms-cross2.yaml" --wait
+	if [[ -n $others ]]; then
+		for n in $others; do "$K" node uncordon "$n" >/dev/null; done
+		trap - EXIT
+	fi
+	show kt get instances --box cross1
+	show kt get instances --box cross2
+
+	local w id addr
+	local -A ids=() ips=()
+	for w in cross1/apple cross1/berry cross2/cherry; do
+		for i in 1 2; do
+			id= addr=
+			read -r id addr < <(net_instance "${w%/*}" "${w#*/}" "kt-vm$i") || true
+			[[ -n $id && -n $addr ]] || die "no ready instance of ${w#*/} on kt-vm$i; if a replica landed on another worker: kt delete bx ${w%/*} --wait, then $0 qemu-check"
+			ids[${w#*/}$i]=$id ips[${w#*/}$i]=$addr
+		done
+	done
+
+	net_passed=0 net_failed=0
+	say "routes on each VM: the other worker's instance subnet goes through tunl0 (IP-in-IP)"
+	local routes
+	for i in 1 2; do
+		printf '\033[1;36m[kt-vm%s]$ ip route show proto 201\033[0m\n' "$i"
+		routes=$(vm_ssh "$i" ip route show proto 201) || true
+		echo "${routes:-  (none)}"
+		if grep -q "via $(vm_ip $((3 - i))) dev tunl0" <<< "$routes"; then
+			echo "  ok: kt-vm$((3 - i)) is reached through tunl0"
+			net_passed=$((net_passed + 1))
+		else
+			echo "  FAIL: no tunl0 route via $(vm_ip $((3 - i)))"
+			net_failed=$((net_failed + 1))
+		fi
+	done
+	say "same Box, across workers: instance IPs and names answer"
+	net_allowed "${ids[apple1]}" "${ips[apple2]}" apple "[apple@kt-vm1 -> apple@kt-vm2] same Box"
+	net_allowed "${ids[apple1]}" "${ips[berry2]}" berry "[apple@kt-vm1 -> berry@kt-vm2] same Box"
+	net_allowed "${ids[berry2]}" "${ips[apple1]}" apple "[berry@kt-vm2 -> apple@kt-vm1] same Box"
+	net_allowed "${ids[cherry2]}" "${ips[cherry1]}" cherry "[cherry@kt-vm2 -> cherry@kt-vm1] same Box"
+	net_allowed "${ids[apple1]}" berry berry "[apple@kt-vm1] same Box, by name"
+	net_allowed "${ids[berry2]}" apple.cross1 apple "[berry@kt-vm2] same Box, by name"
+	say "other Box, across workers: names do not resolve and internal IPs do not answer"
+	net_blocked "${ids[apple1]}" "${ips[cherry2]}" "[apple@kt-vm1 -> cherry@kt-vm2] other Box"
+	net_blocked "${ids[cherry1]}" "${ips[berry2]}" "[cherry@kt-vm1 -> berry@kt-vm2] other Box"
+	net_blocked "${ids[cherry2]}" "${ips[apple1]}" "[cherry@kt-vm2 -> apple@kt-vm1] other Box"
+	net_blocked "${ids[apple1]}" cherry "[apple@kt-vm1] other Box, by name"
+	net_blocked "${ids[berry2]}" cherry.cross2 "[berry@kt-vm2] other Box, by name"
+	net_result "cross-worker network"
+)
+
 # tour deploys the Redis sample Box and walks through the everyday
 # commands: apply, operations, get, describe, and logs.
 tour() {
@@ -583,18 +1094,30 @@ EOF
 	[[ ${MONITORING:-0} != 1 ]] || monitoring
 	[[ ${VAULT_DEMO:-0} != 1 ]] || vault_demo
 	[[ ${POSTGRES:-0} != 1 ]] || postgres_demo
+	[[ ${NETWORK:-0} != 1 ]] || network_demo
 	[[ ${REDIS:-0} != 1 ]] || tour
+	[[ ${QEMU:-0} != 1 ]] || qemu_demo
 	;;
 tour) tour ;;
 monitoring) monitoring ;;
 vault) vault_demo ;;
 postgres) postgres_demo ;;
 postgres-check) postgres_check ;;
+network) network_demo ;;
+qemu)
+	build
+	qemu_demo
+	;;
+qemu-check) qemu_test ;;
+qemu-down)
+	vm_stop
+	vm_net_down
+	;;
 status) status ;;
 down) stop_all ;;
 purge) purge ;;
 *)
-	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 	;;
 esac

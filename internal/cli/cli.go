@@ -29,6 +29,7 @@ Usage:
   kt help               Show this help
   kt version            Print the Kontiner version
   kt logs NAME          Recent logs of a Box (also: logs wk NAME, logs ins ID)
+  kt exec ID -- CMD...  Run a command inside an instance and print its output
   kt worker preflight   Check Linux host requirements for a worker
   kt worker run         Start the worker agent (standalone: runs Box manifests from <data-dir>/boxes)
   kt worker ship-logs   Replay an instance's retained logs to Loki
@@ -48,10 +49,11 @@ Usage:
   kt box init [NAME]    Write a sample Box (Gitea web UI + PostgreSQL) to box.yaml
   kt apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
   kt operation wait ID  Follow an operation (also: get, abort)
-  kt get KIND           List nodes, boxes, workloads, services, ingresses, volumes,
-                        cronjobs, instances, or operations
-                        (short names: no, bx, wl, svc, ing, vol, cj, inst, op)
-  kt describe box NAME  Desired, last successful, and actual state
+  kt get KIND [NAME]    List nodes, boxes, workloads, services, ingresses, volumes,
+                        cronjobs, instances, operations, secrets, or external-secrets
+                        (short names: no, bx, wl, svc, ing, vol, cj, inst, op, es)
+  kt describe KIND NAME Show one object: its spec, status, and instances
+                        (get and describe: -o text|json|yaml)
   kt rollback box NAME  Re-apply the last successful (or a given) revision
   kt delete box NAME    Stop a Box's instances and remove it (volumes are kept)
   kt setup monitoring   Install Loki, Prometheus, and Grafana as the monitoring Box
@@ -79,6 +81,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "logs":
 		return runLogs(args[1:], stdout, stderr)
+	case "exec":
+		return runExec(args[1:], stdout, stderr)
 	case "worker":
 		return runWorker(args[1:], stdout, stderr)
 	case "box", "bx":

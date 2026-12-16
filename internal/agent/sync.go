@@ -41,6 +41,16 @@ type ExecStatus struct {
 	IP string
 }
 
+// CPUSource reports each running instance's CPU use for the horizontal
+// autoscaler.
+type CPUSource interface {
+	// CPUCores is the instance's CPU use in cores since the previous call
+	// for it; ok is false on the first call or when it cannot be read.
+	CPUCores(instanceID string) (cores float64, ok bool)
+	// Retain drops the sampling state of every instance not in live.
+	Retain(live map[string]bool)
+}
+
 // MasterAPI is the part of the master API the sync loop uses (Master
 // implements it over mTLS).
 type MasterAPI interface {
@@ -74,6 +84,11 @@ type Syncer struct {
 	}
 	// Ship, when set, receives each assignment list: what to ship to Loki.
 	Ship *LogShipper
+	// Ingress, when set, acknowledges the configuration the local ingress
+	// controller has loaded.
+	Ingress *IngressAcker
+	// CPU, when set, adds each running instance's CPU use to its report.
+	CPU CPUSource
 
 	epoch uint64
 	// cpEpoch is the control-plane epoch of the latest assignment list.
@@ -247,6 +262,11 @@ func (s *Syncer) Sync(ctx context.Context) error {
 			errs = append(errs, fmt.Sprintf("stop rejected %s: %v", r.InstanceID, err))
 		}
 	}
+	if s.Ingress != nil {
+		if err := s.Ingress.Check(ctx, list.Items, s.Exec.Instances()); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
 	if len(errs) > 0 {
 		sort.Strings(errs)
 		return fmt.Errorf("%d problem(s): %v", len(errs), errs)
@@ -260,6 +280,7 @@ func (s *Syncer) statuses(items []master.Assignment) []master.InstanceStatus {
 		local[st.InstanceID] = st
 	}
 	out := make([]master.InstanceStatus, 0, len(items))
+	live := map[string]bool{}
 	for _, a := range items {
 		st, ok := local[a.InstanceID]
 		if !ok {
@@ -272,10 +293,26 @@ func (s *Syncer) statuses(items []master.Assignment) []master.InstanceStatus {
 		out = append(out, master.InstanceStatus{
 			InstanceID: a.InstanceID, PlacementGeneration: a.PlacementGeneration, FenceEpoch: s.epoch,
 			Phase: st.Phase, Ready: st.Ready, Reason: st.Reason, Exit: st.Exit, VolumesUnmounted: st.VolumesUnmounted,
-			IP: st.IP,
+			IP: st.IP, CPUCores: s.cpu(a, st, live),
 		})
 	}
+	if s.CPU != nil {
+		s.CPU.Retain(live)
+	}
 	return out
+}
+
+// cpu samples a running instance's CPU use; nil when there is none.
+func (s *Syncer) cpu(a master.Assignment, st ExecStatus, live map[string]bool) *float64 {
+	if s.CPU == nil || a.Stop || (st.Phase != instance.PhaseRunning && st.Phase != instance.PhaseReady) {
+		return nil
+	}
+	live[a.InstanceID] = true
+	cores, ok := s.CPU.CPUCores(a.InstanceID)
+	if !ok {
+		return nil
+	}
+	return &cores
 }
 
 // fence stops every local instance: the master has taken this node's work

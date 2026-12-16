@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 	"syscall"
@@ -156,8 +157,12 @@ func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise strin
 	fmt.Fprintf(stdout, "worker connected mode: node %s, master %s, address %s\n", m.Node, m.Server, advertise)
 	s := &agent.Syncer{API: m, Exec: ex, Version: version.Version, Address: advertise, Log: stdout, Interval: interval,
 		Disk: func() (int64, bool) { return freeDisk(dataDir), false }}
+	if cpu, ok := ex.(agent.CPUSource); ok {
+		s.CPU = cpu
+	}
 	if pn != nil {
 		s.Net = pn
+		s.Ingress = agent.NewIngressAcker(m)
 	}
 	if moves != nil {
 		moves.Node = m.Node
@@ -167,7 +172,9 @@ func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise strin
 		}
 	}
 	instances := worker.NewLayout(dataDir).Instances
-	logs := &agent.LogServer{API: m, Dir: instances, Log: stdout}
+	runcExec := agent.RuncExec{Roots: []string{filepath.Join(dataDir, "runc"), filepath.Join(dataDir, bootstrapDir, "runc")}}
+	logs := &agent.LogServer{API: m, Dir: instances, Log: stdout,
+		Exec: runcExec.Exec, Session: runcExec.Session}
 	go logs.Run(ctx)
 	s.Ship = &agent.LogShipper{Dir: instances, Node: m.Node, Log: stdout}
 	go s.Ship.Run(ctx)

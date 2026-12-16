@@ -30,11 +30,14 @@ const renewBefore = 30 * 24 * time.Hour
 
 func runSetup(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kt setup monitoring [flags] | kt setup PLUGIN [flags]")
+		fmt.Fprintln(stderr, "Usage: kt setup monitoring [flags] | kt setup traefik [flags] | kt setup PLUGIN [flags]")
 		return deploy.ExitInvalid
 	}
-	if args[0] == "monitoring" {
+	switch args[0] {
+	case "monitoring":
 		return runSetupMonitoring(args[1:], stdout, stderr)
+	case "traefik":
+		return runSetupTraefik(args[1:], stdout, stderr)
 	}
 	return runSetupPlugin(args[0], args[1:], stdout, stderr)
 }
@@ -44,11 +47,14 @@ func runSetupMonitoring(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `Usage: kt setup monitoring [--master-url https://HOST:PORT] [--grafana-port 30300] [--loki-port 30310]
+                          [--grafana-host HOST [--grafana-tls-ref SECRET]]
 
 Installs or upgrades the monitoring Box: Grafana Loki, Prometheus, and
 Grafana with the Kontiner datasources and dashboards. Workers then ship every
-instance's logs to Loki on their own. Safe to re-run: the Grafana password
-and Prometheus identity are kept, and an unchanged Box restarts nothing.
+instance's logs to Loki on their own. With --grafana-host, an Ingress also
+serves Grafana at https://HOST/ through Traefik (kt setup traefik). Safe to
+re-run: the Grafana password, Prometheus identity, and Grafana host are kept,
+and an unchanged Box restarts nothing; --grafana-host "" removes the Ingress.
 
 `)
 		fs.PrintDefaults()
@@ -56,6 +62,8 @@ and Prometheus identity are kept, and an unchanged Box restarts nothing.
 	masterURL := fs.String("master-url", "", "API address instances can reach, for Prometheus to scrape the master (default: the context's server unless it is loopback)")
 	grafanaPort := fs.Int("grafana-port", monitoring.DefaultGrafanaPort, "NodePort for Grafana (30000-32767)")
 	lokiPort := fs.Int("loki-port", monitoring.DefaultLokiPort, "NodePort for Loki, where the workers ship logs")
+	grafanaHost := fs.String("grafana-host", "", "public host name for an Ingress serving Grafana over HTTPS through Traefik (default: keep the current one; \"\" removes it)")
+	grafanaTLSRef := fs.String("grafana-tls-ref", monitoring.DefaultGrafanaTLSRef, "Secret in the monitoring Box with tls.crt and tls.key for the Grafana host; a self-signed one is generated while it is missing")
 	timeout := fs.Duration("timeout", 15*time.Minute, "stop waiting after this long (the rollout keeps going)")
 	printOnly := fs.Bool("print", false, "print the generated manifest instead of applying it")
 	o := connFlags(fs)
@@ -81,7 +89,11 @@ and Prometheus identity are kept, and an unchanged Box restarts nothing.
 	}
 	ctx := context.Background()
 
-	opts := monitoring.Options{GrafanaPort: *grafanaPort, LokiPort: *lokiPort, MasterURL: *masterURL}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	opts := monitoring.Options{GrafanaPort: *grafanaPort, LokiPort: *lokiPort, MasterURL: *masterURL,
+		GrafanaHost: *grafanaHost, GrafanaTLSRef: *grafanaTLSRef}
 	if opts.MasterURL == "" {
 		if loopback(r.Server) {
 			fmt.Fprintf(stderr, "note: the API server %s is a loopback address that instances cannot reach; Prometheus will not scrape the master (pass --master-url https://HOST:PORT with an address in the master certificate)\n", r.Server)
@@ -107,6 +119,17 @@ and Prometheus identity are kept, and an unchanged Box restarts nothing.
 	if existing && current.Bundle != nil {
 		b := *current.Bundle
 		opts.GrafanaPassword = monitoring.GrafanaPassword(monitoring.FileContent(b, "grafana", monitoring.GrafanaINI))
+		for _, in := range b.Ingresses {
+			if in.Name != monitoring.GrafanaIngress {
+				continue
+			}
+			if !set["grafana-host"] {
+				opts.GrafanaHost = in.Spec.Host
+			}
+			if !set["grafana-tls-ref"] {
+				opts.GrafanaTLSRef = in.Spec.TLSRef
+			}
+		}
 		if opts.MasterURL != "" {
 			cert := monitoring.FileContent(b, "prometheus", monitoring.PrometheusCert)
 			if validFor(cert) > renewBefore {
@@ -175,6 +198,10 @@ func printMonitoringAccess(ctx context.Context, c *client.Client, opts monitorin
 		} `json:"items"`
 	}
 	fmt.Fprintln(stdout)
+	if opts.GrafanaHost != "" {
+		fmt.Fprintln(stdout, "Grafana through Traefik (point the host's DNS at the Traefik worker; needs kt setup traefik):")
+		fmt.Fprintf(stdout, "  https://%s/   (TLS Secret %s; self-signed while you have not written your own)\n", opts.GrafanaHost, opts.GrafanaTLSRef)
+	}
 	fmt.Fprintln(stdout, "Grafana (every worker serves it):")
 	shown := 0
 	if c.JSON(ctx, "GET", "/api/v1/nodes", nil, &nodes) == nil {

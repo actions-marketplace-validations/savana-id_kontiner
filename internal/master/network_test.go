@@ -1,14 +1,18 @@
 package master
 
 import (
+	"bytes"
+	"crypto/tls"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/podnet"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 func TestNodeSubnets(t *testing.T) {
@@ -183,5 +187,131 @@ func TestNetworkPlanBoxMembership(t *testing.T) {
 	}
 	if _, ok := p.Names["web.two"]; ok {
 		t.Errorf("not-ready instances named: %v", p.Names)
+	}
+}
+
+// ingressBox is a minimal version of what kt setup traefik applies.
+const ingressBox = `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: traefik}
+spec: {members: [{kind: Workload, name: traefik}, {kind: Service, name: web}, {kind: Service, name: websecure}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: traefik}
+spec:
+  image: docker.io/library/traefik:v3.6
+  replicas: 1
+  resources: {requests: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata: {name: web}
+spec: {workload: traefik, protocol: tcp, port: 8000, targetPort: 8000, type: HostPort, hostPort: 80}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata: {name: websecure}
+spec: {workload: traefik, protocol: tcp, port: 8443, targetPort: 8443, type: HostPort, hostPort: 443}
+`
+
+func TestNetworkPlanIngress(t *testing.T) {
+	a, b := node("a", 4000), node("b", 4000)
+	a.Address, b.Address = "192.168.1.20", "192.168.1.21"
+	a.SystemWorker = true // the master's own worker: system Boxes go there
+	l := newLab(t, a, b)
+	if !SystemBox(IngressBox) {
+		t.Fatal("the ingress Box must be a system Box")
+	}
+	doc := strings.Replace(shop("1", 2, ""), "{kind: Service, name: web}]", "{kind: Service, name: web}, {kind: Ingress, name: web}]", 1) +
+		"---\napiVersion: kontiner.io/v1alpha1\nkind: Ingress\nmetadata: {name: web}\nspec: {host: shop.lab.example, path: /, service: web, tlsRef: shop-tls}\n"
+	// Without a controller: no host ports, no exception to Box isolation.
+	if op := l.until(l.applyDoc(doc).ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("apply shop: %s %s", op.Phase, op.Reason)
+	}
+	if p, _ := l.m.NetworkPlan("a"); p.Ingress != nil || len(p.HostPorts) != 0 {
+		t.Fatalf("no controller yet, but plan has %+v %+v", p.Ingress, p.HostPorts)
+	}
+	if op := l.until(l.applyDoc(ingressBox).ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("apply traefik: %s %s", op.Phase, op.Reason)
+	}
+	pa, err := l.m.NetworkPlan("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pa.Validate(); err != nil {
+		t.Fatalf("plan does not validate: %v\n%+v", err, pa)
+	}
+	// Traefik runs on the system worker a: a opens 80 and 443 with the
+	// PROXY protocol, to Traefik's ports.
+	if len(pa.HostPorts) != 2 || pa.HostPorts[0].Port != 80 || pa.HostPorts[1].Port != 443 || !pa.HostPorts[0].ProxyProtocol ||
+		len(pa.HostPorts[0].Endpoints) != 1 || !strings.HasSuffix(pa.HostPorts[1].Endpoints[0], ":8443") {
+		t.Errorf("host ports %+v", pa.HostPorts)
+	}
+	// Traefik may reach exactly the Ingress backends, on every worker.
+	traefikIPs := pa.Boxes[IngressBox]
+	if pa.Ingress == nil || !reflect.DeepEqual(pa.Ingress.Sources, traefikIPs) || len(pa.Ingress.Backends) != 2 {
+		t.Fatalf("ingress access %+v (traefik %v)", pa.Ingress, traefikIPs)
+	}
+	for _, be := range pa.Ingress.Backends {
+		if !strings.HasSuffix(be, ":8080") {
+			t.Errorf("backend %s is not on the Service's targetPort", be)
+		}
+	}
+	pb, _ := l.m.NetworkPlan("b")
+	if len(pb.HostPorts) != 0 || pb.Ingress == nil || len(pb.Ingress.Backends) != 2 {
+		t.Errorf("b runs no Traefik: no host ports, but the same access: %+v %+v", pb.HostPorts, pb.Ingress)
+	}
+}
+
+func TestIngressTLS(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	routes := []IngressRoute{
+		{Box: "shop", Ingress: "web", Host: "shop.lab.example", TLSRef: "shop-tls"},
+		{Box: "shop", Ingress: "api", Host: "shop.lab.example", TLSRef: "shop-tls"}, // same host: once
+		{Box: "blog", Ingress: "web", Host: "blog.lab.example", TLSRef: "missing"},
+		{Box: "plain", Ingress: "web", Host: "plain.lab.example"},
+	}
+	if _, err := l.m.PutSecret("shop", "shop-tls", "ops", sdk.SecretUpdate{Values: map[string][]byte{TLSCertKey: []byte("CERT"), TLSKeyKey: []byte("KEY")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.m.PutSecret("news", "news-tls", "ops", sdk.SecretUpdate{Values: map[string][]byte{"other": []byte("x")}}); err != nil {
+		t.Fatal(err)
+	}
+	routes = append(routes, IngressRoute{Box: "news", Ingress: "web", Host: "news.lab.example", TLSRef: "news-tls"})
+	pairs, notes := l.m.IngressTLS(routes)
+	// shop keeps its own pair; blog's missing Secret is generated; news's
+	// existing Secret without the keys is not touched.
+	if len(pairs) != 2 || pairs[0].Host != "shop.lab.example" || string(pairs[0].Cert) != "CERT" || string(pairs[0].Key) != "KEY" {
+		t.Fatalf("pairs %+v", pairs)
+	}
+	if pairs[1].Host != "blog.lab.example" || !certCovers(pairs[1].Cert, []string{"blog.lab.example"}, time.Now()) {
+		t.Errorf("blog pair %+v", pairs[1])
+	}
+	if _, err := tls.X509KeyPair(pairs[1].Cert, pairs[1].Key); err != nil {
+		t.Errorf("generated pair: %v", err)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "news/web") {
+		t.Errorf("notes %v", notes)
+	}
+
+	// Unchanged on the next poll.
+	again, _ := l.m.IngressTLS(routes)
+	if !bytes.Equal(again[1].Cert, pairs[1].Cert) {
+		t.Error("generated certificate regenerated without need")
+	}
+	// A new host on the same tlsRef renews it to cover both.
+	routes = append(routes, IngressRoute{Box: "blog", Ingress: "www", Host: "www.blog.lab.example", TLSRef: "missing"})
+	again, _ = l.m.IngressTLS(routes)
+	if !certCovers(again[1].Cert, []string{"blog.lab.example", "www.blog.lab.example"}, time.Now()) {
+		t.Error("generated certificate does not cover the new host")
+	}
+	// A plugin sync replaces the generated Secret, which then stays.
+	if _, err := l.m.PutSecret("blog", "missing", "box:vault", sdk.SecretUpdate{Values: map[string][]byte{TLSCertKey: []byte("VC"), TLSKeyKey: []byte("VK")}, Source: "v", SourceVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	again, _ = l.m.IngressTLS(routes)
+	if string(again[1].Cert) != "VC" {
+		t.Errorf("plugin certificate replaced: %q", again[1].Cert)
 	}
 }

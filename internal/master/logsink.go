@@ -15,10 +15,22 @@ const (
 	LokiService   = "loki"
 )
 
+// IngressBox is the Box kt setup traefik installs: the cluster's one
+// ingress controller. Its workload IngressWorkload serves every Ingress;
+// only it may have Services of type HostPort, and its instances may reach
+// the Ingress backends of every Box.
+const (
+	IngressBox      = "traefik"
+	IngressWorkload = "traefik"
+)
+
 // SystemBox reports whether a Box belongs to the cluster itself (the
-// monitoring stack): only operators may read, apply, roll back, or delete
-// it, and no deployer identity can be scoped to it.
-func SystemBox(name string) bool { return name == MonitoringBox || PluginBox(name) }
+// monitoring stack, the ingress controller): only operators may read,
+// apply, roll back, or delete it, and no deployer identity can be scoped
+// to it. System Boxes run on the master's own worker when it has one.
+func SystemBox(name string) bool {
+	return name == MonitoringBox || name == IngressBox || PluginBox(name)
+}
 
 // PluginBox identifies the reserved namespace used by declarative installers.
 func PluginBox(name string) bool { return strings.HasPrefix(name, "plugin-") }

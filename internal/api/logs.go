@@ -198,7 +198,8 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id Identity) {
 				ids[i] = in.ID
 				workload[in.ID] = in.Workload
 			}
-			out, err := s.logs.Ask(ctx, node, logrelay.Request{Instances: ids, Limit: limit, SinceSeconds: int64(since / time.Second)})
+			rep, err := s.logs.Ask(ctx, node, logrelay.Request{Instances: ids, Limit: limit, SinceSeconds: int64(since / time.Second)})
+			out := rep.Instances
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
