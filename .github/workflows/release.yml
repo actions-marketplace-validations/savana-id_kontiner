@@ -77,7 +77,7 @@ jobs:
           curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --version ${TAG}
           \`\`\`
 
-          See [master installation](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#instal-master) for systemd hosts. The master installer also sets up the dedicated system worker on that host.
+          See [master installation](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md#1-install-the-master) for systemd hosts. The master installer also sets up the dedicated system worker on that host.
 
           Verify manually: \`sha256sum -c SHA256SUMS --ignore-missing\`."
 

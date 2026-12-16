@@ -1,46 +1,46 @@
 # Observability
 
-**Status** — Rancangan. Lihat [DESIGN.md](../DESIGN.md) untuk detail.
+**Status**: Design. See [DESIGN.md](../DESIGN.md) for details.
 
-Kontiner menyatukan log dan metrik di Grafana. Prometheus, Grafana Loki, dan Grafana berjalan sebagai Box Kontiner (container OCI) dengan storage dan retensi mandiri pada volume Btrfs bernama sehingga dapat dipulihkan dari kondisi kosong.
+Kontiner brings logs and metrics together in Grafana. Prometheus, Grafana Loki, and Grafana run as Kontiner Boxes (OCI containers) with their own storage and retention on named Btrfs volumes, so they can be rebuilt from an empty state.
 
-## Pasang dengan satu perintah
+## Install with one command
 
-`kt setup monitoring` adalah perintah bawaan Kontiner dan dapat dipakai tanpa memasang plugin Vault.
+`kt setup monitoring` is a built-in Kontiner command and works without installing the Vault plugin.
 
 ```sh
 kt setup monitoring --master-url https://10.0.0.5:9433
 ```
 
-Perintah ini memasang Box `monitoring`: Grafana Loki, Prometheus, dan Grafana dari image publik (tanpa build), masing-masing dengan volume sendiri (`loki-data`, `prometheus-data`, `grafana-data`, dibuat otomatis saat apply). Konfigurasi dikirim sebagai `files:` workload (berkas read-only di dalam container). Grafana sudah berisi datasource Prometheus dan Loki serta dashboard bawaan di folder Kontiner. Setelah selesai, perintah mencetak URL Grafana (`http://IP-WORKER:30300`), user `admin`, dan password-nya.
+This installs the `monitoring` Box: Grafana Loki, Prometheus, and Grafana from public images (no build), each with its own volume (`loki-data`, `prometheus-data`, `grafana-data`, created automatically on apply). Configuration is delivered as workload `files:` (read-only files inside the container). Grafana comes with the Prometheus and Loki datasources and the built-in dashboards in the Kontiner folder. When it finishes, the command prints the Grafana URL (`http://WORKER-IP:30300`), the `admin` user, and its password.
 
-- **Log otomatis.** Service `loki` adalah NodePort (default 30310). Selama Box `monitoring` punya NodePort itu, master memberitahu setiap worker, dan agent worker mengirim log setiap instance ke Loki lewat `127.0.0.1:30310` tanpa `kt worker ship-logs`. Posisi kirim disimpan per instance (`loki-checkpoint.json`), jadi restart agent atau Loki yang mati sebentar hanya menunda pengiriman.
-- **Metrik master.** Dengan `--master-url` (alamat API yang bisa dijangkau instance dan tercantum di sertifikat API), Prometheus men-scrape `/metrics` master dengan identitas `monitoring` yang diterbitkan master (`POST /api/v1/monitoring/credentials`, hanya operator). Tanpa `--master-url`, context server dipakai, kecuali alamat loopback.
-- **Aman diulang.** Password Grafana dan identitas Prometheus dibaca kembali dari Box yang ada, jadi menjalankan ulang tanpa perubahan tidak me-restart apa pun. Upgrade Kontiner yang menaikkan versi image akan me-roll Box saat perintah dijalankan lagi. `--print` menampilkan manifest tanpa menerapkannya.
-- `monitoring` adalah **Box sistem**: hanya operator yang dapat membaca, menerapkan, me-rollback, menghapus, atau membaca log-nya. Identitas deployer, termasuk yang tidak dibatasi ke Box tertentu, tidak melihatnya di `kt get` dan ditolak saat apply; `kt master user create --role deployer --box monitoring` ditolak.
-- Password Grafana dan kunci identitas monitoring tersimpan di revisi Box (hanya dapat dibaca operator). Ganti password di Grafana bila perlu; `kt setup monitoring` tetap mencetak password awal.
+- **Automatic logs.** The `loki` Service is a NodePort (default 30310). As long as the `monitoring` Box has that NodePort, the master tells every worker, and the worker agent ships every instance's logs to Loki through `127.0.0.1:30310` without `kt worker ship-logs`. The shipping position is stored per instance (`loki-checkpoint.json`), so an agent restart or a brief Loki outage only delays shipping.
+- **Master metrics.** With `--master-url` (an API address instances can reach and that is listed in the API certificate), Prometheus scrapes the master's `/metrics` with a `monitoring` identity issued by the master (`POST /api/v1/monitoring/credentials`, operators only). Without `--master-url`, the context's server is used, unless it is a loopback address.
+- **Safe to rerun.** The Grafana password and the Prometheus identity are read back from the existing Box, so rerunning it without changes restarts nothing. A Kontiner upgrade that bumps image versions rolls the Box when the command is run again. `--print` shows the manifest without applying it.
+- `monitoring` is a **system Box**: only operators can read, apply, roll back, delete, or read logs of it. Deployer identities, including ones not limited to specific Boxes, don't see it in `kt get` and are rejected on apply; `kt master user create --role deployer --box monitoring` is rejected.
+- The Grafana password and the monitoring identity's key are stored in the Box revision (readable by operators only). Change the password in Grafana if needed; `kt setup monitoring` still prints the initial password.
 
-Pada demo satu mesin: `MONITORING=1 scripts/setup-demo.sh up`, atau `scripts/setup-demo.sh monitoring` pada demo yang sudah berjalan.
+On a single-machine demo: `MONITORING=1 scripts/setup-demo.sh up`, or `scripts/setup-demo.sh monitoring` on a demo that is already running.
 
-## Log
+## Logs
 
-- Agent menangkap stdout/stderr per instance dengan buffer lokal, batas ukuran, dan retensi.
-- Log dikirim ke **Grafana Loki** dengan label indeks `workload`, `worker`, dan `box`. Field `instance`, `revision`, dan `operation` memakai structured metadata. Konfigurasikan Loki dengan indeks TSDB, skema v13 atau lebih baru, dan `allow_structured_metadata: true`. [Dokumentasi structured metadata](https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/)
-- `kt logs` menampilkan log terbaru langsung dari worker lewat master, tanpa Loki dan tanpa `sudo`. Master meneruskan permintaan ke worker yang menjalankan instance (worker mengambilnya lewat long poll, karena hanya worker yang membuka koneksi ke master), lalu menggabungkan jawabannya urut waktu. Default-nya 100 baris terbaru **per instance** (`--limit`), digabung urut waktu, jadi instance yang ramai tidak menggeser log instance yang sepi; `--since 10m` membatasi rentang waktu.
+- The agent captures each instance's stdout/stderr with a local buffer, a size limit, and retention.
+- Logs are shipped to **Grafana Loki** with the index labels `workload`, `worker`, and `box`. The `instance`, `revision`, and `operation` fields use structured metadata. Configure Loki with the TSDB index, schema v13 or newer, and `allow_structured_metadata: true`. [Structured metadata documentation](https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/)
+- `kt logs` shows recent logs straight from the workers through the master, without Loki and without `sudo`. The master forwards the request to the workers running the instances (the worker picks it up with a long poll, because only workers open connections to the master), then merges the answers in time order. By default it shows the latest 100 lines **per instance** (`--limit`), merged in time order, so a busy instance does not push out a quiet one's logs; `--since 10m` limits the time range.
 
 ```sh
-kt logs notes                        # semua instance Box notes, tiap baris diawali [INSTANCE]
-kt logs wk notes                     # semua instance Workload notes (juga: workload, wl)
-kt logs ins notes-notes-1a2b3c4d     # satu instance (juga: instance, inst); ID dari kt get inst -b notes
+kt logs notes                        # every instance of the notes Box, each line prefixed with [INSTANCE]
+kt logs wk notes                     # every instance of the notes Workload (also: workload, wl)
+kt logs ins notes-notes-1a2b3c4d     # one instance (also: instance, inst); IDs from kt get inst -b notes
 kt logs notes --since 10m --limit 50
-kt logs notes -f                     # ikuti baris baru (--follow) sampai Ctrl-C
+kt logs notes -f                     # follow new lines (--follow) until Ctrl-C
 ```
 
-  Dengan `-f`/`--follow`, `kt logs` terus menampilkan baris baru, termasuk dari instance yang baru start (rollout, restart). Setiap baris hanya muncul sekali. Bila master tidak bisa dihubungi, `kt logs` mencoba lagi. `-f` tidak bisa dipakai dengan `--local-dir` atau `--loki-url`.
+  With `-f`/`--follow`, `kt logs` keeps showing new lines, including from instances that just started (rollouts, restarts). Each line appears only once. If the master cannot be reached, `kt logs` retries. `-f` cannot be combined with `--local-dir` or `--loki-url`.
 
-  Operator membaca semua Box; deployer hanya Box yang boleh ia pakai. Instance yang sudah dihapus master tidak bisa dibaca lewat jalur ini; gunakan Loki. Worker yang tidak melapor ke master dilaporkan per instance (kode keluar 1), baris dari worker lain tetap ditampilkan.
+  Operators read every Box; deployers only the Boxes they may use. Instances the master has already deleted cannot be read this way; use Loki. A worker that is not reporting to the master is reported per instance (exit code 1), and lines from the other workers are still shown.
 
-- Dengan `--loki-url` (atau `KONTINER_LOKI_URL`), `kt logs` membaca riwayat dari Loki, termasuk instance yang sudah tidak ada. Default-nya satu jam terakhir dan maksimal 100 record, ditampilkan dari lama ke baru. [API query Loki](https://grafana.com/docs/loki/latest/reference/loki-http-api/#query-logs-within-a-range-of-time)
+- With `--loki-url` (or `KONTINER_LOKI_URL`), `kt logs` reads history from Loki, including instances that no longer exist. By default it covers the last hour and at most 100 records, shown from oldest to newest. [Loki query API](https://grafana.com/docs/loki/latest/reference/loki-http-api/#query-logs-within-a-range-of-time)
 
 ```sh
 export KONTINER_LOKI_URL=https://loki.example.internal
@@ -48,34 +48,35 @@ kt logs notes --since 1h --limit 100
 kt logs ins inst-018 --since 20m
 ```
 
-### Saat master atau Loki tidak tersedia
+### When the master or Loki is unavailable
 
-Query Loki melaporkan kegagalan dan keluar dengan kode nonzero. Tanpa master,
-log yang masih tersimpan dapat dibaca langsung di worker pemilik log (sebagai
-root) dari direktori instance:
+A Loki query reports the failure and exits with a nonzero code. Without the
+master, logs that are still stored can be read directly on the worker that
+owns them (as root) from the instance directory:
 
 ```sh
 sudo kt logs --local-dir /var/lib/kontiner/instances/inst-018/logs --since 1h
 ```
 
-### Retensi dan secret
+### Retention and secrets
 
-Buffer worker menggunakan rotasi ukuran dan jumlah segmen. Batas default buffer
-adalah lima segmen sekitar 1 MiB per instance. Riwayat Loki mengikuti kebijakan
-retensi deployment. Aktifkan retensi pada Compactor, tetapkan
-`limits_config.retention_period`, dan simpan direktori kerja Compactor pada
-volume persisten. Penyimpanan lokal dapat lebih singkat daripada riwayat Loki.
-[Retensi Loki](https://grafana.com/docs/loki/latest/operations/storage/retention/)
+The worker buffer rotates by size and segment count. The default buffer limit
+is five segments of about 1 MiB per instance. Loki history follows the
+deployment's retention policy. Enable retention in the Compactor, set
+`limits_config.retention_period`, and keep the Compactor's working directory
+on a persistent volume. Local storage can be shorter than Loki's history.
+[Loki retention](https://grafana.com/docs/loki/latest/operations/storage/retention/)
 
-Cegah nilai secret masuk ke stdout/stderr, event, manifest, dan backup. Aplikasi
-membaca secret dari mount dan menghindari dump konfigurasi, header autentikasi,
-serta output debug yang memuat kredensial. Karena shipper mengirim baris log
-sebagaimana diterima, redaksi dilakukan sebelum aplikasi menulis log.
+Keep secret values out of stdout/stderr, events, manifests, and backups.
+Applications read secrets from mounts and avoid dumping configuration,
+authentication headers, and debug output that contains credentials. Because
+the shipper sends log lines as received, redaction has to happen before the
+application writes the log.
 
-### Replay log worker
+### Replaying worker logs
 
-Untuk memverifikasi jalur pengiriman dari direktori instance yang sudah berisi
-`console.log` dan segmen rotasinya, jalankan di worker Linux:
+To verify the shipping path from an instance directory that already has
+`console.log` and its rotated segments, run this on a Linux worker:
 
 ```sh
 kt worker ship-logs --log-dir /var/lib/kontiner/logs/inst-018 \
@@ -83,149 +84,155 @@ kt worker ship-logs --log-dir /var/lib/kontiner/logs/inst-018 \
   --worker worker-a --instance inst-018
 ```
 
-Tambahkan `--follow` untuk menunggu record baru dan retry dengan backoff.
-Checkpoint `loki-checkpoint.json` disimpan di direktori log setelah Loki
-mengonfirmasi batch. Jika respons hilang, replay dapat mengirim ulang batch.
-Jika log sudah terhapus oleh retensi, perintah melaporkan gap dan melanjutkan
-dari segmen tertua yang masih tersedia. Perintah ini berjalan terpisah dari
-agent sampai lifecycle instance menghubungkan pengiriman log secara otomatis.
+Add `--follow` to wait for new records and retry with backoff. The
+`loki-checkpoint.json` checkpoint is stored in the log directory after Loki
+confirms a batch. If a response is lost, a replay may send the batch again. If
+logs were already deleted by retention, the command reports the gap and
+continues from the oldest segment still available. This command runs
+separately from the agent until the instance lifecycle connects log shipping
+automatically.
 
-## Metrik
+## Metrics
 
-- **Exporter Kontiner bawaan** pada master dan agent mengekspos metrik domain dalam format Prometheus: workload, instance, volume, move, operation, scheduler, HPA, dan generasi ingress. Ini melengkapi metrik node dan container standar.
-- Metrik memakai label domain (workload, instance, volume, box, revisi, operation, worker) agar selaras dengan dashboard dan korelasi log.
-- **Prometheus** men-scrape endpoint master, worker, agent, dan NGINX melalui discovery target dari API.
+- **Built-in Kontiner exporters** on the master and agents expose domain metrics in Prometheus format: workloads, instances, volumes, moves, operations, the scheduler, the HPA, and ingress generations. They complement the standard node and container metrics.
+- Metrics use domain labels (workload, instance, volume, box, revision, operation, worker) so they line up with the dashboards and log correlation.
+- **Prometheus** scrapes the master, workers, agents, and NGINX through target discovery from the API.
 
-### Exporter worker dan discovery master
+### Worker exporter and master discovery
 
-Endpoint worker aktif saat operator memberikan alamat listen. Contoh untuk
-Prometheus di host yang sama:
+The worker endpoint is enabled when the operator gives it a listen address. An
+example for Prometheus on the same host:
 
 ```sh
 kt worker run --metrics-listen 127.0.0.1:9108
 ```
 
-Scrape `/metrics` untuk status agent, CPU yang tersedia untuk proses agent, dan
-generasi volume lokal. Untuk scraper di host lain, gunakan jaringan privat
-yang dibatasi atau proxy TLS karena listener worker ini tidak memiliki autentikasi.
+Scrape `/metrics` for agent status, the CPU available to the agent process, and
+local volume generations. For a scraper on another host, use a restricted
+private network or a TLS proxy, because this worker listener has no
+authentication.
 
-Handler master menyediakan `/metrics` untuk status penjadwalan worker,
-heartbeat, laporan disk, serta jumlah operasi dan move per fase. Handler
-`/api/v1/metrics/targets` mengembalikan daftar alamat scrape yang dikonfigurasi
-operator. Setelah handler dipasang pada API master, isi `http_sd_configs.url`
-dengan alamat endpoint discovery tersebut. Handler master belum dipasang
-pada server API yang berjalan. Observasi workload, instance, dan generasi
-ingress menunggu integrasi sumber status.
+The master handler serves `/metrics` for worker scheduling status, heartbeats,
+disk reports, and operation and move counts per phase. The
+`/api/v1/metrics/targets` handler returns the list of scrape addresses
+configured by the operator. Once the handler is mounted on the master API, set
+`http_sd_configs.url` to that discovery endpoint's address. The master handler
+is not mounted on the running API server yet. Observations of workloads,
+instances, and ingress generations wait for the status sources to be
+integrated.
 
-Pemakaian resource container dibaca agent dari cgroup v2 tiap instance:
-`kontiner_container_cpu_usage_seconds_total` (counter, `usage_usec` dari
-`cpu.stat`; Prometheus menghitung rate) dan `kontiner_container_memory_bytes`
-(`memory.current`), berlabel `worker`, `workload`, dan `instance`. Cgroup yang
-hilang di tengah scrape dilewati tanpa menggagalkan scrape. Master mengekspos
-status HPA: `kontiner_hpa_cpu_utilization_ratio`,
+The agent reads container resource usage from each instance's cgroup v2:
+`kontiner_container_cpu_usage_seconds_total` (a counter, `usage_usec` from
+`cpu.stat`; Prometheus computes the rate) and `kontiner_container_memory_bytes`
+(`memory.current`), labeled `worker`, `workload`, and `instance`. A cgroup that
+disappears mid-scrape is skipped without failing the scrape. The master exposes
+HPA status: `kontiner_hpa_cpu_utilization_ratio`,
 `kontiner_hpa_target_cpu_utilization_ratio`, `kontiner_hpa_replicas`
-(`state=current|desired`), dan `kontiner_hpa_pending_replicas` (replika yang
-tidak dapat ditempatkan). Daftar instance agent dan controller scaling di
-master belum tersambung ke reconciler, jadi seri ini kosong sampai integrasi.
+(`state=current|desired`), and `kontiner_hpa_pending_replicas` (replicas that
+cannot be placed). The agent's instance list and the master's scaling
+controller are not connected to the reconciler yet, so these series stay empty
+until that integration.
 
-### HPA CPU
+### CPU HPA
 
-Mode `horizontal` hanya untuk workload stateless (tanpa volume) dengan minimum
-satu replika. Utilisasi = total CPU terpakai / total CPU request pada replika
-ready yang punya sampel lengkap (rate dari delta counter cgroup). Target replika
-= pembulatan ke atas dari replika saat ini × utilisasi / target, dibatasi
-min/max, dan tidak berubah di dalam toleransi (default 10%).
+The `horizontal` mode is only for stateless workloads (no volumes) with at
+least one replica. Utilization = total CPU used / total CPU requested across
+ready replicas with complete samples (a rate from cgroup counter deltas). The
+target replica count = the current replicas × utilization / target, rounded
+up, bounded by min/max, and unchanged within the tolerance (default 10%).
 
-- Scale-up langsung, tetapi konservatif: replika tanpa sampel atau belum ready
-  dihitung 0% sehingga sampel yang hilang tidak memicu scale-up.
-- Scale-down ditunda selama rollout, bila ada replika belum ready atau sampel
-  hilang, selama cooldown setelah perubahan terakhir (default 3 menit), dan
-  memakai rekomendasi tertinggi dalam jendela stabilisasi (default 5 menit).
-- Perubahan min/max diterapkan langsung.
-- Replika yang diinginkan tetapi tidak dapat ditempatkan dilaporkan sebagai
-  kapasitas tertunda.
+- Scale-up is immediate but conservative: replicas without samples or not yet
+  ready count as 0%, so missing samples never trigger a scale-up.
+- Scale-down is postponed during a rollout, when some replica is not ready or
+  samples are missing, and during the cooldown after the last change (default
+  3 minutes); it uses the highest recommendation within the stabilization
+  window (default 5 minutes).
+- Min/max changes apply at once.
+- Desired replicas that cannot be placed are reported as pending capacity.
 
-### Rekomendasi vertikal dan resize
+### Vertical recommendations and resize
 
-Mode `verticalRecommend` hanya menampilkan rekomendasi; tidak ada yang
-diterapkan otomatis. Rekomendasi dihitung dari observasi cgroup semua replika
-dalam jendela 7 hari (minimal 24 jam data dan 60 sampel, selain itu status
-`wait`):
+The `verticalRecommend` mode only shows recommendations; nothing is applied
+automatically. Recommendations are computed from cgroup observations of every
+replica over a 7-day window (at least 24 hours of data and 60 samples,
+otherwise the status is `wait`):
 
-- Request CPU = persentil 90 pemakaian CPU + 15% (bukan rata-rata atau lonjakan
-  sesaat), dibulatkan ke atas per 10m, minimum 10m.
-- Request memori = puncak memori + 20%, dibulatkan ke MiB, minimum 16Mi.
-- OOM kill di limit memori: puncak yang teramati terpotong limit, jadi request
-  dinaikkan ke ≥ 1,2× limit lama dan limit ke 1,5× limit lama.
-- Rata-rata periode ter-throttle > 10%: limit CPU dinaikkan 1,5×.
-- Limit tidak pernah di bawah request. Perubahan request ≤ 10% tanpa perubahan
-  limit dianggap `keep`.
+- CPU request = the 90th percentile of CPU usage + 15% (not the average or a
+  momentary spike), rounded up to the next 10m, at least 10m.
+- Memory request = peak memory + 20%, rounded to MiB, at least 16Mi.
+- OOM kills at the memory limit: the observed peak is capped by the limit, so
+  the request is raised to ≥ 1.2× the old limit and the limit to 1.5× the old
+  limit.
+- Average throttled periods > 10%: the CPU limit is raised 1.5×.
+- The limit is never below the request. A request change ≤ 10% with no limit
+  change counts as `keep`.
 
-Master mengekspos `kontiner_vertical_cpu_cores` dan
+The master exposes `kontiner_vertical_cpu_cores` and
 `kontiner_vertical_memory_bytes` (`bound=request|limit`,
-`source=current|recommended`) serta `kontiner_vertical_resize_recommended`,
-ditampilkan di dashboard Scaling dan HPA.
+`source=current|recommended`) as well as `kontiner_vertical_resize_recommended`,
+shown on the Scaling and HPA dashboard.
 
-Operator menyetujui rekomendasi dengan apply revisi baru. Rencana resize
-disimulasikan terhadap alokasi node **sebelum** ada instance yang dihentikan;
-jika satu langkah saja tidak punya kapasitas, tidak ada yang dijalankan:
+Operators accept a recommendation by applying a new revision. The resize plan
+is simulated against node allocations **before** any instance is stopped; if
+even one step lacks capacity, nothing runs:
 
-- Stateless: penggantian bergulir, satu instance tambahan berukuran baru per
-  langkah, instance lama dihentikan setelah pengganti ready.
-- Single-writer: hentikan lalu jalankan ulang di node yang sama bila muat
-  (diutamakan). Bila tidak muat, atau node sedang cordon/drain, jalankan move
-  volume ke node yang muat (termasuk ruang disk volume) lalu start di sana.
-[Format metrik Prometheus](https://prometheus.io/docs/instrumenting/exposition_formats/) · [HTTP service discovery](https://prometheus.io/docs/prometheus/latest/http_sd/)
+- Stateless: a rolling replacement, one extra instance of the new size per
+  step, with the old instance stopped once its replacement is ready.
+- Single-writer: stop, then restart on the same node if it fits (preferred). If
+  it does not fit, or the node is cordoned/draining, move the volume to a node
+  that fits (including the volume's disk space) and start there.
+[Prometheus metric format](https://prometheus.io/docs/instrumenting/exposition_formats/) · [HTTP service discovery](https://prometheus.io/docs/prometheus/latest/http_sd/)
 
-## Box Prometheus dan Grafana
+## The Prometheus and Grafana Box
 
-Contoh [Box observability](../examples/observability/README.md) menyediakan image, manifest, volume, retensi Prometheus, serta provisioning datasource Grafana.
+The [observability Box](../examples/observability/README.md) example provides the images, manifest, volumes, Prometheus retention, and Grafana datasource provisioning.
 
-## Dashboard Grafana
+## Grafana dashboards
 
-Image Grafana pada [Box observability](../examples/observability/README.md)
-mem-provision dashboard bawaan saat startup ke folder **Kontiner** (read-only,
-dari image, bukan dari volume data), sehingga tetap tampil walau Grafana mulai
-dari volume kosong. Semua dashboard memakai datasource ter-provision
-`kontiner-prometheus` dan `kontiner-loki`.
+The Grafana image in the [observability Box](../examples/observability/README.md)
+provisions the built-in dashboards into the **Kontiner** folder at startup
+(read-only, from the image, not from the data volume), so they appear even when
+Grafana starts from an empty volume. Every dashboard uses the provisioned
+datasources `kontiner-prometheus` and `kontiner-loki`. Dashboard and panel
+titles are currently in Indonesian.
 
-| UID | Isi |
+| UID | Contents |
 |---|---|
-| `kontiner-cluster` | Agent aktif, worker dapat dijadwalkan dan yang cordon/drain/fenced, target scrape turun, umur heartbeat, disk bebas, CPU, kapasitas teralokasi |
-| `kontiner-workloads` | Replika desired/running/ready, restart, probe gagal, log workload |
-| `kontiner-volumes` | Move berjalan/gagal/berhasil, move per fase, generasi volume, pemakaian volume |
-| `kontiner-ingress` | Service tanpa backend (503), ingress tertinggal generasi, 5xx, backend ready, generasi konfigurasi, request per status |
-| `kontiner-scaling` | Utilisasi CPU terhadap target HPA, replika HPA, CPU dan memori container |
-| `kontiner-control-plane` | Leader etcd, pergantian leader, ukuran DB, operasi aktif dan per fase, request API |
-| `kontiner-logs` | Log historis Loki per workload |
-| `kontiner-vault-demo` | Verifikasi env saat startup serta sinkronisasi Vault yang diterapkan atau tertunda untuk Box `vault-demo` |
+| `kontiner-cluster` | Active agents, schedulable workers and those cordoned/draining/fenced, scrape targets down, heartbeat age, free disk, CPU, allocated capacity |
+| `kontiner-workloads` | Desired/running/ready replicas, restarts, failed probes, workload logs |
+| `kontiner-volumes` | Running/failed/succeeded moves, moves per phase, volume generations, volume usage |
+| `kontiner-ingress` | Services without backends (503), ingresses behind on generation, 5xx, ready backends, configuration generation, requests per status |
+| `kontiner-scaling` | CPU utilization against the HPA target, HPA replicas, container CPU and memory |
+| `kontiner-control-plane` | etcd leader, leader changes, DB size, active operations and per phase, API requests |
+| `kontiner-logs` | Historical Loki logs per workload |
+| `kontiner-vault-demo` | Env verification at startup and applied or pending Vault syncs for the `vault-demo` Box |
 
-Definisi dashboard ada di `internal/dashboards` (sumber tunggal). File JSON di
-`examples/observability/dashboards/` dihasilkan darinya dengan
-`go test ./internal/dashboards -update`. Tes menolak file yang tidak sinkron,
-panel yang memakai metrik yang tidak diekspor dan tidak direncanakan, serta
-metrik ekspor yang tidak tampil di dashboard mana pun.
+Dashboard definitions live in `internal/dashboards` (the single source). The
+JSON files in `examples/observability/dashboards/` are generated from it with
+`go test ./internal/dashboards -update`. The tests reject files that are out of
+sync, panels that use metrics that are neither exported nor planned, and
+exported metrics that appear on no dashboard.
 
-Sebagian panel memakai metrik yang belum diekspor (dicatat di
-`dashboards.Planned` beserta tiketnya, mis. KON-4.4 untuk workload, ingress,
-dan API; KON-4.7 untuk cgroup dan HPA). Deskripsi panel tersebut otomatis
-menyebut metrik dan tiket yang ditunggu, jadi "No data" di panel itu adalah
-kondisi yang diharapkan, bukan kegagalan provisioning. Panel etcd memerlukan
-scrape endpoint metrik etcd.
+Some panels use metrics that are not exported yet (recorded in
+`dashboards.Planned` with their tickets, for example KON-4.4 for workloads,
+ingress, and the API; KON-4.7 for cgroups and the HPA). Those panels'
+descriptions automatically name the metric and ticket they wait for, so "No
+data" on such a panel is expected, not a provisioning failure. The etcd panels
+need a scrape of the etcd metrics endpoint.
 
-Untuk Grafana di luar Box, [Kontiner Logs](grafana/kontiner-logs.json) dapat
-diimpor manual (pilih datasource Loki saat diminta). UID-nya sama dengan
-dashboard ter-provision, jadi pakai salah satu, bukan keduanya.
-[Impor dashboard Grafana](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/) · [Provisioning dashboard](https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards)
+For Grafana outside the Box, [Kontiner Logs](grafana/kontiner-logs.json) can be
+imported by hand (choose the Loki datasource when asked). Its UID is the same
+as the provisioned dashboard, so use one or the other, not both.
+[Importing Grafana dashboards](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/) · [Dashboard provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards)
 
-Setelah bootstrap, periksa folder **Kontiner**. Data tiap panel bergantung pada
-metrik atau log yang sudah masuk ke datasource. Alerting dapat ditambahkan di
-atas metrik Prometheus sesuai kebutuhan deployment.
+After bootstrapping, check the **Kontiner** folder. Each panel's data depends
+on metrics or logs having reached the datasource. Alerting can be added on top
+of the Prometheus metrics as the deployment needs.
 
-Untuk melihat **Kontiner / Demo Vault**, jalankan
-`MONITORING=1 VAULT_DEMO=1 scripts/setup-demo.sh up`. Buka folder
-**Kontiner** di Grafana dan pilih rentang waktu yang mencakup startup demo.
-Panel membaca riwayat Loki. Log sinkronisasi berhasil muncul saat Kontiner
-menyimpan versi baru, sedangkan hasil pemeriksaan env muncul saat instance
-dibuat. Untuk stack demo yang sudah berjalan, `up` membangun ulang `kt` dan
-memperbarui dashboard dan operator dengan flag yang sama.
+To see **Kontiner / Demo Vault**, run
+`MONITORING=1 VAULT_DEMO=1 scripts/setup-demo.sh up`. Open the **Kontiner**
+folder in Grafana and pick a time range that covers the demo's startup. The
+panels read Loki history. Successful sync logs appear when Kontiner stores a
+new version, while env check results appear when an instance is created. For a
+demo stack that is already running, `up` rebuilds `kt` and updates the
+dashboards and operator with the same flags.

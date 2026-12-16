@@ -1,25 +1,25 @@
-# Deploy sebuah Box
+# Deploying a Box
 
-**Status** — Format manifest, validasi, `kt apply` (`--dry-run`, `--wait`, `--output json`), `operation get|wait|abort`, `describe box`, `get boxes`, `rollback box`, `delete box`, `volume create`, dan controller rollout di master (Workload, readiness Service, pengakuan Ingress) sudah tersedia (✅). Worker dan controller ingress memakai API assignment, status instance, serta konfigurasi/ack ingress. Controller ingress adalah Traefik yang dipasang dengan `kt setup traefik` (lihat [Jaringan](networking.md#ingress-publik-dan-tls)); tanpa Traefik, rollout Box dengan Ingress menunggu pengakuan ingress.
+**Status**: The manifest format, validation, `kt apply` (`--dry-run`, `--wait`, `--output json`), `operation get|wait|abort`, `describe box`, `get boxes`, `rollback box`, `delete box`, `volume create`, and the master's rollout controller (Workloads, Service readiness, Ingress acknowledgement) are available (✅). Workers and the ingress controller use the assignment, instance status, and ingress config/ack APIs. The ingress controller is Traefik, installed with `kt setup traefik` (see [Networking](networking.md#ingress-public-and-tls)); without Traefik, the rollout of a Box with an Ingress waits for the ingress acknowledgement.
 
-Box adalah satuan deploy: satu bundel yang mengelompokkan Volume, Workload, Service, dan Ingress sehingga di-apply, di-rollback, dan dihapus bersama. Lihat [Konsep](concepts.md#box) untuk lingkup Box.
+A Box is the deploy unit: one bundle that groups Volumes, Workloads, Services, and Ingresses so they are applied, rolled back, and deleted together. See [Concepts](concepts.md#box) for the scope of a Box.
 
-## 1. Volume
+## 1. Volumes
 
-Volume yang didaftarkan sebagai anggota Box dibuat otomatis saat `kt apply`: bila belum ada di node mana pun, master memilih node untuk workload yang memasangnya, meminta worker di node itu membuat volume, lalu menempatkan workload setelah worker melaporkan volume tersebut (beberapa detik). Selama menunggu, `kt describe box` menampilkan "waiting for volume ... to be created". Bila volume sudah ada, workload ditempatkan di node pemiliknya.
+A Volume listed as a Box member is created automatically on `kt apply`: if it does not exist on any node yet, the master picks a node for the workload that mounts it, asks the worker on that node to create the volume, then places the workload once the worker reports the volume (a few seconds). While it waits, `kt describe box` shows "waiting for volume ... to be created". If the volume already exists, the workload is placed on the node that owns it.
 
-Volume memiliki siklus hidup sendiri: tetap ada saat Box dihapus, dan apply berikutnya memakai volume yang sama. Untuk memilih node sendiri, buat volume lebih dulu:
+Volumes have their own lifecycle: they stay when the Box is deleted, and the next apply uses the same volume. To choose the node yourself, create the volume first:
 
 ```sh
 kt volume create notes-data --node worker-a --wait
-kt get vol      # STATUS "Creating on worker-a", lalu "Ready"
+kt get vol      # STATUS "Creating on worker-a", then "Ready"
 ```
 
-Nama yang sama di node lain ditolak (409).
+The same name on another node is rejected (409).
 
-## 2. Tulis manifest
+## 2. Write the manifest
 
-Satu file `notes.yaml` dengan dokumen Box diikuti anggotanya.
+One `notes.yaml` file with the Box document followed by its members.
 
 ```yaml
 apiVersion: kontiner.io/v1alpha1
@@ -72,42 +72,42 @@ spec:
   host: notes.lab.example
   path: /
   service: notes
-  tlsRef: notes-tls        # Secret Box ini dengan kunci tls.crt dan tls.key
+  tlsRef: notes-tls        # a Secret of this Box with the keys tls.crt and tls.key
 ```
 
-### User proses
+### Process user
 
-Workload berjalan tanpa capability Linux. Proses memakai `USER` dari image, atau root di dalam user namespace bila image tidak menetapkannya. Root tanpa capability tidak dapat berganti user. Karena itu, image yang mulai sebagai root lalu menurunkan haknya sendiri dengan `gosu`, `su-exec`, atau `setpriv` gagal saat start. Contohnya image resmi Redis, Postgres, dan MySQL, yang biasanya keluar dengan kode 127 atau 1. Tetapkan user langsung di Workload:
+Workloads run without Linux capabilities. The process uses the image's `USER`, or root inside the user namespace if the image does not set one. Root without capabilities cannot switch users. So images that start as root and then drop privileges themselves with `gosu`, `su-exec`, or `setpriv` fail at start. Examples are the official Redis, Postgres, and MySQL images, which usually exit with code 127 or 1. Set the user directly in the Workload:
 
 ```yaml
 spec:
   image: docker.io/library/redis:7-alpine
-  user: redis          # nama, uid, nama:grup, atau uid:gid dari /etc/passwd dan /etc/group image
+  user: redis          # a name, uid, name:group, or uid:gid from the image's /etc/passwd and /etc/group
 ```
 
-Volume baru mengikuti pemilik dan mode direktori mount path di image. Pada image di atas, `/data` sudah dimiliki `redis`.
+A new volume takes the owner and mode of the mount path's directory in the image. In the image above, `/data` is already owned by `redis`.
 
-### Env dan berkas konfigurasi
+### Env and config files
 
 ```yaml
 spec:
   env:
-    - { name: LOG_LEVEL, value: info }      # menimpa nilai dari image dengan nama yang sama
+    - { name: LOG_LEVEL, value: info }      # overrides the image's value with the same name
     - { name: DATABASE_HOST, value: postgres.shop }
   files:
-    - path: /etc/notes/notes.conf           # dipasang read-only
+    - path: /etc/notes/notes.conf           # mounted read-only
       content: |
         listen = 0.0.0.0:3000
 ```
 
-- `env` menambah variabel lingkungan di atas env image; nama yang sama memakai nilai Workload. Nama berupa huruf, angka, dan `_` (tidak diawali angka), maksimal 128 entri dan 64 KiB.
-- `files` memasang berkas kecil read-only di setiap instance, maksimal 64 berkas dan 256 KiB per Workload, tidak boleh di dalam mount volume.
-- Mengubah `env` atau `files` adalah perubahan spec: instance diganti lewat rollout biasa.
-- Keduanya tersimpan di revisi Box dan dapat dibaca siapa pun yang boleh membaca Box itu. Pakai `secrets:` untuk referensi Secret ketika KON-3.6 tersedia. Nilai dari Vault akan masuk melalui plugin KON-3.8.
+- `env` adds environment variables on top of the image's env; for the same name, the Workload's value wins. Names are letters, digits, and `_` (not starting with a digit), at most 128 entries and 64 KiB.
+- `files` mounts small read-only files in every instance, at most 64 files and 256 KiB per Workload, and never inside a volume mount.
+- Changing `env` or `files` is a spec change: instances are replaced through a normal rollout.
+- Both are stored in the Box revision and are readable by anyone who may read that Box. Use `secrets:` for Secret references once KON-3.6 is available. Values from Vault will come in through the KON-3.8 plugin.
 
-### Command dan args
+### Command and args
 
-`command` menggantikan `ENTRYPOINT` image dan `args` menggantikan `CMD`. Bila hanya `command` yang diisi, `CMD` image ikut diabaikan.
+`command` replaces the image's `ENTRYPOINT` and `args` replaces its `CMD`. If only `command` is set, the image's `CMD` is ignored too.
 
 ```yaml
 spec:
@@ -118,7 +118,7 @@ spec:
 
 ### CronJob
 
-CronJob menjalankan satu instance sekali jalan menurut jadwal cron. Jalankan dianggap berhasil bila prosesnya keluar dengan kode 0. Daftarkan sebagai anggota Box seperti Workload.
+A CronJob runs one run-to-completion instance on a cron schedule. A run succeeds when its process exits with code 0. List it as a Box member like a Workload.
 
 ```yaml
 apiVersion: kontiner.io/v1alpha1
@@ -133,12 +133,12 @@ apiVersion: kontiner.io/v1alpha1
 kind: CronJob
 metadata: {name: cleanup}
 spec:
-  schedule: "0 2 * * *"          # menit jam tanggal bulan hari; juga @hourly, @daily, @weekly, @monthly
-  timeZone: Asia/Jakarta         # bawaan UTC
-  concurrencyPolicy: Forbid      # Forbid (bawaan) | Allow | Replace
-  startingDeadline: 5m           # bawaan 5m
-  activeDeadline: 1h             # bawaan 1h
-  history: 3                     # bawaan 3, maksimal 20
+  schedule: "0 2 * * *"          # minute hour day-of-month month day-of-week; also @hourly, @daily, @weekly, @monthly
+  timeZone: Asia/Jakarta         # default UTC
+  concurrencyPolicy: Forbid      # Forbid (default) | Allow | Replace
+  startingDeadline: 5m           # default 5m
+  activeDeadline: 1h             # default 1h
+  history: 3                     # default 3, at most 20
   suspend: false
   job:
     image: registry.lab.example/notes:1.0
@@ -149,99 +149,99 @@ spec:
       requests: { cpu: 100m, memory: 64Mi }
 ```
 
-- **Jadwal.** Master menghitung jadwal. CronJob baru tidak langsung berjalan, tetapi menunggu jadwal berikutnya. Bila beberapa jadwal terlewat (misalnya master mati), hanya yang terakhir yang dijalankan, dan hanya bila belum lewat `startingDeadline`. Selebihnya dicatat `Skipped`.
-- **Tempat.** Setiap jalankan ditempatkan seperti instance Workload, berdasarkan request CPU dan memori. Bila belum ada node yang muat, master mencoba lagi setiap putaran sampai `startingDeadline`. Alasannya tampil di kolom NEXT pada `kt get cronjobs`.
-- **Tumpang tindih.** `Forbid` melewati jadwal baru selama jalankan sebelumnya masih berjalan, `Allow` menjalankan keduanya, dan `Replace` menghentikan yang lama.
-- **Batas waktu.** Jalankan yang melewati `activeDeadline` dihentikan dan dicatat `Failed`. Tidak ada percobaan ulang; jalankan berikutnya mengikuti jadwal.
-- **Riwayat dan log.** Jalankan yang selesai tetap tercatat, beserta lognya, sampai melewati `history` per hasil (berhasil, gagal). Lihat dengan `kt get cronjobs`, `kt get instances --box notes`, dan `kt logs wk cleanup` atau `kt logs ins ID`.
-- **Perubahan.** Mengubah CronJob lewat `kt apply` berlaku untuk jalankan berikutnya; yang sedang berjalan dibiarkan selesai. Rollout Workload tidak menyentuh jalankan CronJob. Menghapus CronJob dari Box menghentikan jalankannya dan menghapus riwayatnya.
-- **Batasan.** `job` adalah spec Workload tanpa `replicas`, `volumes`, `readiness`, `init`, `scaling`, `rollout`, dan `progressDeadline`. Volume belum didukung karena volume hanya boleh punya satu penulis. Nama CronJob tidak boleh sama dengan nama Workload di Box yang sama. Jalankan memakai jaringan Box, jadi dapat menghubungi `WORKLOAD.BOX`.
+- **Schedule.** The master computes the schedule. A new CronJob does not run right away; it waits for the next scheduled time. If several times are missed (for example while the master is down), only the last one runs, and only if `startingDeadline` has not passed. The rest are recorded as `Skipped`.
+- **Placement.** Each run is placed like a Workload instance, by its CPU and memory requests. If no node fits yet, the master retries every round until `startingDeadline`. The reason shows in the NEXT column of `kt get cronjobs`.
+- **Overlap.** `Forbid` skips a new run while the previous one is still running, `Allow` runs both, and `Replace` stops the old one.
+- **Time limit.** A run that exceeds `activeDeadline` is stopped and recorded as `Failed`. There are no retries; the next run follows the schedule.
+- **History and logs.** Finished runs stay recorded, with their logs, until they exceed `history` per outcome (succeeded, failed). See them with `kt get cronjobs`, `kt get instances --box notes`, and `kt logs wk cleanup` or `kt logs ins ID`.
+- **Changes.** Changing a CronJob with `kt apply` applies to the next run; a run in progress is left to finish. A Workload rollout does not touch CronJob runs. Removing a CronJob from the Box stops its runs and deletes its history.
+- **Limits.** `job` is a Workload spec without `replicas`, `volumes`, `readiness`, `init`, `scaling`, `rollout`, and `progressDeadline`. Volumes are not supported yet because a volume may only have one writer. A CronJob must not have the same name as a Workload in the same Box. Runs use the Box network, so they can reach `WORKLOAD.BOX`.
 
 ## 3. Apply
 
 ```sh
-kt apply -f notes.yaml --dry-run   # validasi tanpa perubahan
+kt apply -f notes.yaml --dry-run   # validate without changes
 kt apply -f notes.yaml --wait      # rollout Volume → Workload → Service → Ingress
 ```
 
-Apply Box mengembalikan satu ID operasi yang mengagregasi operasi tiap anggota. `--wait` menunggu hasil; timeout CLI tidak membatalkan operasi. Lanjutkan pemantauan dengan `kt operation wait OP_ID`.
+A Box apply returns one operation ID that aggregates the operations of each member. `--wait` waits for the result; a CLI timeout does not cancel the operation. Keep watching with `kt operation wait OP_ID`.
 
-Manifest divalidasi lengkap di sisi client sebelum dikirim, lalu sekali lagi di master. Field yang salah ketik ditolak, bukan diabaikan, dan semua masalah dilaporkan sekaligus.
+The manifest is fully validated on the client before it is sent, and again on the master. Misspelled fields are rejected, not ignored, and every problem is reported at once.
 
-### Cara rollout berjalan
+### How a rollout works
 
-Anggota dikonvergensikan berurutan: Volume, Workload, Service, lalu Ingress. Operasi baru `Succeeded` bila semua anggota siap:
+Members are converged in order: Volume, Workload, Service, then Ingress. The operation is `Succeeded` only once every member is ready:
 
-| Anggota | Siap bila |
+| Member | Ready when |
 | --- | --- |
-| Volume | ada (siklus hidupnya terpisah dari Box) |
-| Workload | semua replika revisi target `Ready`, tidak ada instance lama tersisa |
-| Service | minimal satu endpoint ready dari revisi target |
-| Ingress | controller ingress sudah menerapkan (ack) generasi konfigurasi yang merutekan Ingress itu ke backend ready revisi target |
+| Volume | it exists (its lifecycle is separate from the Box) |
+| Workload | every replica of the target revision is `Ready`, and no old instance is left |
+| Service | at least one ready endpoint from the target revision |
+| Ingress | the ingress controller has applied (acked) the configuration generation that routes the Ingress to ready backends of the target revision |
 
-- **Workload tanpa volume.** Diatur `rollout.maxSurge` (default 1) dan `rollout.maxUnavailable` (default 0):
+- **Workloads without volumes.** Controlled by `rollout.maxSurge` (default 1) and `rollout.maxUnavailable` (default 0):
   ```yaml
   spec:
     rollout: { maxSurge: 1, maxUnavailable: 0 }
     progressDeadline: 10m   # default 10m, 30s–24h
   ```
-  - Jumlah instance, termasuk yang sedang berhenti, tidak pernah melebihi `replicas + maxSurge`.
-  - Instance ready tidak pernah kurang dari `replicas - maxUnavailable`. Instance yang sedang berhenti atau belum ready dihitung tidak tersedia.
-  - Dengan default, bila kapasitas tidak cukup untuk surge, rollout **menunggu** dan gagal saat tenggat dengan alasan "no capacity to surge". Instance tidak diturunkan.
-  - `maxUnavailable: 1` mengizinkan penggantian satu per satu tanpa ruang surge. Pada workload satu replika, ini berarti downtime.
-- **Workload bervolume (single writer).** Instance lama dihentikan dulu. Instance baru baru dijadwalkan ke node pemilik volume setelah ada **bukti**: worker melaporkan `Stopped` dengan volume ter-unmount, atau bukti stop yang diterima saat unfence mencakup instance dan volumenya. Flag fenced atau node yang hilang saja **bukan** bukti.
-- **Instance dengan spec sama dipertahankan.** Instance yang spec Workload-nya identik dengan target dianggap terkini, apa pun revisi pembuatnya. Apply yang hanya mengubah Service/Ingress, atau rollback ke isi yang sedang berjalan, tidak me-restart apa pun.
-- **Gagal dan abort memulihkan.** Penyebab gagal: instance revisi target `Failed`, replika tak terjadwal tanpa jalan maju, atau tenggat lewat. Saat gagal atau di-abort, controller mengonvergensikan Box kembali ke **revisi sukses terakhir** dengan aturan yang sama, termasuk menjalankan ulang instance lama yang sempat dihentikan. Setelah itu operasi selesai `Failed`/`Aborted` dengan alasan, mis. "…; restored revision 2 (last successful)". Tanpa revisi sukses sebelumnya, instance Box dihentikan.
-- **Desired vs. aktual.** Revisi gagal tetap tercatat sebagai desired state. `kt describe box NAME` menampilkan revisi desired, revisi sukses terakhir, operasi terakhir, dan instance aktual. Untuk menyelaraskan, jalankan rollback eksplisit `kt rollback box NAME [--to-revision N] --wait`. Rollback dicatat sebagai revisi baru berisi isi revisi tersebut.
-- **Menghapus Box.** `kt delete box NAME [--wait]` (hanya peran operator) menghapus desired state saat itu juga, sehingga Box hilang dari `get boxes` dan rutenya ditarik. Bila Box punya Ingress, instance baru dihentikan setelah ingress mengakui konfigurasi tanpa rute tersebut. Instance bervolume baru dilupakan setelah worker mengonfirmasi volume dilepas. Volume tetap ada, begitu juga riwayat revisi: `apply` berikutnya untuk nama yang sama melanjutkan nomor revisi. Delete tidak bisa di-abort; untuk mengembalikan Box, apply lagi setelah selesai.
-- **Efek abort pada desired state:** abort, juga saat masih `Pending`, tidak membatalkan pencatatan revisi. Record Box tetap menunjuk revisi yang dibatalkan, sedangkan revisi sukses terakhir yang berjalan. Pakai `rollback box` untuk menyelaraskan.
-- **Revisi terikat ke operasi:** setiap operasi apply menyimpan revisi yang di-rollout-nya (`ref`, mis. `notes@4`). `operation wait` dan Action menampilkan revisi tersebut meskipun apply lain sudah tercatat sesudahnya.
-- **Idempotency key** terikat ke digest bundle dan identitas pemanggil. Retry dengan kunci dan isi yang sama mengembalikan operasi yang sama. Kunci sama dengan isi berbeda ditolak (409). Kunci milik pemanggil lain tidak pernah dianggap replay.
-- **Crash master di tengah apply:** riwayat revisi ditulis dulu, lalu record Box, lalu pengikatan operasi. Retry dengan kunci yang sama menuntaskan apply yang terputus. Tanpa retry, operasi yang tak terikat ke revisi digagalkan controller setelah 1 menit. Nomor revisi tidak pernah dipakai ulang.
-- **Status worker** disimpan di dalam record assignment-nya dengan compare-and-swap. Status hanya diterima untuk instance di node itu dengan placement generation yang sama. Controller hanya memercayainya bila dilaporkan pada fence epoch node saat ini dan node tidak di-fence. Laporan lain ditolak dan agent wajib menghentikan instance tersebut.
-- **Belum ada self-healing kontinu:** controller hanya bekerja di dalam operasi. Instance yang mati setelah rollout sukses belum diganti otomatis.
+  - The number of instances, including those stopping, never exceeds `replicas + maxSurge`.
+  - Ready instances never drop below `replicas - maxUnavailable`. Instances that are stopping or not ready yet count as unavailable.
+  - With the defaults, if there is not enough capacity to surge, the rollout **waits** and fails at the deadline with the reason "no capacity to surge". Instances are not taken down.
+  - `maxUnavailable: 1` allows replacing one at a time without surge room. On a single-replica workload, that means downtime.
+- **Workloads with volumes (single writer).** The old instance is stopped first. The new instance is scheduled to the node that owns the volume only after there is **proof**: the worker reports `Stopped` with the volume unmounted, or proof of stop accepted at unfence covers the instance and its volume. A fenced flag or a lost node alone is **not** proof.
+- **Instances with the same spec are kept.** An instance whose Workload spec is identical to the target counts as current, whatever revision created it. An apply that only changes a Service/Ingress, or a rollback to what is already running, restarts nothing.
+- **Failure and abort restore.** Causes of failure: a target-revision instance is `Failed`, a replica cannot be scheduled with no way forward, or the deadline passes. On failure or abort, the controller converges the Box back to the **last successful revision** with the same rules, including restarting old instances that were stopped. The operation then ends `Failed`/`Aborted` with a reason, for example "…; restored revision 2 (last successful)". Without an earlier successful revision, the Box's instances are stopped.
+- **Desired vs. actual.** A failed revision stays recorded as the desired state. `kt describe box NAME` shows the desired revision, the last successful revision, the latest operation, and the actual instances. To bring them in line, run an explicit rollback: `kt rollback box NAME [--to-revision N] --wait`. A rollback is recorded as a new revision with that revision's contents.
+- **Deleting a Box.** `kt delete box NAME [--wait]` (operator role only) removes the desired state at once, so the Box disappears from `get boxes` and its routes are withdrawn. If the Box has an Ingress, instances are stopped only after the ingress acknowledges a configuration without those routes. Volume-backed instances are forgotten only after the worker confirms the volume is released. Volumes remain, and so does the revision history: the next `apply` for the same name continues the revision numbers. A delete cannot be aborted; to bring the Box back, apply it again once the delete has finished.
+- **Effect of abort on the desired state:** an abort, even while still `Pending`, does not undo recording the revision. The Box record still points at the aborted revision, while the last successful revision is what runs. Use `rollback box` to bring them in line.
+- **Revisions are bound to operations:** each apply operation stores the revision it rolls out (`ref`, for example `notes@4`). `operation wait` and the Action show that revision even if another apply was recorded after it.
+- **Idempotency keys** are bound to the bundle digest and the caller's identity. A retry with the same key and contents returns the same operation. The same key with different contents is rejected (409). Another caller's key is never treated as a replay.
+- **Master crash during an apply:** the revision history is written first, then the Box record, then the operation binding. A retry with the same key finishes an interrupted apply. Without a retry, an operation not bound to a revision is failed by the controller after 1 minute. Revision numbers are never reused.
+- **Worker status** is stored inside its assignment record with compare-and-swap. Status is only accepted for instances on that node with the same placement generation. The controller trusts it only when it is reported at the node's current fence epoch and the node is not fenced. Other reports are rejected and the agent must stop that instance.
+- **No continuous self-healing yet:** the controller only works inside operations. An instance that dies after a successful rollout is not replaced automatically yet.
 
-Hanya satu operasi per Box yang boleh berjalan. Apply kedua ditolak (kode 5) sampai operasi pertama selesai atau dibatalkan dengan `kt operation abort OP_ID`. Apply dengan isi identik tidak membuat revisi baru, tetapi tetap membuat operasi agar Box dikonvergensikan. Setiap apply membawa `Idempotency-Key` acak. Kegagalan jaringan dicoba ulang dengan kunci yang sama, sehingga tidak ada apply ganda.
+Only one operation per Box may run at a time. A second apply is rejected (code 5) until the first operation finishes or is cancelled with `kt operation abort OP_ID`. An apply with identical contents creates no new revision, but still creates an operation so the Box is converged. Every apply carries a random `Idempotency-Key`. Network failures are retried with the same key, so nothing is applied twice.
 
-## 4. Periksa status
-
-```sh
-kt describe box notes      # ✅ revisi desired, sukses terakhir, instance aktual
-kt operation get OP_ID     # ✅ kemajuan dan alasan gagal
-kt logs notes                   # ✅ log terbaru semua instance Box (wk NAME, ins ID)
-kt exec notes-notes-1a2b3c4d -- cat /etc/resolv.conf   # ✅ jalankan perintah di dalam instance
-```
-
-`kt exec ID -- PERINTAH [ARG...]` menjalankan perintah di dalam instance yang
-sedang berjalan, di worker mana pun, lalu mencetak stdout dan stderr-nya. `kt`
-keluar dengan exit code perintah itu. Seperti `kt logs`, permintaan lewat master:
-worker mengambilnya dengan long poll dan menjalankan `runc exec` di namespace
-container, sebagai user dan direktori kerja proses container. Tanpa terminal dan
-tanpa stdin: perintah berjalan sampai selesai, paling lama `--timeout` (default
-30s, maksimal 10m), dan output dibatasi 320 KiB per stream. Hanya identitas
-operator yang boleh, dan master mencatat setiap exec di lognya (`audit: exec in
-...`). Opsi seperti `--timeout` ditulis sebelum ID instance.
-
-## 5. Rollback dan delete
+## 4. Check the status
 
 ```sh
-kt rollback box notes --wait   # ✅ kembalikan seluruh anggota ke revisi sukses terakhir
-kt delete box notes            # hapus Workload/Service/Ingress; Volume tetap ada
+kt describe box notes      # ✅ desired revision, last successful, actual instances
+kt operation get OP_ID     # ✅ progress and failure reason
+kt logs notes                   # ✅ recent logs of every instance in the Box (wk NAME, ins ID)
+kt exec notes-notes-1a2b3c4d -- cat /etc/resolv.conf   # ✅ run a command inside an instance
 ```
 
-Untuk menghapus data, hapus volume secara eksplisit: `kt volume delete notes-data`.
+`kt exec ID -- COMMAND [ARG...]` runs a command inside a running instance, on
+any worker, then prints its stdout and stderr. `kt` exits with that command's
+exit code. Like `kt logs`, the request goes through the master: the worker
+picks it up with a long poll and runs `runc exec` in the container's
+namespaces, as the container process's user and working directory. There is no
+terminal and no stdin: the command runs to completion, for at most `--timeout`
+(default 30s, at most 10m), and output is limited to 320 KiB per stream. Only
+operator identities may use it, and the master logs every exec (`audit: exec in
+...`). Options such as `--timeout` go before the instance ID.
 
-## Deploy dari CI
+## 5. Rollback and delete
 
-Salin [workflow deploy](../examples/github-actions/deploy.yml) ke `.github/workflows/deploy.yml` di repo aplikasi. Simpan manifest Box di `deploy/box.yaml` dengan image yang sudah dipublikasikan ke registry yang dapat diakses node Kontiner. Setiap push ke `main` menjalankan deploy dan menunggu hasil rollout.
+```sh
+kt rollback box notes --wait   # ✅ return every member to the last successful revision
+kt delete box notes            # delete Workloads/Services/Ingresses; Volumes remain
+```
 
-Buat environment `production` di GitHub dan isi empat secret pada contoh di bawah. Untuk runner yang dikelola GitHub, `KONTINER_SERVER` harus berupa URL HTTPS yang dapat dijangkau dari runner. Untuk API internal, gunakan runner self-hosted yang dapat menjangkau API tersebut. Runner self-hosted juga dapat memakai input `context` yang sudah dikonfigurasi di host runner sebagai pengganti empat input koneksi.
+To delete data, delete the volume explicitly: `kt volume delete notes-data`.
+
+## Deploying from CI
+
+Copy the [deploy workflow](../examples/github-actions/deploy.yml) to `.github/workflows/deploy.yml` in the application repo. Keep the Box manifest in `deploy/box.yaml`, with an image already published to a registry the Kontiner nodes can reach. Every push to `main` runs the deploy and waits for the rollout result.
+
+Create a `production` environment in GitHub and fill in the four secrets from the example below. For GitHub-hosted runners, `KONTINER_SERVER` must be an HTTPS URL reachable from the runner. For an internal API, use a self-hosted runner that can reach it. A self-hosted runner can also use the `context` input, configured on the runner host, instead of the four connection inputs.
 
 ```yaml
 - id: deploy
   uses: savana-id/kontiner/actions/kontiner-deploy@v0.1.0
   with:
-    kontiner-version: v0.1.0        # rilis Kontiner yang dijalankan, wajib eksplisit
+    kontiner-version: v0.1.0        # the Kontiner release to run, must be explicit
     manifest: deploy/box.yaml
     server: ${{ secrets.KONTINER_SERVER }}
     ca-cert: ${{ secrets.KONTINER_CA_CERT }}
@@ -250,81 +250,80 @@ Buat environment `production` di GitHub dan isi empat secret pada contoh di bawa
     timeout: 10m
 ```
 
-Action diuji di runner GitHub terhadap master Kontiner dengan agent tersimulasi. Manifest untuk lab pengujian ada di [examples/github-actions/box.yaml](../examples/github-actions/box.yaml).
+The action is tested on GitHub runners against a Kontiner master with simulated agents. The manifest for the test lab is in [examples/github-actions/box.yaml](../examples/github-actions/box.yaml).
 
-Cara kerja action:
-1. Mengunduh `kt` dan `kontiner-deploy` untuk arsitektur runner (amd64 atau arm64) dari rilis `kontiner-version`.
-2. Memverifikasi keduanya terhadap `SHA256SUMS` rilis itu. Tidak ada yang dieksekusi sebelum checksum cocok.
-3. Memastikan `kt version` sama dengan versi yang diminta.
-4. Menjalankan `kt apply -f <manifest> --wait --output json`.
+How the action works:
+1. Downloads `kt` and `kontiner-deploy` for the runner's architecture (amd64 or arm64) from the `kontiner-version` release.
+2. Verifies both against that release's `SHA256SUMS`. Nothing runs before the checksums match.
+3. Checks that `kt version` equals the requested version.
+4. Runs `kt apply -f <manifest> --wait --output json`.
 
-Output step:
+Step outputs:
 - `operation-id`
 - `box`
-- `status`: `Succeeded`, `Failed`, `Aborted`, `Running` (bila timeout), atau `Error`
+- `status`: `Succeeded`, `Failed`, `Aborted`, `Running` (on timeout), or `Error`
 - `timed-out`
 
-Action juga menulis tabel status anggota di ringkasan job.
+The action also writes a table of member status to the job summary.
 
-Setiap run memakai direktori sementara baru (`mktemp -d`), jadi runner self-hosted tidak memakai ulang binary dari job sebelumnya. Langkah terakhir action (`if: always()`) menghapus direktori itu.
+Each run uses a fresh temporary directory (`mktemp -d`), so self-hosted runners never reuse binaries from an earlier job. The action's last step (`if: always()`) deletes that directory.
 
-Teks dari CLI dan API dicetak di antara `::stop-commands::` dengan token acak. Karena itu teks tersebut tidak bisa menjadi workflow command, misalnya `::error::` atau `::add-mask::`.
+Text from the CLI and API is printed between `::stop-commands::` markers with a random token. So that text can never become a workflow command, such as `::error::` or `::add-mask::`.
 
-| Input | Wajib | Keterangan |
+| Input | Required | Description |
 | --- | --- | --- |
-| `manifest` | ya | Path manifest Box |
-| `kontiner-version` | ya | Tag rilis eksplisit, misalnya `v0.1.0`. `latest` ditolak. |
-| `server` | ya, kecuali `context` | URL `https://` API |
-| `ca-cert`, `client-cert`, `client-key` | bersama `server` | PEM dari secret. Lihat cara menerbitkannya di bawah tabel. |
-| `context` | tidak | Context CLI yang sudah dikonfigurasi di runner self-hosted |
-| `timeout` | tidak | Default `15m`. Timeout tidak membatalkan operasi. Step gagal, `operation-id` tetap diisi, dan disertai petunjuk `kt operation wait <ID>`. |
-| `download-url` | tidak | Mirror `https://` aset rilis, misalnya untuk runner tanpa akses GitHub. Isinya tetap diverifikasi dengan `SHA256SUMS`. Mirror `file://` hanya untuk pengujian atau runner tepercaya, dan harus diizinkan dengan env `KONTINER_TRUSTED_FILE_MIRROR=true`. |
+| `manifest` | yes | Path to the Box manifest |
+| `kontiner-version` | yes | An explicit release tag, for example `v0.1.0`. `latest` is rejected. |
+| `server` | yes, unless `context` | `https://` URL of the API |
+| `ca-cert`, `client-cert`, `client-key` | with `server` | PEMs from secrets. See how to issue them below the table. |
+| `context` | no | A CLI context already configured on a self-hosted runner |
+| `timeout` | no | Default `15m`. A timeout does not cancel the operation. The step fails, `operation-id` is still set, and a hint to run `kt operation wait <ID>` is shown. |
+| `download-url` | no | An `https://` mirror of the release assets, for example for runners without GitHub access. Its contents are still verified against `SHA256SUMS`. A `file://` mirror is only for tests or trusted runners, and must be allowed with the env var `KONTINER_TRUSTED_FILE_MIRROR=true`. |
 
-Menerbitkan kredensial CI:
+Issuing CI credentials:
 
 ```sh
 kt master user create github-ci-hello --role deployer --box hello --valid-for 168h --out ci/
 ```
 
-- `--box` (bisa diulang) membatasi identitas ke Box tersebut. Identitas itu tidak bisa apply, melihat, rollback, atau melihat operasi Box lain (API menjawab 403/404). Tanpa `--box`, identitas berlaku untuk semua Box; ini cukup untuk lab saja.
-- Sertifikat deployer berlaku 30 hari secara default, cocok untuk lab. Untuk CI produksi, pakai umur lebih pendek (`--valid-for`, antara 1h dan 8760h) dan `--box`.
-- Ganti kedua secret client sebelum sertifikat kedaluwarsa.
-- Peran deployer hanya bisa apply, melihat operasi apply, dan membatalkan operasinya sendiri.
-- Ketiga PEM ditulis ke direktori sementara privat (0700/0600), dihapus setelah selesai, dan tidak pernah masuk argumen atau log.
+- `--box` (repeatable) limits the identity to those Boxes. The identity cannot apply, view, roll back, or see operations of other Boxes (the API answers 403/404). Without `--box`, the identity applies to every Box; that is only good enough for a lab.
+- Deployer certificates are valid for 30 days by default, which suits a lab. For production CI, use a shorter lifetime (`--valid-for`, between 1h and 8760h) and `--box`.
+- Replace both client secrets before the certificate expires.
+- The deployer role can only apply, view apply operations, and cancel its own operations.
+- The three PEMs are written to a private temporary directory (0700/0600), deleted afterwards, and never appear in arguments or logs.
 
-Gunakan `concurrency` per Box di workflow. Dengan begitu push berikutnya menunggu, alih-alih gagal dengan kode 5 karena operasi lain masih berjalan.
+Use a per-Box `concurrency` group in the workflow. That way the next push waits instead of failing with code 5 because another operation is still running.
 
-### Merilis action ke Marketplace
+### Publishing the action to the Marketplace
 
-Gunakan rilis `vX.Y.Z` yang memuat `action.yml` di root dan sudah lulus **Action e2e**. Di [GitHub Releases](https://github.com/savana-id/kontiner/releases), buka formulir rilis untuk tag tersebut, pilih **Publish this Action to the GitHub Marketplace**, lalu pilih kategori **Deployment**. Akun pemilik repo perlu menerima Marketplace Developer Agreement, dan publikasi memerlukan autentikasi dua faktor. [Dokumentasi GitHub Marketplace](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace)
+Use a `vX.Y.Z` release that has `action.yml` at the root and has passed **Action e2e**. In [GitHub Releases](https://github.com/savana-id/kontiner/releases), open the release form for that tag, select **Publish this Action to the GitHub Marketplace**, then choose the **Deployment** category. The repo owner's account must accept the Marketplace Developer Agreement, and publishing requires two-factor authentication. [GitHub Marketplace documentation](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace)
 
-Setelah `v1` dipromosikan, pemanggilan action dari root memakai `uses: savana-id/kontiner@v1` dengan input yang sama seperti di atas. Gunakan SHA commit rilis sebagai ref untuk memin versi action secara tetap.
+Once `v1` has been promoted, calling the action from the root uses `uses: savana-id/kontiner@v1` with the same inputs as above. Use the release's commit SHA as the ref to pin the action version permanently.
 
-- Tag rilis `vX.Y.Z` menerbitkan binary CLI dan `kontiner-deploy` beserta `SHA256SUMS` (`release.yml`).
-- Tag `v1` adalah tag bergerak untuk action. Tag ini tidak memicu rilis binary.
-- Konfigurasikan **Required reviewers** pada environment `action-release` di pengaturan repo sebelum promosi pertama. Kemudian jalankan **Promote action tag** (`promote-action.yml`) dengan `release: vX.Y.Z`. Setelah disetujui, workflow akan:
-  - menolak pre-release,
-  - memeriksa bahwa rilis punya kelima aset (dua `kt`, dua `kontiner-deploy`, `SHA256SUMS`),
-  - memeriksa bahwa `action-e2e` hijau pada commit tag itu,
-  - baru kemudian memindahkan `v1`.
+- A `vX.Y.Z` release tag publishes the CLI and `kontiner-deploy` binaries with `SHA256SUMS` (`release.yml`).
+- The `v1` tag is a moving tag for the action. It does not trigger a binary release.
+- Configure **Required reviewers** on the `action-release` environment in the repo settings before the first promotion. Then run **Promote action tag** (`promote-action.yml`) with `release: vX.Y.Z`. Once approved, the workflow:
+  - rejects pre-releases,
+  - checks that the release has all five assets (two `kt`, two `kontiner-deploy`, `SHA256SUMS`),
+  - checks that `action-e2e` is green on that tag's commit,
+  - and only then moves `v1`.
 
-Perubahan yang merusak input atau output action berarti `v2`.
+A change that breaks the action's inputs or outputs means `v2`.
 
-### Kontrak `kt apply --wait --output json`
+### The `kt apply --wait --output json` contract
 
-Didefinisikan di `internal/deploy` dan wajib diikuti implementasi `apply`:
+Defined in `internal/deploy`; the `apply` implementation must follow it:
 
-| Kode keluar | Arti | JSON di stdout |
+| Exit code | Meaning | JSON on stdout |
 | --- | --- | --- |
-| 0 | Operasi `Succeeded` | ya |
-| 1 | Operasi `Failed` atau `Aborted` | ya |
-| 2 | Manifest atau argumen tidak valid, tidak ada yang di-apply | tidak |
-| 3 | `--timeout` habis, operasi tetap berjalan | ya (`phase` saat itu) |
-| 4 | API tidak terjangkau atau autentikasi gagal | tidak |
-| 5 | Operasi lain sedang berjalan pada Box ini, tidak ada yang di-apply | tidak |
+| 0 | Operation `Succeeded` | yes |
+| 1 | Operation `Failed` or `Aborted` | yes |
+| 2 | Invalid manifest or arguments; nothing applied | no |
+| 3 | `--timeout` ran out; the operation keeps running | yes (the `phase` at that moment) |
+| 4 | API unreachable or authentication failed | no |
+| 5 | Another operation is running on this Box; nothing applied | no |
 
 ```json
 {"operationId":"op-7","box":"notes","revision":4,"phase":"Succeeded","reason":"",
  "members":[{"kind":"Workload","name":"notes","phase":"Succeeded","reason":""}]}
 ```
-
