@@ -1,90 +1,91 @@
-# Uji kegagalan di lab (KON-4.9)
+# Lab failure tests (KON-4.9)
 
-Empat skenario di bawah mengikuti tabel kegagalan di [DESIGN.md](../DESIGN.md).
-Logika tiap skenario diuji tanpa host di `internal/scenario` (`go test
-./internal/scenario`). Uji lab di bawah tetap wajib sebelum KON-4.9 dianggap
-selesai, karena membuktikan perilaku yang hanya terlihat pada runc, NGINX,
-etcd, dan jaringan nyata.
+The four scenarios below follow the failure table in [DESIGN.md](../DESIGN.md).
+The logic of each scenario is tested without hosts in `internal/scenario`
+(`go test ./internal/scenario`). The lab tests below are still required before
+KON-4.9 counts as done, because they prove behavior that only shows up with
+real runc, NGINX, etcd, and networking.
 
-## Prasyarat
+## Prerequisites
 
-- Satu master dan tiga worker Btrfs (`w1`, `w2`, `w3`) yang sudah join, satu
-  worker ingress, serta Box observability (Prometheus, Loki, Grafana).
-- Workload stateless `web` dengan 4 replika, readiness `/ready`, Service dan
-  Ingress `notes.lab.example`.
-- Workload stateful `db` dengan volume `db-data`.
-- Generator beban HTTP dari luar cluster, misalnya
+- One master and three joined Btrfs workers (`w1`, `w2`, `w3`), one ingress
+  worker, and the observability Box (Prometheus, Loki, Grafana).
+- A stateless `web` workload with 4 replicas, readiness `/ready`, and a Service
+  and Ingress `notes.lab.example`.
+- A stateful `db` workload with the volume `db-data`.
+- An HTTP load generator outside the cluster, for example
   `hey -z 10m -c 50 https://notes.lab.example/`.
-- Catat setiap langkah: waktu, perintah, ID operasi, dan hasil. Simpan log
-  generator beban untuk melihat error dan latency.
+- Record every step: time, command, operation ID, and result. Keep the load
+  generator's logs to see errors and latency.
 
 ## 1. Load balancing
 
-1. Jalankan beban 10 menit. Di Grafana (dashboard Service, Ingress, dan
-   NGINX), pastikan request tersebar ke keempat backend dan tidak ada 5xx.
-2. `kt get instances --box web`: replika tersebar, tidak lebih dari 2 per
+1. Run load for 10 minutes. In Grafana (the Service, Ingress, and NGINX
+   dashboard), check that requests spread across all four backends with no 5xx.
+2. `kt get instances --box web`: replicas are spread out, no more than 2 per
    worker.
-3. Buat satu replika gagal readiness, misalnya dengan endpoint debug aplikasi
-   atau dengan memblokir port. Dalam satu siklus probe, backend itu keluar dari
-   upstream (`nginx -T` di worker ingress) dan error klien tidak bertambah
-   setelah keluar.
-4. Hentikan semua replika: Ingress menjawab 503, bukan timeout.
+3. Make one replica fail readiness, for example with an application debug
+   endpoint or by blocking its port. Within one probe cycle, that backend
+   leaves the upstream (`nginx -T` on the ingress worker) and client errors stop
+   growing once it has left.
+4. Stop every replica: the Ingress answers 503, not a timeout.
 
-**Lulus jika** tidak ada request ke backend yang tidak ready setelah satu
-siklus probe, dan 503 muncul saat tidak ada backend.
+**Passes if** no request reaches a non-ready backend after one probe cycle,
+and 503 appears when there are no backends.
 
-## 2. Worker hilang dan pemulihan
+## 2. Lost worker and recovery
 
-1. Saat beban berjalan, putuskan jaringan `w2` (`ip link set <if> down` atau
-   blokir di firewall). Jangan matikan dayanya.
-2. Setelah batas heartbeat, `kt get nodes` menunjukkan `w2` fenced.
-   Replika `web` di `w2` diganti di worker lain dan rute `w2` ditarik dari
-   NGINX.
-3. Selama partisi, pastikan instance di `w2` tetap hidup secara lokal, tetapi
-   agent `w2` ditolak saat memanggil API dengan token lama.
-4. Pulihkan jaringan. `w2` tidak menerima placement sampai bukti stop
-   diberikan (`stop`, `power`, atau `storage`) dan operator menjalankan
-   uncordon.
-5. Ulangi dengan worker yang memegang `db-data`: volume tidak boleh di-mount
-   writable di worker lain sebelum bukti stop mencakup volume itu.
+1. While load is running, cut `w2`'s network (`ip link set <if> down` or block
+   it in the firewall). Do not power it off.
+2. After the heartbeat limit, `kt get nodes` shows `w2` fenced. The `web`
+   replicas on `w2` are replaced on other workers and `w2`'s routes are
+   removed from NGINX.
+3. During the partition, check that the instances on `w2` keep running
+   locally, but that the `w2` agent is rejected when it calls the API with its
+   old token.
+4. Restore the network. `w2` gets no placements until proof of stop is given
+   (`stop`, `power`, or `storage`) and the operator runs uncordon.
+5. Repeat with the worker that holds `db-data`: the volume must not be mounted
+   writable on another worker before the proof of stop covers that volume.
 
-**Lulus jika** error klien hanya terjadi selama jendela deteksi, tidak ada dua
-writer `db-data`, dan `w2` kembali dalam keadaan cordon.
+**Passes if** client errors only happen during the detection window, there
+are never two writers of `db-data`, and `w2` comes back cordoned.
 
-## 3. Tekanan disk
+## 3. Disk pressure
 
-1. Di `w1`, isi filesystem data sampai di bawah ambang (bawaan: maksimum dari
-   5 GiB atau 5% kapasitas), misalnya dengan
-   `fallocate -l <ukuran> /var/lib/kontiner/fill`.
-2. `kt get nodes` dan panel "Worker tekanan disk" menunjukkan tekanan
-   pada `w1`. Scale `web` naik: replika baru tidak ditempatkan di `w1`. Move
-   volume ke `w1` ditolak dengan alasan tekanan disk.
-3. Pastikan image cache yang tidak dirujuk instance mana pun dan log instance
-   yang sudah dihapus dibersihkan. Volume aktif, image instance yang berjalan,
-   dan backup dalam retensi tetap ada.
-4. Hapus file pengisi. Tekanan hilang setelah ruang kosong melewati ambang
-   ditambah margin 10%, lalu `w1` menerima placement lagi.
+1. On `w1`, fill the data filesystem until it is below the threshold (default:
+   the larger of 5 GiB or 5% of capacity), for example with
+   `fallocate -l <size> /var/lib/kontiner/fill`.
+2. `kt get nodes` and the "Worker tekanan disk" (workers under disk pressure)
+   panel show pressure on `w1`. Scale `web` up: new replicas are not placed on
+   `w1`. Moving a volume to `w1` is rejected with a disk pressure reason.
+3. Check that cached images no instance refers to and logs of deleted
+   instances are cleaned up. Active volumes, images of running instances, and
+   backups within retention are kept.
+4. Delete the filler file. The pressure clears once free space passes the
+   threshold plus a 10% margin, and `w1` accepts placements again.
 
-**Lulus jika** tidak ada placement atau staging baru di `w1` selama tekanan,
-dan tidak ada data aktif yang terhapus.
+**Passes if** there is no new placement or staging on `w1` during the
+pressure, and no active data is deleted.
 
-## 4. Control plane hilang
+## 4. Lost control plane
 
-1. Saat beban berjalan, hentikan container API master dan etcd.
-2. Instance tetap melayani dan NGINX tetap memakai rute terakhir. Error klien
-   tidak bertambah. `kt apply` gagal dengan jelas, tidak menggantung.
-3. Selama master mati, matikan satu replika `web`. NGINX menandainya gagal
-   lewat deteksi pasif dan beban pindah ke replika lain.
-4. Pulihkan etcd dari snapshot terakhir ke volume baru (lihat
-   [setup master](setup-master.md)), lalu jalankan ulang API.
-5. Node, workload, cordon, dan kepemilikan volume kembali sesuai snapshot.
-   Epoch control plane naik, laporan worker untuk generasi lama ditolak, dan
-   assignment kembali konsisten tanpa replika ganda.
+1. While load is running, stop the master API and etcd containers.
+2. Instances keep serving and NGINX keeps using the last routes. Client errors
+   do not grow. `kt apply` fails clearly instead of hanging.
+3. While the master is down, kill one `web` replica. NGINX marks it failed
+   through passive detection and the load moves to the other replicas.
+4. Restore etcd from the latest snapshot onto a new volume (see
+   [master setup](setup-master.md)), then start the API again.
+5. Nodes, workloads, cordons, and volume ownership return to the snapshot's
+   state. The control plane epoch goes up, worker reports for the old
+   generation are rejected, and assignments become consistent again with no
+   duplicate replicas.
 
-**Lulus jika** trafik ke backend sehat tidak terputus selama master mati, dan
-state setelah restore konsisten.
+**Passes if** traffic to healthy backends is not interrupted while the master
+is down, and the state after the restore is consistent.
 
-## Hasil
+## Results
 
-Tuliskan hasil tiap skenario (lulus atau gagal, bukti, ID operasi, tautan
-panel Grafana) di `need-review.md` pada entri KON-4.9.
+Write the result of each scenario (pass or fail, evidence, operation IDs,
+links to Grafana panels) in `need-review.md` under the KON-4.9 entry.
