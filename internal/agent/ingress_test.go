@@ -63,3 +63,17 @@ func TestIngressAcker(t *testing.T) {
 		t.Errorf("acked %v", acked)
 	}
 }
+
+// The ack is sent with a live context, not the one of the finished read.
+func TestIngressAckerAckContextLive(t *testing.T) {
+	a := &IngressAcker{
+		Get: func(context.Context, string) ([]byte, error) {
+			return []byte(`{"headers":{"customRequestHeaders":{"X-Kontiner-Generation":"7"}}}`), nil
+		},
+		Ack: func(ctx context.Context, _ uint64) error { return ctx.Err() },
+	}
+	items := []master.Assignment{{Assignment: cluster.Assignment{InstanceID: "tr-1"}, Box: master.IngressBox, Workload: master.IngressWorkload}}
+	if err := a.Check(context.Background(), items, []ExecStatus{{InstanceID: "tr-1", Ready: true, IP: "10.88.1.5"}}); err != nil {
+		t.Fatalf("ack with a canceled context: %v", err)
+	}
+}
