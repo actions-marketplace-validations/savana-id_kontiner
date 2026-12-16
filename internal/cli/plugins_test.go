@@ -158,3 +158,103 @@ func TestSetupPluginRendersPinnedImage(t *testing.T) {
 		t.Fatal("tag-only image accepted")
 	}
 }
+
+const backupPluginManifest = `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: {{ quote .Box }}}
+spec:
+  members: [{kind: Workload, name: operator}]
+  apiAccess: {scope: objects}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: operator}
+spec:
+  image: {{ quote .Image }}
+  replicas: 1
+  scaling: {mode: manual}
+  resources: {requests: {cpu: 25m, memory: 32Mi}}
+  env: [{name: KONTINER_API_URL, value: {{ quote .APIURL }}}]
+`
+
+// A descriptor with kinds installs one cluster-wide plugin: no --box, its
+// kinds registered with its Box as owner, then its Box applied.
+func TestSetupClusterWidePlugin(t *testing.T) {
+	tmp := t.TempDir()
+	desc := pluginDescriptor{Name: "backup", Version: "v0.1.0", API: "v1", Manifest: "manifest.yaml.tmpl",
+		Image: "registry.example/backup@sha256:" + strings.Repeat("c", 64),
+		Kinds: []pluginKind{{Kind: "Backup", Group: "backup.example.io", Version: "v1",
+			Schema: json.RawMessage(`{"type": "object", "required": ["volume"]}`)}}}
+	b, _ := json.Marshal(desc)
+	path := filepath.Join(tmp, "backup.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, desc.Manifest), []byte(backupPluginManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := []string{"setup", "backup", "--descriptor", path, "--api-url", "https://master.example"}
+	if code, _, errout := run(append(base, "--box", "notes", "--print")...); code != deploy.ExitInvalid || !strings.Contains(errout, "cluster-wide") {
+		t.Fatalf("--box accepted: %d %s", code, errout)
+	}
+	code, out, errout := run(append(base, "--print")...)
+	if code != 0 || !strings.Contains(out, `metadata: {name: "plugin-backup"}`) || !strings.Contains(out, "scope: objects") {
+		t.Fatalf("print: %d %s %s", code, out, errout)
+	}
+
+	e := startAPI(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	if code, _, errout := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
+		t.Fatal(errout)
+	}
+	oldPoll := pollInterval
+	pollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { pollInterval = oldPoll })
+	code, out, errout = run(append(base, "--timeout", "25ms")...)
+	if code != deploy.ExitTimeout || !strings.Contains(out, "kind Backup (backup.example.io/v1) registered, owned by plugin-backup") {
+		t.Fatalf("install: %d %s %s", code, out, errout)
+	}
+	def, err := e.m.GetKind("Backup")
+	if err != nil || def.Owner != "plugin-backup" || def.Group != "backup.example.io" {
+		t.Fatalf("kind: %+v %v", def, err)
+	}
+	if _, err := e.m.GetBox("plugin-backup"); err != nil {
+		t.Fatalf("plugin Box: %v", err)
+	}
+
+	notes := filepath.Join(tmp, "notes.yaml")
+	if err := os.WriteFile(notes, []byte(`apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: notes}
+spec: {members: [{kind: Workload, name: web}, {kind: Backup, name: nightly}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: web}
+spec:
+  image: registry.lab.example/web:1
+  replicas: 1
+  resources: {requests: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: backup.example.io/v1
+kind: Backup
+metadata: {name: nightly}
+spec: {volume: data}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, errout := run("apply", "-f", notes); code != 0 {
+		t.Fatalf("apply: %d %s %s", code, out, errout)
+	}
+	if code, out, errout := run("get", "kinds"); code != 0 || !strings.Contains(out, "Backup") || !strings.Contains(out, "backup.example.io/v1") || !strings.Contains(out, "plugin-backup") {
+		t.Errorf("get kinds: %d %s %s", code, out, errout)
+	}
+	for _, args := range [][]string{{"get", "backups"}, {"get", "objects", "Backup", "-b", "notes"}} {
+		if code, out, errout := run(args...); code != 0 || !strings.Contains(out, "notes") || !strings.Contains(out, "nightly") {
+			t.Errorf("%v: %d %s %s", args, code, out, errout)
+		}
+	}
+	if code, _, errout := run("get", "restores"); code != deploy.ExitInvalid || !strings.Contains(errout, "unknown kind") {
+		t.Errorf("unknown kind: %d %s", code, errout)
+	}
+}

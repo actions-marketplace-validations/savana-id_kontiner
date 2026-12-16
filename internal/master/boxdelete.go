@@ -24,6 +24,9 @@ type deletion struct {
 	// WaitGen is the ingress generation without the Box's routes; instances
 	// stop only once the ingress acknowledged it.
 	WaitGen uint64 `json:"waitGen,omitempty"`
+	// Kinds are the plugin kinds of the Box's objects: their watchers learn
+	// the objects are gone.
+	Kinds []string `json:"kinds,omitempty"`
 }
 
 func deletionKey(opID string) string { return "boxdelete/" + opID }
@@ -72,7 +75,7 @@ func (m *Master) beginDelete(op operation.Operation) error {
 		if gerr != nil {
 			return gerr
 		}
-		raw, _ := json.Marshal(deletion{Box: box, HadIngress: len(rec.Bundle.Ingresses) > 0})
+		raw, _ := json.Marshal(deletion{Box: box, HadIngress: len(rec.Bundle.Ingresses) > 0, Kinds: objectKinds(&rec.Bundle, nil)})
 		if _, err := m.KV.Put(deletionKey(op.ID), raw, 0); err != nil && !errors.Is(err, store.ErrConflict) {
 			return err
 		}
@@ -91,6 +94,16 @@ func (m *Master) beginDelete(op operation.Operation) error {
 	}
 	if err := m.releaseNodePorts(box, nil); err != nil {
 		return err
+	}
+	if d, err := m.loadDeletion(op.ID); err != nil {
+		return err
+	} else if len(d.Kinds) > 0 {
+		if err := m.dropObjectStatuses(box, d.Kinds); err != nil {
+			return err
+		}
+		if err := m.objectsChanged(d.Kinds); err != nil {
+			return err
+		}
 	}
 	if _, err := m.Operations.RecordProgress(op.ID, "removed the desired state; routes withdrawn"); err != nil {
 		return err

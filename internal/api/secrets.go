@@ -34,26 +34,39 @@ func (s *Server) secretBoxAllowed(w http.ResponseWriter, r *http.Request, id Ide
 		if id.MayUseBox(target) {
 			return true
 		}
-	} else if !master.SystemBox(target) && len(id.Cert.Subject.OrganizationalUnit) == 1 {
-		instance, epoch, _ := strings.Cut(id.Cert.Subject.OrganizationalUnit[0], "/")
-		if epoch != strconv.FormatInt(s.controlPlaneEpoch(), 10) {
-			forbiddenBox(w, id, target)
-			return false
-		}
-		a, err := s.M.InstanceAssignment(instance)
-		if err == nil && "box:"+a.Box == id.Name && a.APIAccess && !a.Stop {
-			node, nerr := s.M.Nodes.Get(a.Node)
-			rec, rerr := s.M.GetBox(a.Box)
-			if nerr == nil && !node.Fenced && node.FenceEpoch == a.PlacedEpoch && rerr == nil && rec.CurrentPluginAssignment(a) {
-				scope := rec.Bundle.APIAccess
-				if scope != nil && scope.Scope == "secrets:write" && len(scope.Boxes) == 1 && scope.Boxes[0] == target {
-					return true
-				}
+	} else if !master.SystemBox(target) {
+		if rec, ok := s.pluginCaller(id); ok {
+			scope := rec.Bundle.APIAccess
+			if scope.Scope == manifest.ScopeSecretsWrite && len(scope.Boxes) == 1 && scope.Boxes[0] == target {
+				return true
 			}
 		}
 	}
 	forbiddenBox(w, id, target)
 	return false
+}
+
+// pluginCaller returns the plugin Box of a box:NAME identity when it is a
+// live instance of that Box's current revision, with API access, on an
+// unfenced node, issued under the current control-plane epoch.
+func (s *Server) pluginCaller(id Identity) (master.BoxRecord, bool) {
+	if id.Role != ca.RoleBox || len(id.Cert.Subject.OrganizationalUnit) != 1 {
+		return master.BoxRecord{}, false
+	}
+	instance, epoch, _ := strings.Cut(id.Cert.Subject.OrganizationalUnit[0], "/")
+	if epoch != strconv.FormatInt(s.controlPlaneEpoch(), 10) {
+		return master.BoxRecord{}, false
+	}
+	a, err := s.M.InstanceAssignment(instance)
+	if err != nil || "box:"+a.Box != id.Name || !a.APIAccess || a.Stop {
+		return master.BoxRecord{}, false
+	}
+	node, nerr := s.M.Nodes.Get(a.Node)
+	rec, rerr := s.M.GetBox(a.Box)
+	if nerr != nil || node.Fenced || node.FenceEpoch != a.PlacedEpoch || rerr != nil || !rec.CurrentPluginAssignment(a) || rec.Bundle.APIAccess == nil {
+		return master.BoxRecord{}, false
+	}
+	return rec, true
 }
 
 func secretNames(bundle manifest.Bundle) map[string]bool {

@@ -59,6 +59,8 @@ type Master struct {
 	sched sync.Mutex
 	// kick, when a Controller runs, queues a Box whose state changed.
 	kick atomic.Pointer[func(box string)]
+	// objWatch wakes the watchers of plugin objects (WatchObjects).
+	objWatch notifier
 	// revocations caches the revoked client identities for the API.
 	revocations revocationCache
 }
