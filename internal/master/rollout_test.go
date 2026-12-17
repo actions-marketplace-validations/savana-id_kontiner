@@ -31,6 +31,9 @@ type lab struct {
 	// silent nodes stop reporting (their agent is down)
 	silent map[string]bool
 	ips    map[string]string // instance -> internal address, like the agent's IPAM
+	// lost instances report Failed, as after their agent restarted and
+	// cleaned them up.
+	lost map[string]bool
 	// cores, when set, is the CPU use each ready instance reports.
 	cores *float64
 }
@@ -71,7 +74,7 @@ func newLab(t *testing.T, nodes ...cluster.Node) *lab {
 			t.Fatal(err)
 		}
 	}
-	return &lab{t: t, m: m, now: now, behave: map[string]string{}, unmount: true, ingress: true, silent: map[string]bool{}, ips: map[string]string{}}
+	return &lab{t: t, m: m, now: now, behave: map[string]string{}, unmount: true, ingress: true, silent: map[string]bool{}, ips: map[string]string{}, lost: map[string]bool{}}
 }
 
 func node(name string, cpu int64, vols ...string) cluster.Node {
@@ -113,6 +116,8 @@ func (l *lab) workers() {
 			switch {
 			case a.Stop:
 				r.Phase, r.VolumesUnmounted = instance.PhaseStopped, l.unmount
+			case l.lost[a.InstanceID]:
+				r.Phase, r.Reason, r.VolumesUnmounted = instance.PhaseFailed, "agent restarted; instance cleaned up", true
 			case l.behave[tag] == "done": // a job that finished
 				r.Phase, r.Exit = instance.PhaseFailed, &instance.ExitStatus{Exited: true}
 			case l.behave[tag] == "fail":
@@ -329,6 +334,56 @@ func TestFirstApplyFailureStopsEverything(t *testing.T) {
 	}
 	if _, err := l.m.RollbackBox("shop", 0, "", "ops/ci"); !errors.Is(err, ErrNoRollbackTarget) {
 		t.Errorf("rollback without target: %v", err)
+	}
+}
+
+// Re-applying the last successful revision after its agent restarted and
+// cleaned up an instance replaces that instance: it must not fail the
+// operation and stop the whole Box (as it did to the ingress controller).
+func TestReconvergeReplacesInstanceLostToAgentRestart(t *testing.T) {
+	l := newLab(t, node("a", 1000))
+	l.until(l.applyDoc(shop("1", 1, "  rollout: {maxSurge: 0, maxUnavailable: 1}\n")).ID, nil)
+	all, _, _ := l.m.assignments()
+	for id := range all {
+		l.lost[id] = true
+	}
+	l.workers()
+	op := l.until(l.applyDoc(shop("1", 1, "  rollout: {maxSurge: 0, maxUnavailable: 1}\n")).ID, nil)
+	byRev, r, _ := l.count()
+	if op.Phase != operation.Succeeded || byRev[1] != 1 || r != 1 {
+		t.Fatalf("re-converge: %s %q %v ready=%d", op.Phase, op.Reason, byRev, r)
+	}
+	after, _, _ := l.m.assignments()
+	for id := range after {
+		if l.lost[id] {
+			t.Errorf("lost instance %s still assigned", id)
+		}
+	}
+}
+
+// When re-converging the last successful revision fails anyway, its
+// instances are left running instead of the Box being stopped.
+func TestReconvergeFailureKeepsLastSuccessfulRunning(t *testing.T) {
+	l := newLab(t, node("a", 1000), node("b", 1000))
+	l.until(l.apply("1", 2).ID, nil)
+	l.behave["1"] = "slow" // replacements never become ready
+	all, _, _ := l.m.assignments()
+	var lostID string
+	for id := range all {
+		lostID = id
+		break
+	}
+	l.lost[lostID] = true
+	l.workers()
+	id := l.apply("1", 2).ID
+	l.step()
+	l.now = l.now.Add(manifest.DefaultProgressDeadline) // the replacement never got ready
+	op := l.until(id, nil)
+	if op.Phase != operation.Failed || !strings.Contains(op.Reason, "left running") {
+		t.Fatalf("%s %q", op.Phase, op.Reason)
+	}
+	if byRev, _, _ := l.count(); byRev[1] != 2 {
+		t.Errorf("instances of the last successful revision stopped: %v", byRev)
 	}
 }
 
@@ -673,5 +728,76 @@ func TestApplyProvisionUnschedulable(t *testing.T) {
 	}
 	if reqs, _ := l.m.volumeRequests(); len(reqs) != 0 {
 		t.Errorf("volume requested though nothing fits: %+v", reqs)
+	}
+}
+
+// After an agent restart cleans up every instance of a Box outside any
+// operation, the controller re-applies the Box by itself once the backoff
+// has passed, so the Box comes back without an operator.
+func TestRepairAfterAgentRestart(t *testing.T) {
+	l := newLab(t, node("a", 2000))
+	l.until(l.apply("1", 2).ID, nil)
+	all, _, _ := l.m.assignments()
+	for id := range all {
+		l.lost[id] = true
+	}
+	l.workers()
+	l.step()
+	ops, _ := l.m.Operations.List()
+	if len(ops) != 1 {
+		t.Fatalf("repaired within the backoff: %d operations", len(ops))
+	}
+	st, err := l.m.GetBoxStatus("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mem := range st.Members {
+		if (mem.Kind == "Workload" || mem.Kind == "Service") && mem.Phase != "Degraded" {
+			t.Errorf("status after the instances failed: %s %s %s %q", mem.Kind, mem.Name, mem.Phase, mem.Reason)
+		}
+	}
+	l.now = l.now.Add(RepairBackoff)
+	var repair operation.Operation
+	for i := 0; i < 80 && repair.ID == ""; i++ {
+		l.step()
+		ops, _ = l.m.Operations.List()
+		for _, op := range ops {
+			if op.Caller == RepairCaller {
+				repair = op
+			}
+		}
+	}
+	if repair.ID == "" {
+		t.Fatal("no repair operation")
+	}
+	op := l.until(repair.ID, nil)
+	byRev, r, _ := l.count()
+	if op.Phase != operation.Succeeded || byRev[1] != 2 || r != 2 {
+		t.Fatalf("repair: %s %q %v ready=%d", op.Phase, op.Reason, byRev, r)
+	}
+	if rec, _ := l.m.GetBox("shop"); rec.Revision != 1 {
+		t.Errorf("repair recorded revision %d", rec.Revision)
+	}
+	// Healthy now: no further repair.
+	l.now = l.now.Add(RepairBackoff)
+	l.step()
+	l.step()
+	ops, _ = l.m.Operations.List()
+	if len(ops) != 2 {
+		t.Errorf("%d operations after a healthy repair", len(ops))
+	}
+}
+
+// A Box whose desired revision never succeeded is the deployer's to fix:
+// its failed instances are not repaired.
+func TestNoRepairOfUnprovenRevision(t *testing.T) {
+	l := newLab(t, node("a", 2000))
+	l.behave["1"] = "fail"
+	l.until(l.apply("1", 1).ID, nil)
+	l.now = l.now.Add(RepairBackoff)
+	l.step()
+	l.step()
+	if ops, _ := l.m.Operations.List(); len(ops) != 1 {
+		t.Errorf("%d operations: an unproven revision was repaired", len(ops))
 	}
 }

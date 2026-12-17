@@ -47,8 +47,10 @@ func (a *IngressAcker) Check(ctx context.Context, items []master.Assignment, loc
 		if !ok || !st.Ready || st.IP == "" {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		body, err := a.Get(ctx, traefik.GenerationURL(st.IP))
+		// The read gets its own timeout: the ack below must not reuse a
+		// context that is already canceled.
+		getCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		body, err := a.Get(getCtx, traefik.GenerationURL(st.IP))
 		cancel()
 		if errors.Is(err, errNotLoaded) {
 			return nil // Traefik has not fetched its first configuration yet

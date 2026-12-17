@@ -44,6 +44,10 @@ type Assignment struct {
 	// Keep holds a finished run's record (and so its logs) for the
 	// CronJob's history: collect does not delete it while set.
 	Keep bool `json:"keep,omitempty"`
+	// Replace marks an instance an operator asked to replace (kt delete
+	// instance): converge treats it as outdated, so a replacement is placed
+	// and made ready before it is stopped, as in a rolling update.
+	Replace bool `json:"replace,omitempty"`
 	// PlacedEpoch is the node's fence epoch when the instance was placed.
 	PlacedEpoch uint64          `json:"placedEpoch"`
 	CreatedAt   time.Time       `json:"createdAt"`
@@ -99,6 +103,9 @@ type RolloutState struct {
 	Failure         string    `json:"failure,omitempty"`
 	RestoreRevision int64     `json:"restoreRevision,omitempty"`
 	RestoreSince    time.Time `json:"restoreSince,omitempty"`
+	// KeepRunning: the failed apply re-converged the last successful
+	// revision, so its instances are left running rather than stopped.
+	KeepRunning bool `json:"keepRunning,omitempty"`
 	// IngressGen is, per Ingress member, the first ingress configuration
 	// generation that routes it to a ready backend of the target revision.
 	IngressGen map[string]uint64 `json:"ingressGen,omitempty"`
@@ -337,13 +344,17 @@ func transient(err error) bool {
 }
 
 // reconcileCluster runs the tasks that are not about one Box operation:
-// cron jobs and forgetting stopped instances.
+// cron jobs, forgetting stopped instances, and repairing Boxes whose
+// instances failed outside an operation.
 func (m *Master) reconcileCluster(now time.Time) error {
 	var errs []error
 	if err := m.reconcileCronJobs(now); err != nil {
 		errs = append(errs, fmt.Errorf("cronjobs: %w", err))
 	}
 	if err := m.collect(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := m.repairBoxes(now); err != nil {
 		errs = append(errs, err)
 	}
 	if err := m.reconcileRestoreHold(); err != nil {
@@ -482,7 +493,11 @@ func (m *Master) reconcileApply(op operation.Operation, now time.Time) error {
 		if op.Phase == operation.Aborting {
 			failure = "aborted"
 		} else {
-			members, why, done, err := m.converge(rec, &st, now)
+			// The last successful revision is proven: a failed instance of
+			// it (its agent restarted, its node lost it) is replaced, not a
+			// reason to fail the operation.
+			proven := rec.Revision == state.LastSucceededRevision
+			members, why, done, err := m.converge(rec, &st, proven, now)
 			if err != nil {
 				return err
 			}
@@ -515,7 +530,10 @@ func (m *Master) reconcileApply(op operation.Operation, now time.Time) error {
 		st.Restoring, st.Failure, st.RestoreSince = true, failure, now
 		st.RestoreRevision = state.LastSucceededRevision
 		if st.RestoreRevision == rec.Revision {
-			st.RestoreRevision = 0 // never restore to the revision that just failed
+			// Converging the last successful revision again failed: there
+			// is nothing better to restore, and stopping the Box would turn
+			// an incident into an outage. Leave its instances as they are.
+			st.RestoreRevision, st.KeepRunning = 0, true
 		}
 		for i := range st.Members {
 			if st.Members[i].Phase != string(operation.Succeeded) && st.Members[i].Reason == "" {
@@ -545,6 +563,9 @@ func (m *Master) restore(op operation.Operation, rec BoxRecord, st RolloutState,
 		_, err := m.Operations.Transition(op.ID, []operation.Phase{operation.Running, operation.Aborting}, final, prefix+"; "+note)
 		return err
 	}
+	if st.KeepRunning {
+		return finish(fmt.Sprintf("revision %d is the last successful one; its instances were left running", rec.Revision))
+	}
 	var target BoxRecord
 	if st.RestoreRevision > 0 {
 		var err error
@@ -555,7 +576,7 @@ func (m *Master) restore(op operation.Operation, rec BoxRecord, st RolloutState,
 		target = BoxRecord{Name: rec.Name} // nothing to restore: stop the Box's instances
 	}
 	scratch := RolloutState{IngressGen: map[string]uint64{}}
-	_, why, done, err := m.converge(target, &scratch, now)
+	_, why, done, err := m.converge(target, &scratch, st.RestoreRevision > 0, now)
 	if err != nil {
 		return err
 	}
@@ -585,8 +606,9 @@ func deadline(rec BoxRecord) time.Duration {
 // converge takes one step towards rec for every member, in order Volume,
 // Workload, Service, Ingress, and reports member state, a failure reason, and
 // whether everything is ready. Instances of the Box that belong to no
-// workload of rec are stopped.
-func (m *Master) converge(rec BoxRecord, st *RolloutState, now time.Time) ([]deploy.Member, string, bool, error) {
+// workload of rec are stopped. When rec is proven (it succeeded before),
+// failed instances of it are replaced instead of failing the rollout.
+func (m *Master) converge(rec BoxRecord, st *RolloutState, proven bool, now time.Time) ([]deploy.Member, string, bool, error) {
 	all, revs, err := m.assignments()
 	if err != nil {
 		return nil, "", false, err
@@ -619,7 +641,7 @@ func (m *Master) converge(rec BoxRecord, st *RolloutState, now time.Time) ([]dep
 		}
 	}
 	for _, w := range rec.Bundle.Workloads {
-		mem, failure, done, err := m.convergeWorkload(rec, w, all, revs, nodes, list, now)
+		mem, failure, done, err := m.convergeWorkload(rec, w, proven, all, revs, nodes, list, now)
 		if err != nil {
 			return nil, "", false, err
 		}
@@ -689,7 +711,7 @@ func (m *Master) endpoints(rec BoxRecord, s manifest.ServiceSpec, all map[string
 	return out
 }
 
-func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], all map[string]Assignment,
+func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], proven bool, all map[string]Assignment,
 	revs map[string]int64, nodes map[string]cluster.Node, list []cluster.Node, now time.Time) (deploy.Member, string, bool, error) {
 
 	mem := deploy.Member{Kind: "Workload", Name: w.Name, Phase: string(operation.Running)}
@@ -704,7 +726,7 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 		switch {
 		case a.Stop:
 			stopping++
-		case currentFor(a, w) && a.APIAccess == rec.apiAccessFor(w.Name) &&
+		case currentFor(a, w) && !a.Replace && a.APIAccess == rec.apiAccessFor(w.Name) &&
 			(len(a.Volumes) != 0 || (nodes[a.Node].SystemWorker == systemOnly && !evicting(nodes[a.Node]))):
 			// A stateless instance on a draining or fenced node is replaced
 			// elsewhere like an outdated one; one with volumes stays with
@@ -717,6 +739,22 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 	sort.Slice(cur, func(i, j int) bool { return cur[i].InstanceID < cur[j].InstanceID })
 	sort.Slice(old, func(i, j int) bool { return old[i].InstanceID < old[j].InstanceID })
 	readyCur, readyOld := 0, 0
+	if proven {
+		// A failed instance of a proven revision is an incident, not a bad
+		// revision: stop it so a replacement is placed below.
+		var live []Assignment
+		for _, a := range cur {
+			if s := trusted(a, nodes); s != nil && s.Phase == instance.PhaseFailed {
+				stopping++
+				if err := m.stop(a, revs[a.InstanceID]); err != nil {
+					return mem, "", false, err
+				}
+				continue
+			}
+			live = append(live, a)
+		}
+		cur = live
+	}
 	for _, a := range cur {
 		if s := trusted(a, nodes); s != nil && s.Phase == instance.PhaseFailed {
 			reason := s.Reason

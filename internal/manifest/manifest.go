@@ -258,6 +258,10 @@ type WorkloadSpec struct {
 	// ProgressDeadline fails a rollout that has not converged in this long
 	// (default 10m).
 	ProgressDeadline string `yaml:"progressDeadline,omitempty" json:"progressDeadline,omitempty"`
+	// RestartedAt (RFC 3339) is set by kt rollout restart. Changing it
+	// replaces every instance with a rolling update although nothing else
+	// changed. An apply that leaves it out keeps the current value.
+	RestartedAt string `yaml:"restartedAt,omitempty" json:"restartedAt,omitempty"`
 }
 
 // Deadline returns the progress deadline.
@@ -915,6 +919,11 @@ func checkWorkload(at string, s WorkloadSpec, members map[string]bool, p *proble
 	}
 	if s.Replicas < 0 {
 		p.add(at, "replicas must not be negative")
+	}
+	if s.RestartedAt != "" {
+		if _, err := time.Parse(time.RFC3339Nano, s.RestartedAt); err != nil {
+			p.add(at, "restartedAt %q must be an RFC 3339 time", s.RestartedAt)
+		}
 	}
 	for _, list := range [][]string{s.Command, s.Args} {
 		for _, a := range list {
