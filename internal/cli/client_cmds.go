@@ -531,8 +531,12 @@ func runRollback(args []string, stdout, stderr io.Writer) int {
 }
 
 func runDelete(args []string, stdout, stderr io.Writer) int {
+	if len(args) >= 1 && isInstance(args[0]) {
+		return runDeleteInstance(args[1:], stdout, stderr)
+	}
 	if len(args) < 2 || !isBox(args[0]) || strings.HasPrefix(args[1], "-") {
 		fmt.Fprintln(stderr, "Usage: kt delete box NAME [--wait [--timeout 15m]] [--output text|json]")
+		fmt.Fprintln(stderr, "       kt delete instance ID [--wait [--timeout 15m]] [--output text|json]")
 		return deploy.ExitInvalid
 	}
 	name := args[1]
