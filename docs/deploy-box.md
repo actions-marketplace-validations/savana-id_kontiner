@@ -105,6 +105,42 @@ spec:
 - Changing `env` or `files` is a spec change: instances are replaced through a normal rollout.
 - Both are stored in the Box revision and are readable by anyone who may read that Box. Use `secrets:` for Secret references once KON-3.6 is available. Values from Vault will come in through the KON-3.8 plugin.
 
+### Configs: editable config outside the manifest
+
+A Config is like a Secret, but stored in plain text so you can read it back and edit it. Each of its keys becomes a file or an environment variable. Editing it rolls out every Workload in the Box that uses it. You don't have to apply anything.
+
+```sh
+kt config set notes app --from-file notes.conf=./notes.conf --from-literal LOG_LEVEL=info
+kt config edit notes app --wait     # opens $KT_EDITOR, $EDITOR or vi; saving rolls the users out
+kt config get notes app             # the values, as YAML (-o json)
+kt get configs --box notes          # names and keys
+kt config delete notes app          # refused while a Workload uses it
+```
+
+```yaml
+spec:
+  configs:
+    - { ref: app, mountPath: /etc/notes }   # /etc/notes/notes.conf, /etc/notes/LOG_LEVEL (read-only)
+  configEnvFrom:
+    - { ref: app }                          # one env var per key; `env` wins on the same name
+```
+
+- A Config belongs to one Box (`kt config set BOX NAME`). It can be created before the Box. An apply that references a missing Config is rejected.
+- Keys are file names (letters, digits, `_`, `.`, `-`). A Config used by `configEnvFrom` needs keys that are valid env names. A Config holds at most 64 keys and 128 KiB of text.
+- When the master records a revision, it copies the Config's contents into that revision. So instances always run the contents of their revision. An edit makes a new revision, rolled out under the Workload's usual rules (`maxSurge`, `maxUnavailable`, readiness, restore on failure). An edit that wouldn't fit a Workload that uses the Config (a bad env name, too many files) is rejected before it is saved.
+- If the Box has another operation in progress, the edit is saved and `kt config` prints a warning. The controller rolls it out once that operation ends.
+- Every apply, restart, and rollback takes the Configs' current contents. A rollback doesn't bring back old Config contents.
+- It is not a secret: operators and deployers of the Box can read it. Workers older than the master ignore Configs, so upgrade workers before using them.
+- **From Vault:** declare an `ExternalConfig` member (`spec.vaultPath`, like `ExternalSecret`). The Vault plugin keeps the Config of the same name in sync, and each new Vault version rolls out its workloads. A Config synced from Vault can't be changed with `kt config set` or `kt config edit`. See `plugins/external-secret-operator-vault/README.md`.
+
+### Secrets roll out too
+
+Changing a Secret also rolls out the Workloads of its Box that use it (`secrets:` or `secretEnvFrom`). That covers `kt secret set` and a Vault sync of an `ExternalSecret`. The revision records only a fingerprint of each Secret (a hash of its ciphertext), never the values. Instances still read the values when they start. Creating a Secret that a Workload already references also rolls it out.
+
+Deleting a Secret does not roll anything out on its own. The next rollout of the Box starts its instances without the Secret. If another operation of the Box is in progress, the Secret or Config is saved, and the controller rolls it out once that operation ends.
+
+After upgrading the master, the first apply of a Box whose Workloads use Secrets rolls them out once, because it records the fingerprints for the first time.
+
 ### Command and args
 
 `command` replaces the image's `ENTRYPOINT` and `args` replaces its `CMD`. If only `command` is set, the image's `CMD` is ignored too.

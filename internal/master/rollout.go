@@ -357,6 +357,9 @@ func (m *Master) reconcileCluster(now time.Time) error {
 	if err := m.repairBoxes(now); err != nil {
 		errs = append(errs, err)
 	}
+	if err := m.refreshPending(now); err != nil {
+		errs = append(errs, err)
+	}
 	if err := m.reconcileRestoreHold(); err != nil {
 		errs = append(errs, fmt.Errorf("restore hold: %w", err))
 	}

@@ -62,6 +62,28 @@ created. Use a statically built `kt`. For rotation without recreating, choose
 a file projection through `secrets:` with `ref: notes-config` and
 `mountPath: /run/secrets/notes`.
 
+### Plain-text configuration: ExternalConfig
+
+Non-secret configuration can live in Vault too. List an `ExternalConfig`
+member. The operator copies every string field of
+`kv/kontiner/notes/VAULTPATH` into the Box Config of the same name, and each
+field becomes a key. The read policy below already covers it.
+
+```yaml
+apiVersion: kontiner.io/v1alpha1
+kind: ExternalConfig
+metadata:
+  name: notes-settings
+spec:
+  vaultPath: settings     # kv/kontiner/notes/settings; defaults to the name
+```
+
+Workloads use it like any Config, with `configs:` (files) or `configEnvFrom:`
+(env). A new Vault version rolls them out. `kt config get notes
+notes-settings` shows the values. `kt config set` and `kt config edit` refuse
+to change it: edit it in Vault. A workload may reference the Config before the
+first sync. It then starts without it, and the first sync rolls it out.
+
 Use a Kontiner operator and an HTTPS master address reachable from instances.
 Add `--vault-ca vault-ca.pem` if Vault uses a private CA.
 
@@ -89,8 +111,9 @@ path "kv/data/kontiner/notes/*" {
 Run the command again without `--print` to install the plugin. Use
 `kt get es --box notes` to see the declarations and relative Vault paths. Once a
 sync succeeds, `kt get secret --box notes` shows the `notes-config` metadata.
-Workloads with `secretEnvFrom` receive env at startup. Recreate instances to
-read the latest version. Older setups with `--bindings` still run during
+Workloads with `secretEnvFrom` receive env at startup. When a sync changes the
+Secret, Kontiner rolls out the workloads that use it, so they read the latest
+version. Older setups with `--bindings` still run during
 migration; ExternalSecret declarations take precedence.
 
 Rerunning setup with the same descriptor and inputs keeps the workload
