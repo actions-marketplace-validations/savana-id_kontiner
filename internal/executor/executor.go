@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -109,6 +110,9 @@ type Executor struct {
 	mu   sync.Mutex
 	inst map[string]*inst
 	cpu  *cgroupstat.Sampler
+	// mem holds each instance's memory use at its latest CPU sample.
+	memMu sync.Mutex
+	mem   map[string]uint64
 }
 
 type inst struct {
@@ -125,6 +129,16 @@ type inst struct {
 	envPipe    *secretEnvPipe
 	// reason is the terminal reason without the teardown note.
 	reason string
+	// logs takes the instance's events while its process runs; nil before
+	// and after. Guarded by Executor.mu.
+	logs *logbuf.InstanceLog
+}
+
+// event records an event in the instance's log (e.mu held).
+func (in *inst) event(format string, args ...any) {
+	if in.logs != nil {
+		_ = in.logs.Event(fmt.Sprintf(format, args...))
+	}
 }
 
 var _ agent.Executor = (*Executor)(nil)
@@ -154,7 +168,7 @@ func New(cfg Config) *Executor {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
-	return &Executor{cfg: cfg, inst: map[string]*inst{}, cpu: cgroupstat.NewSampler()}
+	return &Executor{cfg: cfg, inst: map[string]*inst{}, cpu: cgroupstat.NewSampler(), mem: map[string]uint64{}}
 }
 
 // CPUCores implements agent.CPUSource from the instance's cgroup.
@@ -163,11 +177,36 @@ func (e *Executor) CPUCores(id string) (float64, bool) {
 		return 0, false
 	}
 	u, err := e.cpu.Sample(id, filepath.Join(e.cfg.CgroupRoot, e.cfg.CgroupParent, id))
+	e.memMu.Lock()
+	if err == nil && u.HasMemoryStats {
+		e.mem[id] = u.MemoryCurrent
+	} else {
+		delete(e.mem, id)
+	}
+	e.memMu.Unlock()
 	return u.Cores, err == nil && u.HasCores
 }
 
+// MemoryBytes implements agent.MemorySource: the memory use read with the
+// instance's latest CPU sample.
+func (e *Executor) MemoryBytes(id string) (uint64, bool) {
+	e.memMu.Lock()
+	defer e.memMu.Unlock()
+	b, ok := e.mem[id]
+	return b, ok
+}
+
 // Retain implements agent.CPUSource.
-func (e *Executor) Retain(live map[string]bool) { e.cpu.Retain(live) }
+func (e *Executor) Retain(live map[string]bool) {
+	e.cpu.Retain(live)
+	e.memMu.Lock()
+	for id := range e.mem {
+		if !live[id] {
+			delete(e.mem, id)
+		}
+	}
+	e.memMu.Unlock()
+}
 
 // instanceIDRE keeps an instance ID safe as a path element, runc ID, and
 // cgroup name. IDs are <box>-<workload>-<8 hex>: up to 63+1+63+1+8 = 136.
@@ -212,6 +251,9 @@ func (e *Executor) Stop(ctx context.Context, id string) error {
 	}
 	retry := in.st.Phase.Terminal() && in.cleanupErr != nil
 	first := !in.stopping
+	if first {
+		in.event("stopping: SIGTERM, then SIGKILL after %s", e.cfg.StopGrace)
+	}
 	in.stopping = true
 	in.cancel()
 	e.mu.Unlock()
@@ -247,6 +289,9 @@ func (e *Executor) terminate(in *inst) {
 	case <-time.After(e.cfg.StopGrace):
 	}
 	fmt.Fprintf(e.cfg.Log, "executor: %s did not stop within %s; killing\n", id, e.cfg.StopGrace)
+	e.mu.Lock()
+	in.event("did not stop within %s: SIGKILL", e.cfg.StopGrace)
+	e.mu.Unlock()
 	_ = e.cfg.Runtime.Kill(ctx, id, "SIGKILL")
 	select {
 	case <-in.exited:
@@ -313,11 +358,16 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 			in.started = true
 			in.st.Phase = instance.PhaseRunning
 			in.st.Reason = ""
+			in.logs = logs
+			in.event("started: image %s, revision %d, on %s", in.a.Image, in.a.RevisionNum, in.a.Node)
 		}
 		e.mu.Unlock()
 	}
 	if err != nil {
 		close(in.exited)
+		if !errors.Is(err, errStopped) {
+			e.startFailed(in, logs, err)
+		}
 		if logs != nil {
 			logs.Close()
 		}
@@ -334,13 +384,59 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 	close(in.exited)
 	in.cancel() // stop the readiness probe
 	<-materialDone
-	logs.Close()
 	exit := exitStatus(cmd, werr)
+	e.mu.Lock()
+	oom := e.oomKilled(id)
+	switch {
+	case in.stopping:
+		in.event("stopped (%s)", describeExit(exit, werr))
+	case oom:
+		in.event("killed: out of memory (limit %s; %s)", in.a.Spec.Resources.Limits.Memory, describeExit(exit, werr))
+	default:
+		in.event("exited unexpectedly (%s)", describeExit(exit, werr))
+	}
+	in.logs = nil
+	e.mu.Unlock()
+	logs.Close()
 	fmt.Fprintf(e.cfg.Log, "executor: %s exited (%s)\n", id, describeExit(exit, werr))
 	e.finish(in, exit, nil)
 }
 
 var errStopped = errors.New("stopped before start")
+
+// oomKilled reports whether the kernel killed a process of the instance for
+// exceeding its memory limit (its cgroup still exists until teardown).
+func (e *Executor) oomKilled(id string) bool {
+	b, err := os.ReadFile(filepath.Join(e.cfg.CgroupRoot, e.cfg.CgroupParent, id, "memory.events"))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if n, ok := strings.CutPrefix(line, "oom_kill "); ok {
+			return strings.TrimSpace(n) != "0"
+		}
+	}
+	return false
+}
+
+// startFailed records why the instance never started (an image that cannot
+// be pulled, a volume, a user): in its log if it was opened, else in a log
+// opened for this, so the failure reaches kt logs and Loki like its output.
+func (e *Executor) startFailed(in *inst, logs *logbuf.InstanceLog, err error) {
+	if logs == nil {
+		dir := filepath.Join(e.dir(in.a.InstanceID), "logs")
+		if !instanceIDRE.MatchString(in.a.InstanceID) || os.MkdirAll(dir, 0o700) != nil {
+			return
+		}
+		l, oerr := logbuf.OpenInstance(dir, e.cfg.LogOptions)
+		if oerr != nil {
+			return
+		}
+		defer l.Close()
+		logs = l
+	}
+	_ = logs.Event("failed to start: " + err.Error())
+}
 
 // finish tears the instance down and records its terminal state.
 func (e *Executor) finish(in *inst, exit *instance.ExitStatus, startErr error) {
@@ -535,7 +631,9 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 		}
 		mounts = append(mounts, volume.BindMount(vp, v.MountPath, false))
 	}
-	fileMounts, err := e.writeFiles(dir, spec.Files)
+	// Config files (resolved by the master into the spec) after the
+	// workload's own files.
+	fileMounts, err := e.writeFiles(dir, slices.Concat(spec.Files, spec.ConfigFiles))
 	if err != nil {
 		return nil, nil, fmt.Errorf("files: %w", err)
 	}
@@ -559,7 +657,8 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if len(hostname) > 63 {
 		hostname = hostname[:63]
 	}
-	env := withPath(mergeEnv(cfg.Env, spec.Env))
+	// Config env first, so the workload's own env wins on a shared name.
+	env := withPath(mergeEnv(cfg.Env, slices.Concat(spec.ConfigEnv, spec.Env)))
 	if len(spec.SecretEnvFrom) > 0 {
 		mount, err := e.prepareSecretEnv(ctx, in, env)
 		if err != nil {
@@ -826,6 +925,7 @@ func (e *Executor) readiness(ctx context.Context, in *inst) {
 	defer e.mu.Unlock()
 	if ctx.Err() == nil && in.st.Phase == instance.PhaseRunning {
 		in.st.Phase, in.st.Ready = instance.PhaseReady, true
+		in.event("ready")
 	}
 }
 

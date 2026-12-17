@@ -67,7 +67,14 @@ func (m *Master) collectMetrics(_ context.Context) ([]metrics.Gauge, error) {
 		operations.Samples = append(operations.Samples, metrics.Sample{Labels: labels, Value: totals[phase]})
 		volumeMoves.Samples = append(volumeMoves.Samples, metrics.Sample{Labels: labels, Value: moves[phase]})
 	}
-	return append([]metrics.Gauge{schedulable, disk, pressure, heartbeats, operations, volumeMoves}, append(m.hpaGauges(), m.verticalGauges()...)...), nil
+	workloads, err := m.workloadGauges()
+	if err != nil {
+		return nil, err
+	}
+	out := []metrics.Gauge{schedulable, disk, pressure, heartbeats, operations, volumeMoves}
+	out = append(out, m.hpaGauges()...)
+	out = append(out, m.verticalGauges()...)
+	return append(out, workloads...), nil
 }
 
 func (m *Master) hpaGauges() []metrics.Gauge {

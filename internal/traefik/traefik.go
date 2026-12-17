@@ -184,7 +184,13 @@ global:
   sendAnonymousUsage: false
 log:
   level: WARN
-accessLog: {}
+# JSON access log on stdout: the worker ships it to Loki, where the
+# Kontiner dashboards compute traffic and latency per Ingress.
+accessLog:
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
 entryPoints:
   web:
     address: ":%[1]d"
@@ -274,7 +280,7 @@ func Dynamic(c master.IngressConfig, certs []master.TLSPair) ([]byte, error) {
 	routers := map[string]router{}
 	services := map[string]service{}
 	for _, r := range c.Routes {
-		name := r.Box + "-" + r.Ingress
+		name := ServiceName(r.Box, r.Ingress)
 		var svc service
 		svc.LoadBalancer.Servers = []server{}
 		for _, b := range r.Backends {
@@ -314,6 +320,11 @@ func Dynamic(c master.IngressConfig, certs []master.TLSPair) ([]byte, error) {
 	}
 	return json.Marshal(out)
 }
+
+// ServiceName names an Ingress's router and service in Traefik, and so in
+// its access log (ServiceName "BOX_INGRESS@http"). Box and Ingress names are
+// DNS labels, so the "_" splits them unambiguously.
+func ServiceName(box, ingress string) string { return box + "_" + ingress }
 
 // LoadedGeneration extracts the generation from Traefik's API answer for
 // GET /api/http/middlewares/kontiner-generation@http.

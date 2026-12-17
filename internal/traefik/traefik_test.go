@@ -102,20 +102,20 @@ func TestDynamic(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := d.HTTP.Routers
-	if r["shop-web"].Rule != "Host(`shop.lab.example`)" || r["shop-web"].Middlewares[0] != "kontiner-https" ||
-		r["shop-web-tls"].TLS == nil || r["shop-web-tls"].EntryPoints[0] != "websecure" {
+	if r["shop_web"].Rule != "Host(`shop.lab.example`)" || r["shop_web"].Middlewares[0] != "kontiner-https" ||
+		r["shop_web-tls"].TLS == nil || r["shop_web-tls"].EntryPoints[0] != "websecure" {
 		t.Errorf("TLS host routers %+v", r)
 	}
-	if r["blog-api"].Rule != "Host(`blog.lab.example`) && PathPrefix(`/api`)" || len(r["blog-api"].Middlewares) != 0 {
-		t.Errorf("plain host router %+v", r["blog-api"])
+	if r["blog_api"].Rule != "Host(`blog.lab.example`) && PathPrefix(`/api`)" || len(r["blog_api"].Middlewares) != 0 {
+		t.Errorf("plain host router %+v", r["blog_api"])
 	}
-	if _, ok := r["blog-api-tls"]; ok {
+	if _, ok := r["blog_api-tls"]; ok {
 		t.Error("a host without a certificate got an HTTPS router")
 	}
-	if s := d.HTTP.Services["shop-web"].LoadBalancer.Servers; len(s) != 2 || s[0].URL != "http://10.88.1.2:8080" {
+	if s := d.HTTP.Services["shop_web"].LoadBalancer.Servers; len(s) != 2 || s[0].URL != "http://10.88.1.2:8080" {
 		t.Errorf("servers %+v", s)
 	}
-	if s, ok := d.HTTP.Services["blog-api"]; !ok || s.LoadBalancer.Servers == nil {
+	if s, ok := d.HTTP.Services["blog_api"]; !ok || s.LoadBalancer.Servers == nil {
 		t.Error("a route without backends keeps its (empty) service: Traefik answers 503")
 	}
 	if len(d.TLS.Certificates) != 1 || d.TLS.Certificates[0].CertFile != "C" {

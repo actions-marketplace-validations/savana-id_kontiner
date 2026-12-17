@@ -197,7 +197,21 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request, id Identity) 
 		fromError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, meta)
+	// Roll out the workloads using it if it changed (the Secret is saved
+	// whatever happens next).
+	reply := SecretResponse{SecretMetadata: meta, Workloads: s.M.SecretUsers(box, name)}
+	if len(reply.Workloads) > 0 {
+		res, err := s.M.RefreshBox(box, id.Caller())
+		switch {
+		case err != nil:
+			reply.Warning = "the Secret is saved, but its workloads could not be rolled out: " + err.Error()
+		case res.Busy:
+			reply.Warning = busyWarning(box)
+		case res.Rollout != nil:
+			reply.Rollout = &ApplyResponse{Result: result(res.Rollout.Operation, res.Rollout.Box), Changed: res.Rollout.Changed}
+		}
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request, id Identity) {
@@ -214,6 +228,15 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request, id Identit
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// SecretResponse answers PUT /api/v1/boxes/{name}/secrets/{secret}: the
+// Secret's metadata, as before, and the rollout of the workloads using it.
+type SecretResponse struct {
+	sdk.SecretMetadata
+	Workloads []string       `json:"workloads,omitempty"`
+	Rollout   *ApplyResponse `json:"rollout,omitempty"`
+	Warning   string         `json:"warning,omitempty"`
 }
 
 type InstanceMaterialRequest struct {

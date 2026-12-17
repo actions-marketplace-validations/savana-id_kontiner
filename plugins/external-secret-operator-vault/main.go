@@ -172,6 +172,66 @@ func reconcile(ctx context.Context, cfg config, c secretAPI, v *vault) error {
 		}
 		log.Printf("secret sync applied: target_box=%s version=%d", cfg.Box, version)
 	}
+	if ca, ok := c.(configAPI); ok {
+		errs = append(errs, reconcileConfigs(ctx, cfg, ca, v))
+	}
+	return errors.Join(errs...)
+}
+
+// configAPI syncs ExternalConfigs: plain-text Box Configs kept in Vault.
+type configAPI interface {
+	ConfigBindings(context.Context, string) ([]sdk.ConfigBinding, error)
+	PutConfig(context.Context, string, string, sdk.BoxConfigUpdate) (sdk.BoxConfigMetadata, error)
+}
+
+// reconcileConfigs copies each ExternalConfig of the Box from
+// kontiner/BOX/VAULTPATH: every string field becomes a key. Kontiner rolls
+// out the workloads using a Config when its contents change.
+func reconcileConfigs(ctx context.Context, cfg config, c configAPI, v *vault) error {
+	refs, err := c.ConfigBindings(ctx, cfg.Box)
+	var ae *sdk.APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return nil // a master without Configs, or the Box is gone
+	}
+	if err != nil {
+		return errors.New("cannot read declared Config bindings from Kontiner")
+	}
+	var errs []error
+	for _, ref := range refs {
+		if !labelRE.MatchString(ref.Name) || !validRelativePath(ref.VaultPath) {
+			errs = append(errs, fmt.Errorf("config %s: invalid Vault reference", ref.Name))
+			continue
+		}
+		path := "kontiner/" + cfg.Box + "/" + ref.VaultPath
+		data, version, err := v.read(ctx, path)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("config %s: %w", ref.Name, err))
+			continue
+		}
+		sum := sha256.Sum256([]byte("config:" + cfg.Address + "/" + cfg.Mount + "/" + path))
+		source := hex.EncodeToString(sum[:])
+		if ref.Current != nil && ref.Current.Source == source && ref.Current.SourceVersion >= version {
+			continue
+		}
+		values := map[string]string{}
+		for key, raw := range data {
+			var value string
+			if !keyRE.MatchString(key) || len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &value) != nil {
+				errs = append(errs, fmt.Errorf("config %s: Vault field %q is not a string or not a valid key", ref.Name, key))
+				values = nil
+				break
+			}
+			values[key] = value
+		}
+		if values == nil {
+			continue
+		}
+		if _, err := c.PutConfig(ctx, cfg.Box, ref.Name, sdk.BoxConfigUpdate{Data: values, Source: source, SourceVersion: version}); err != nil {
+			errs = append(errs, fmt.Errorf("config %s: Kontiner rejected the Config update: %v", ref.Name, err))
+			continue
+		}
+		log.Printf("config sync applied: target_box=%s config=%s version=%d", cfg.Box, ref.Name, version)
+	}
 	return errors.Join(errs...)
 }
 
