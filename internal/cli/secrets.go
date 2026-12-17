@@ -15,7 +15,7 @@ import (
 )
 
 func runSecret(args []string, stdout, stderr io.Writer) int {
-	const usage = "Usage: kt secret set BOX NAME --from-file KEY=PATH | --from-literal KEY=VALUE\n       kt secret delete BOX NAME"
+	const usage = "Usage: kt secret set BOX NAME --from-file KEY=PATH | --from-literal KEY=VALUE\n       kt secret delete BOX NAME\nSetting a Secret rolls out the workloads of the Box that use it."
 	if len(args) < 3 || (args[0] != "set" && args[0] != "delete") || !manifest.ValidName(args[1]) || !manifest.ValidName(args[2]) {
 		fmt.Fprintln(stderr, usage)
 		return deploy.ExitInvalid
@@ -75,9 +75,17 @@ func runSecret(args []string, stdout, stderr io.Writer) int {
 	if code != 0 {
 		return code
 	}
-	if err := c.JSON(context.Background(), method, "/api/v1/boxes/"+url.PathEscape(box)+"/secrets/"+url.PathEscape(name), data, nil); err != nil {
+	var reply configReply // the same rollout fields
+	if err := c.JSON(context.Background(), method, "/api/v1/boxes/"+url.PathEscape(box)+"/secrets/"+url.PathEscape(name), data, &reply); err != nil {
 		return apiExit(err, stderr)
 	}
 	fmt.Fprintln(stdout, box+"/"+name)
+	switch {
+	case reply.Warning != "":
+		fmt.Fprintln(stderr, "warning:", reply.Warning)
+	case reply.Rollout != nil:
+		fmt.Fprintf(stdout, "box %s: rolling out %s as revision %d; operation %s %s\n", box,
+			strings.Join(reply.Workloads, ", "), reply.Rollout.Revision, reply.Rollout.OperationID, reply.Rollout.Phase)
+	}
 	return 0
 }

@@ -50,7 +50,7 @@ Usage:
   kt apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
   kt operation wait ID  Follow an operation (also: get, abort)
   kt get KIND [NAME]    List nodes, boxes, workloads, services, ingresses, volumes,
-                        cronjobs, instances, operations, secrets, or external-secrets
+                        cronjobs, instances, operations, secrets, configs, or external-secrets
                         (short names: no, bx, wl, svc, ing, vol, cj, inst, op, es)
   kt describe KIND NAME Show one object: its spec, status, and instances
                         (get and describe: -o text|json|yaml)
@@ -62,6 +62,9 @@ Usage:
   kt setup monitoring   Install Loki, Prometheus, and Grafana as the monitoring Box
   kt setup PLUGIN       Install a plugin from a trusted release descriptor
   kt secret set|delete  Manage Box Secrets (list with kt get secrets --box BOX)
+  kt config set|edit|get|delete
+                        Manage Box Configs: editable plain-text files and env;
+                        a change rolls out the workloads that use the Config
   kt volume create NAME --node NODE
                         Create a named volume on a chosen worker (apply creates missing ones)
 
@@ -122,6 +125,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runSetup(args[1:], stdout, stderr)
 	case "secret":
 		return runSecret(args[1:], stdout, stderr)
+	case "config":
+		return runConfig(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "Unknown command: %q\nRun kt help for usage.\n", args[0])
 		return 2

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/savana-id/kontiner/internal/manifest"
 	"github.com/savana-id/kontiner/internal/master"
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
@@ -25,6 +26,8 @@ func (s *Server) restartWorkload(w http.ResponseWriter, r *http.Request, id Iden
 	}
 	res, err := s.M.RestartWorkload(box, workload, time.Now(), key, id.Caller())
 	switch {
+	case errors.Is(err, manifest.ErrInvalid):
+		invalidManifest(w, err) // e.g. a Config it uses is gone
 	case errors.Is(err, master.ErrInvalidPatch):
 		writeErr(w, http.StatusBadRequest, CodeInvalid, err.Error())
 	case errors.Is(err, operation.ErrTargetBusy):

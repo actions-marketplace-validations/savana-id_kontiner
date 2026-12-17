@@ -198,6 +198,9 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request, id Identity) {
 	}
 	res, err := s.M.RollbackBox(r.PathValue("name"), req.ToRevision, r.Header.Get("Idempotency-Key"), id.Caller())
 	switch {
+	case errors.Is(err, manifest.ErrInvalid):
+		invalidManifest(w, err) // e.g. a Config it uses is gone
+		return
 	case errors.Is(err, master.ErrNoRollbackTarget):
 		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
 		return
