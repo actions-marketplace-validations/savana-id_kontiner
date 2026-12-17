@@ -730,3 +730,74 @@ func TestApplyProvisionUnschedulable(t *testing.T) {
 		t.Errorf("volume requested though nothing fits: %+v", reqs)
 	}
 }
+
+// After an agent restart cleans up every instance of a Box outside any
+// operation, the controller re-applies the Box by itself once the backoff
+// has passed, so the Box comes back without an operator.
+func TestRepairAfterAgentRestart(t *testing.T) {
+	l := newLab(t, node("a", 2000))
+	l.until(l.apply("1", 2).ID, nil)
+	all, _, _ := l.m.assignments()
+	for id := range all {
+		l.lost[id] = true
+	}
+	l.workers()
+	l.step()
+	ops, _ := l.m.Operations.List()
+	if len(ops) != 1 {
+		t.Fatalf("repaired within the backoff: %d operations", len(ops))
+	}
+	st, err := l.m.GetBoxStatus("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mem := range st.Members {
+		if (mem.Kind == "Workload" || mem.Kind == "Service") && mem.Phase != "Degraded" {
+			t.Errorf("status after the instances failed: %s %s %s %q", mem.Kind, mem.Name, mem.Phase, mem.Reason)
+		}
+	}
+	l.now = l.now.Add(RepairBackoff)
+	var repair operation.Operation
+	for i := 0; i < 80 && repair.ID == ""; i++ {
+		l.step()
+		ops, _ = l.m.Operations.List()
+		for _, op := range ops {
+			if op.Caller == RepairCaller {
+				repair = op
+			}
+		}
+	}
+	if repair.ID == "" {
+		t.Fatal("no repair operation")
+	}
+	op := l.until(repair.ID, nil)
+	byRev, r, _ := l.count()
+	if op.Phase != operation.Succeeded || byRev[1] != 2 || r != 2 {
+		t.Fatalf("repair: %s %q %v ready=%d", op.Phase, op.Reason, byRev, r)
+	}
+	if rec, _ := l.m.GetBox("shop"); rec.Revision != 1 {
+		t.Errorf("repair recorded revision %d", rec.Revision)
+	}
+	// Healthy now: no further repair.
+	l.now = l.now.Add(RepairBackoff)
+	l.step()
+	l.step()
+	ops, _ = l.m.Operations.List()
+	if len(ops) != 2 {
+		t.Errorf("%d operations after a healthy repair", len(ops))
+	}
+}
+
+// A Box whose desired revision never succeeded is the deployer's to fix:
+// its failed instances are not repaired.
+func TestNoRepairOfUnprovenRevision(t *testing.T) {
+	l := newLab(t, node("a", 2000))
+	l.behave["1"] = "fail"
+	l.until(l.apply("1", 1).ID, nil)
+	l.now = l.now.Add(RepairBackoff)
+	l.step()
+	l.step()
+	if ops, _ := l.m.Operations.List(); len(ops) != 1 {
+		t.Errorf("%d operations: an unproven revision was repaired", len(ops))
+	}
+}
