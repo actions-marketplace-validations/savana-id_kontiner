@@ -74,6 +74,10 @@ type InstanceStatus struct {
 	// previous report; nil until the worker has a rate. The horizontal
 	// autoscaler reads it. It is not a change a rollout acts on.
 	CPUCores *float64 `json:"cpuCores,omitempty"`
+	// MemoryBytes is the instance's current memory use (its cgroup's
+	// memory.current) when the worker sampled CPU; nil when unknown. It is
+	// exported as a metric only.
+	MemoryBytes *uint64 `json:"memoryBytes,omitempty"`
 }
 
 // Rejected names a reported instance the master does not accept.

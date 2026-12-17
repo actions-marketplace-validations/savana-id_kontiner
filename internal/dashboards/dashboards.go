@@ -9,16 +9,11 @@ var Planned = map[string]string{
 	// Node capacity (labels: worker, resource=cpu|memory).
 	"kontiner_node_allocatable": "KON-4.4",
 	"kontiner_node_allocated":   "KON-4.4",
-	// Workloads (labels: workload, state=desired|running|ready; probe).
-	"kontiner_workload_replicas":             "KON-4.4",
-	"kontiner_instance_restarts_total":       "KON-4.4",
-	"kontiner_instance_probe_failures_total": "KON-4.4",
 	// Volumes (labels: worker, volume).
 	"kontiner_volume_used_bytes": "KON-4.4",
 	// Service and ingress (labels: service; worker, state=desired|applied; status).
 	"kontiner_service_ready_backends":    "KON-4.4",
 	"kontiner_ingress_config_generation": "KON-4.4",
-	"kontiner_ingress_requests_total":    "KON-4.4",
 	// Control plane API (labels: code).
 	"kontiner_api_requests_total": "KON-4.4",
 }
@@ -33,6 +28,115 @@ var External = map[string]bool{
 }
 
 var workloadVar = Var{Name: "workload", Label: "Workload", DS: Loki, Query: "label_values(workload)"}
+
+// The Box, Workload, and instance pickers list what the master records
+// (kontiner_* series), not only what has logged.
+var (
+	boxVar          = Var{Name: "box", Label: "Box", DS: Prometheus, Query: `label_values(kontiner_box_revision, box)`}
+	boxWorkloadVar  = Var{Name: "workload", Label: "Workload", DS: Prometheus, Query: `label_values(kontiner_workload_replicas{box=~"$box"}, workload)`}
+	instanceVar     = Var{Name: "instance", Label: "Instance", DS: Prometheus, Query: `label_values(kontiner_instance_info{box=~"$box", workload=~"$workload"}, instance_id)`}
+	sel             = `box=~"$box", workload=~"$workload"`
+	instSel         = sel + `, instance_id=~"$instance"`
+	rolloutAnnotate = Annotation{Name: "Rollout", DS: Prometheus, Color: "blue", Title: "Revisi baru Box {{box}}",
+		Expr: `changes(kontiner_box_revision{state="desired", box=~"$box"}[2m]) > 0`}
+	crashAnnotate = Annotation{Name: "Instance gagal", DS: Loki, Color: "red",
+		Expr: `{box=~"${box:regex}", workload=~"${workload:regex}"} |~ "^\\S+ event: (exited unexpectedly|killed|failed to start)"`}
+)
+
+// traefikLog parses the Traefik JSON access log that workers ship to Loki
+// (records are "TIME stdout: {json}"), keeping the Ingresses of the chosen
+// Boxes: Traefik names each "BOX_INGRESS@http".
+const traefikLog = `{box="traefik", workload="traefik"} |~ "^\\S+ stdout: \\{" | regexp "^\\S+ stdout: (?P<entry>.+)$" | line_format "{{.entry}}" | json | __error__="" | ServiceName=~"(${box:regex})_.+@http"`
+
+// trafficPanels show requests, errors, and latency per Ingress from the
+// Traefik access log.
+func trafficPanels() []Panel {
+	loki := func(title, typ, unit string, w, h int, desc string, targets ...Target) Panel {
+		return Panel{Title: title, Type: typ, DS: Loki, Unit: unit, W: w, H: h, Description: desc, Targets: targets}
+	}
+	q := func(p string) Target {
+		return Target{Expr: `quantile_over_time(` + p + `, ` + traefikLog + ` | unwrap Duration [$__auto]) by (ServiceName)`, Legend: "{{ServiceName}} p" + p[2:]}
+	}
+	return []Panel{
+		loki("Request per Ingress", "timeseries", "reqps", 12, 8, "Request per detik per Ingress, dari access log Traefik (nama BOX_INGRESS@http).",
+			Target{Expr: `sum by (ServiceName) (rate(` + traefikLog + ` [$__auto]))`, Legend: "{{ServiceName}}"}),
+		loki("Rasio error 5xx", "timeseries", "percentunit", 12, 8, "Bagian request yang dijawab 5xx (termasuk 502/503 saat tidak ada backend ready).",
+			Target{Expr: `sum by (ServiceName) (rate(` + traefikLog + ` | DownstreamStatus >= 500 [$__auto])) / sum by (ServiceName) (rate(` + traefikLog + ` [$__auto]))`, Legend: "{{ServiceName}}"}),
+		loki("Latensi", "timeseries", "ns", 12, 8, "Durasi request di Traefik (sampai backend menjawab): p50, p95, p99.",
+			q("0.50"), q("0.95"), q("0.99")),
+		loki("Request per status", "timeseries", "reqps", 12, 8, "Request per detik per kode status.",
+			Target{Expr: `sum by (DownstreamStatus) (rate(` + traefikLog + ` [$__auto]))`, Legend: "{{DownstreamStatus}}"}),
+	}
+}
+
+func workloadsDashboard() Dashboard {
+	var panels []Panel
+	panels = append(panels,
+		prom("Box", "stat", "", 6, 4, "Box yang tercatat di master.",
+			Target{Expr: `count(kontiner_box_revision{state="desired", box=~"$box"}) or vector(0)`}),
+		prom("Workload", "stat", "", 6, 4, "Workload dari Box terpilih.",
+			Target{Expr: `count(kontiner_workload_replicas{state="desired", ` + sel + `}) or vector(0)`}),
+		prom("Instance ready", "stat", "", 6, 4, "Instance yang lolos readiness.",
+			Target{Expr: `sum(kontiner_workload_replicas{state="ready", ` + sel + `}) or vector(0)`}),
+		prom("Replika belum ready", "stat", "", 6, 4, "Replika yang diinginkan tetapi belum ready: sedang rollout, gagal, atau tidak dapat ditempatkan.",
+			Target{Expr: `clamp_min(sum(kontiner_workload_replicas{state="desired", ` + sel + `}) - sum(kontiner_workload_replicas{state="ready", ` + sel + `}), 0) or vector(0)`}),
+		Panel{Title: "Workload", Type: "table", DS: Prometheus, W: 24, H: 9,
+			Description: "Setiap workload: replika, pemakaian CPU dan memori semua instance-nya, dan request per replika.",
+			Targets: []Target{
+				{Expr: `sum by (box, workload) (kontiner_workload_replicas{state="desired", ` + sel + `})`},
+				{Expr: `sum by (box, workload) (kontiner_workload_replicas{state="ready", ` + sel + `})`},
+				{Expr: `sum by (box, workload) (kontiner_instance_cpu_cores{` + sel + `})`},
+				{Expr: `sum by (box, workload) (kontiner_workload_resources{resource="cpu", bound="request", ` + sel + `} * on (box, workload) kontiner_workload_replicas{state="desired"})`},
+				{Expr: `sum by (box, workload) (kontiner_instance_memory_bytes{` + sel + `})`},
+				{Expr: `sum by (box, workload) (kontiner_workload_resources{resource="memory", bound="limit", ` + sel + `} * on (box, workload) kontiner_workload_replicas{state="desired"})`},
+			},
+			Labels: []Column{{Field: "box", Title: "Box"}, {Field: "workload", Title: "Workload"}},
+			Columns: []Column{
+				{Field: "Value #A", Title: "Desired"}, {Field: "Value #B", Title: "Ready"},
+				{Field: "Value #C", Title: "CPU", Unit: "short"}, {Field: "Value #D", Title: "CPU request", Unit: "short"},
+				{Field: "Value #E", Title: "Memori", Unit: "bytes"}, {Field: "Value #F", Title: "Limit memori", Unit: "bytes"},
+			}},
+		Panel{Title: "Instance", Type: "table", DS: Prometheus, W: 24, H: 10,
+			Description: "Setiap instance: worker, revisi, fase (Pending, Starting, Running, Ready, Stopping, Stopped, Failed), CPU, dan memori.",
+			Targets: []Target{
+				{Expr: `kontiner_instance_info{` + instSel + `}`},
+				{Expr: `sum by (box, workload, instance_id) (kontiner_instance_cpu_cores{` + instSel + `})`},
+				{Expr: `sum by (box, workload, instance_id) (kontiner_instance_memory_bytes{` + instSel + `})`},
+			},
+			Labels: []Column{{Field: "box", Title: "Box"}, {Field: "workload", Title: "Workload"}, {Field: "instance_id", Title: "Instance"},
+				{Field: "worker", Title: "Worker"}, {Field: "revision", Title: "Revisi"}, {Field: "phase", Title: "Fase"}},
+			Columns: []Column{{Field: "Value #B", Title: "CPU", Unit: "short"}, {Field: "Value #C", Title: "Memori", Unit: "bytes"}}},
+		prom("CPU per workload", "timeseries", "short", 12, 8, "Core CPU terpakai semua instance workload, dan total request-nya.",
+			Target{Expr: `sum by (box, workload) (kontiner_instance_cpu_cores{` + sel + `})`, Legend: "{{box}}/{{workload}}"},
+			Target{Expr: `sum by (box, workload) (kontiner_workload_resources{resource="cpu", bound="request", ` + sel + `} * on (box, workload) kontiner_workload_replicas{state="desired"})`, Legend: "{{box}}/{{workload}} request"}),
+		prom("Memori per workload", "timeseries", "bytes", 12, 8, "Memori terpakai semua instance workload, dan total limit-nya.",
+			Target{Expr: `sum by (box, workload) (kontiner_instance_memory_bytes{` + sel + `})`, Legend: "{{box}}/{{workload}}"},
+			Target{Expr: `sum by (box, workload) (kontiner_workload_resources{resource="memory", bound="limit", ` + sel + `} * on (box, workload) kontiner_workload_replicas{state="desired"})`, Legend: "{{box}}/{{workload}} limit"}),
+		prom("CPU per instance", "timeseries", "short", 12, 8, "Core CPU per instance, seperti dilaporkan worker.",
+			Target{Expr: `kontiner_instance_cpu_cores{` + instSel + `}`, Legend: "{{instance_id}}"}),
+		prom("Memori per instance", "timeseries", "bytes", 12, 8, "Memori per instance, seperti dilaporkan worker.",
+			Target{Expr: `kontiner_instance_memory_bytes{` + instSel + `}`, Legend: "{{instance_id}}"}),
+		prom("Replika", "timeseries", "short", 12, 8, "Replika desired, running, dan ready per workload.",
+			Target{Expr: `kontiner_workload_replicas{` + sel + `}`, Legend: "{{box}}/{{workload}} {{state}}"}),
+		Panel{Title: "Instance gagal", Type: "timeseries", DS: Loki, Unit: "short", W: 12, H: 8,
+			Description: "Instance yang keluar tanpa diminta, dibunuh karena kehabisan memori, atau gagal start (dari event instance).",
+			Targets:     []Target{{Expr: `sum by (workload) (count_over_time({box=~"${box:regex}", workload=~"${workload:regex}"} |~ "^\\S+ event: (exited unexpectedly|killed|failed to start)" [$__auto]))`, Legend: "{{workload}}"}}},
+	)
+	panels = append(panels, trafficPanels()...)
+	panels = append(panels,
+		Panel{Title: "Event", Type: "logs", DS: Loki, W: 24, H: 10,
+			Description: "Event instance dari Kontiner: started, ready, stopping, stopped, exited unexpectedly, killed: out of memory, failed to start. `kt logs` juga menampilkannya.",
+			Targets:     []Target{{Expr: `{box=~"${box:regex}", workload=~"${workload:regex}"} |~ "^\\S+ event: "`}}},
+		Panel{Title: "Log workload", Type: "logs", DS: Loki, W: 24, H: 10, Description: "Log terbaru dari Loki untuk workload terpilih.",
+			Targets: []Target{{Expr: `{box=~"${box:regex}", workload=~"${workload:regex}"}`}}},
+	)
+	return Dashboard{
+		UID: "kontiner-workloads", Title: "Kontiner / Box, workload, dan instance", Tags: []string{"kontiner", "workload"},
+		Vars:        []Var{boxVar, boxWorkloadVar, instanceVar},
+		Annotations: []Annotation{rolloutAnnotate, crashAnnotate},
+		Panels:      panels,
+	}
+}
 
 func prom(title, typ, unit string, w, h int, desc string, targets ...Target) Panel {
 	return Panel{Title: title, Type: typ, DS: Prometheus, Unit: unit, W: w, H: h, Description: desc, Targets: targets}
@@ -66,20 +170,7 @@ func All() []Dashboard {
 					Target{Expr: `kontiner_node_allocated / kontiner_node_allocatable`, Legend: "{{worker}} {{resource}}"}),
 			},
 		},
-		{
-			UID: "kontiner-workloads", Title: "Kontiner / Workload dan instance", Tags: []string{"kontiner", "workload"},
-			Vars: []Var{workloadVar},
-			Panels: []Panel{
-				prom("Replika", "timeseries", "short", 24, 8, "Replika desired, running, dan ready per workload.",
-					Target{Expr: `kontiner_workload_replicas{workload=~"$workload"}`, Legend: "{{workload}} {{state}}"}),
-				prom("Restart instance", "timeseries", "short", 12, 8, "Restart instance per workload.",
-					Target{Expr: `sum by (workload) (increase(kontiner_instance_restarts_total{workload=~"$workload"}[$__rate_interval]))`, Legend: "{{workload}}"}),
-				prom("Probe gagal", "timeseries", "short", 12, 8, "Kegagalan probe per workload dan jenis probe.",
-					Target{Expr: `sum by (workload, probe) (increase(kontiner_instance_probe_failures_total{workload=~"$workload"}[$__rate_interval]))`, Legend: "{{workload}} {{probe}}"}),
-				{Title: "Log workload", Type: "logs", DS: Loki, W: 24, H: 10, Description: "Log terbaru dari Loki untuk workload terpilih.",
-					Targets: []Target{{Expr: `{workload=~"${workload:regex}"}`}}},
-			},
-		},
+		workloadsDashboard(),
 		{
 			UID: "kontiner-volumes", Title: "Kontiner / Volume dan move", Tags: []string{"kontiner", "volume"},
 			Panels: []Panel{
@@ -98,21 +189,18 @@ func All() []Dashboard {
 			},
 		},
 		{
-			UID: "kontiner-ingress", Title: "Kontiner / Service, Ingress, dan NGINX", Tags: []string{"kontiner", "ingress"},
-			Panels: []Panel{
-				prom("Service tanpa backend (503)", "stat", "", 8, 4, "Service yang tidak punya backend ready sehingga NGINX mengembalikan 503.",
+			UID: "kontiner-ingress", Title: "Kontiner / Service dan Ingress", Tags: []string{"kontiner", "ingress"},
+			Vars: []Var{boxVar},
+			Panels: append([]Panel{
+				prom("Service tanpa backend (503)", "stat", "", 12, 4, "Service yang tidak punya backend ready sehingga Traefik mengembalikan 503.",
 					Target{Expr: `count(kontiner_service_ready_backends == 0) or vector(0)`}),
-				prom("Ingress tertinggal", "stat", "", 8, 4, "Ingress yang generasi konfigurasi terapannya di bawah generasi yang diminta.",
+				prom("Ingress tertinggal", "stat", "", 12, 4, "Ingress yang generasi konfigurasi terapannya di bawah generasi yang diminta.",
 					Target{Expr: `count(kontiner_ingress_config_generation{state="applied"} < on (worker) kontiner_ingress_config_generation{state="desired"}) or vector(0)`}),
-				prom("Request 5xx", "stat", "reqps", 8, 4, "Laju respons 5xx dari NGINX.",
-					Target{Expr: `sum(rate(kontiner_ingress_requests_total{status=~"5.."}[$__rate_interval])) or vector(0)`}),
 				prom("Backend ready per Service", "timeseries", "short", 12, 8, "Endpoint ready generasi terkini per Service.",
 					Target{Expr: `kontiner_service_ready_backends`, Legend: "{{service}}"}),
-				prom("Generasi konfigurasi ingress", "timeseries", "short", 12, 8, "Generasi yang diminta controller dan yang sudah diterapkan NGINX.",
+				prom("Generasi konfigurasi ingress", "timeseries", "short", 12, 8, "Generasi yang diminta controller dan yang sudah diterapkan Traefik.",
 					Target{Expr: `kontiner_ingress_config_generation`, Legend: "{{worker}} {{state}}"}),
-				prom("Request per status", "timeseries", "reqps", 24, 8, "Laju request NGINX per kode status.",
-					Target{Expr: `sum by (status) (rate(kontiner_ingress_requests_total[$__rate_interval]))`, Legend: "{{status}}"}),
-			},
+			}, trafficPanels()...),
 		},
 		{
 			UID: "kontiner-scaling", Title: "Kontiner / Scaling dan HPA", Tags: []string{"kontiner", "scaling"},
