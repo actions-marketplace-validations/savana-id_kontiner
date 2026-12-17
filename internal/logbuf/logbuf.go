@@ -381,6 +381,15 @@ func (l *InstanceLog) appendLine(stream, text string, continued bool) error {
 	return err
 }
 
+// EventStream tags records about the instance written by Kontiner itself
+// (started, ready, exited, stopping), next to its stdout and stderr.
+const EventStream = "event"
+
+// Event records something that happened to the instance.
+func (l *InstanceLog) Event(text string) error {
+	return l.appendLine(EventStream, strings.ReplaceAll(text, "\n", " "), false)
+}
+
 // Tail returns the last max combined log records, oldest first.
 func (l *InstanceLog) Tail(max int) ([]string, error) { return l.rf.Lines(max) }
 

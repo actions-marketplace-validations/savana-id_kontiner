@@ -51,6 +51,13 @@ type CPUSource interface {
 	Retain(live map[string]bool)
 }
 
+// MemorySource reports an instance's memory use. A CPUSource that also
+// implements it adds memory to the reports, read at the same CPU sample.
+type MemorySource interface {
+	// MemoryBytes is the instance's memory use at its latest CPU sample.
+	MemoryBytes(instanceID string) (bytes uint64, ok bool)
+}
+
 // MasterAPI is the part of the master API the sync loop uses (Master
 // implements it over mTLS).
 type MasterAPI interface {
@@ -293,13 +300,27 @@ func (s *Syncer) statuses(items []master.Assignment) []master.InstanceStatus {
 		out = append(out, master.InstanceStatus{
 			InstanceID: a.InstanceID, PlacementGeneration: a.PlacementGeneration, FenceEpoch: s.epoch,
 			Phase: st.Phase, Ready: st.Ready, Reason: st.Reason, Exit: st.Exit, VolumesUnmounted: st.VolumesUnmounted,
-			IP: st.IP, CPUCores: s.cpu(a, st, live),
+			IP: st.IP, CPUCores: s.cpu(a, st, live), MemoryBytes: s.memory(a, live),
 		})
 	}
 	if s.CPU != nil {
 		s.CPU.Retain(live)
 	}
 	return out
+}
+
+// memory is a running instance's memory use from the CPU sample just
+// taken (cpu runs first); nil when there is none.
+func (s *Syncer) memory(a master.Assignment, live map[string]bool) *uint64 {
+	src, ok := s.CPU.(MemorySource)
+	if !ok || !live[a.InstanceID] {
+		return nil
+	}
+	b, ok := src.MemoryBytes(a.InstanceID)
+	if !ok {
+		return nil
+	}
+	return &b
 }
 
 // cpu samples a running instance's CPU use; nil when there is none.

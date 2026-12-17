@@ -212,7 +212,8 @@ func TestRunExitAndLogs(t *testing.T) {
 	if st.Exit == nil || !st.Exit.Exited || st.Exit.Code != 3 || st.Reason != "exited with code 3" || !st.VolumesUnmounted {
 		t.Errorf("status = %+v exit=%+v", st, st.Exit)
 	}
-	if l := h.logs("web-a1"); !strings.Contains(l, "stdout: hi out") || !strings.Contains(l, "stderr: oops") {
+	if l := h.logs("web-a1"); !strings.Contains(l, "stdout: hi out") || !strings.Contains(l, "stderr: oops") ||
+		!strings.Contains(l, "event: started: image ") || !strings.Contains(l, "event: exited unexpectedly (exited with code 3)") {
 		t.Errorf("logs:\n%s", l)
 	}
 	s := h.spec("web-a1")
@@ -283,8 +284,10 @@ while :; do sleep 0.05; done
 		if w, _ := h.vols.Writer("data"); w != "" {
 			t.Errorf("%s: volume still held by %q", id, w)
 		}
-		if !strings.Contains(h.logs(id), "stdout: bye") {
+		if l := h.logs(id); !strings.Contains(l, "stdout: bye") {
 			t.Errorf("%s: no graceful shutdown in logs", id)
+		} else if !strings.Contains(l, "event: ready") || !strings.Contains(l, "event: stopping: SIGTERM") || !strings.Contains(l, "event: stopped (exited with code 0)") {
+			t.Errorf("%s: lifecycle events missing:\n%s", id, l)
 		}
 	}
 }
@@ -349,6 +352,9 @@ func TestStartFailures(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, "instances", "unknownuser", "rootfs")); !os.IsNotExist(err) {
 		t.Error("rootfs left after a failed start")
+	}
+	if l := h.logs("bad-digest"); !strings.Contains(l, "event: failed to start: ") || !strings.Contains(l, "image digest") {
+		t.Errorf("no start failure event:\n%s", l)
 	}
 	if ids, _ := h.runc.List(context.Background()); len(ids) != 0 {
 		t.Errorf("containers left: %v", ids)
