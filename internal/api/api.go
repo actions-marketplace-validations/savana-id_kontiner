@@ -27,6 +27,8 @@
 //	PATCH /api/v1/boxes/{name}/workloads/{workload} operator, deployer  merge-patch a workload spec (new revision)
 //	POST /api/v1/boxes/{name}/workloads/{workload}/restart operator, deployer  rolling restart (new revision)
 //	DELETE /api/v1/instances/{id}          operator, deployer         replace one instance (rolling)
+//	GET  /api/v1/configs                   operator, deployer         every Config (keys, no values)
+//	GET|PUT|DELETE /api/v1/boxes/{name}/configs/{config} operator, deployer  read, set (rolls out its users), delete
 //	GET  /api/v1/ingress/config            worker (ingress agent)     routes + generation
 //	POST /api/v1/ingress/ack               worker (ingress agent)     generation applied
 //	GET  /api/v1/ingress/traefik           ingress, operator          the routes as Traefik dynamic config
@@ -147,6 +149,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /api/v1/boxes", s.requireID(s.listBoxes, ca.RoleOperator, ca.RoleDeployer))
 	s.resourceRoutes(mux)
 	s.secretRoutes(mux)
+	s.configRoutes(mux)
 	s.logRoutes(mux)
 	s.execRoutes(mux)
 	s.kindRoutes(mux)

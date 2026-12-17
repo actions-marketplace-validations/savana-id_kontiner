@@ -127,6 +127,12 @@ type ExternalSecretSpec struct {
 	VaultPath string `yaml:"vaultPath,omitempty" json:"vaultPath,omitempty"`
 }
 
+// ExternalConfigSpec declares a Box Config that a plugin keeps in sync
+// from Vault (kontiner/BOX/VAULTPATH, or the Config's name).
+type ExternalConfigSpec struct {
+	VaultPath string `yaml:"vaultPath,omitempty" json:"vaultPath,omitempty"`
+}
+
 type SecretEnvRef struct {
 	Ref string `yaml:"ref" json:"ref"`
 }
@@ -135,6 +141,22 @@ type SecretMount struct {
 	Ref       string `yaml:"ref" json:"ref"`
 	MountPath string `yaml:"mountPath" json:"mountPath"`
 }
+
+// ConfigMount mounts every key of a Box Config as a read-only file
+// MountPath/KEY. Configs are created and edited with kt config, not in the
+// manifest.
+type ConfigMount struct {
+	Ref       string `yaml:"ref" json:"ref"`
+	MountPath string `yaml:"mountPath" json:"mountPath"`
+}
+
+// ConfigEnvRef sets one environment variable per key of a Box Config.
+type ConfigEnvRef struct {
+	Ref string `yaml:"ref" json:"ref"`
+}
+
+// MaxConfigRefs bounds the Config references of one workload.
+const MaxConfigRefs = 16
 
 // Probe is an HTTP readiness probe.
 type Probe struct {
@@ -250,11 +272,25 @@ type WorkloadSpec struct {
 	Env []EnvVar `yaml:"env,omitempty" json:"env,omitempty"`
 	// Files are small configuration files mounted read-only into every
 	// instance (no secrets: they are stored with the Box revision).
-	Files     []File  `yaml:"files,omitempty" json:"files,omitempty"`
-	Readiness *Probe  `yaml:"readiness,omitempty" json:"readiness,omitempty"`
-	Init      *Init   `yaml:"init,omitempty" json:"init,omitempty"`
-	Scaling   Scaling `yaml:"scaling" json:"scaling"`
-	Rollout   Rollout `yaml:"rollout,omitempty" json:"rollout,omitempty"`
+	Files []File `yaml:"files,omitempty" json:"files,omitempty"`
+	// Configs and ConfigEnvFrom use Box Configs (kt config).
+	Configs       []ConfigMount  `yaml:"configs,omitempty" json:"configs,omitempty"`
+	ConfigEnvFrom []ConfigEnvRef `yaml:"configEnvFrom,omitempty" json:"configEnvFrom,omitempty"`
+	// ConfigFiles and ConfigEnv hold the contents of the Configs as the
+	// master resolved them when it recorded the revision (never written in a
+	// manifest). They are part of the spec, so editing a Config changes the
+	// spec and rolls the workload out again.
+	ConfigFiles []File   `yaml:"-" json:"configFiles,omitempty"`
+	ConfigEnv   []EnvVar `yaml:"-" json:"configEnv,omitempty"`
+	// SecretVersions fingerprints the Secrets the workload uses (name ->
+	// a hash of the stored ciphertext, never the values), as the master saw
+	// them when it recorded the revision: a changed Secret changes the spec
+	// and rolls the workload out. Never written in a manifest.
+	SecretVersions map[string]string `yaml:"-" json:"secretVersions,omitempty"`
+	Readiness      *Probe            `yaml:"readiness,omitempty" json:"readiness,omitempty"`
+	Init           *Init             `yaml:"init,omitempty" json:"init,omitempty"`
+	Scaling        Scaling           `yaml:"scaling" json:"scaling"`
+	Rollout        Rollout           `yaml:"rollout,omitempty" json:"rollout,omitempty"`
 	// ProgressDeadline fails a rollout that has not converged in this long
 	// (default 10m).
 	ProgressDeadline string `yaml:"progressDeadline,omitempty" json:"progressDeadline,omitempty"`
@@ -406,7 +442,7 @@ func (o Object) Group() string { g, _, _ := strings.Cut(o.APIVersion, "/"); retu
 // BuiltinKind reports whether kind is one of Kontiner's own kinds.
 func BuiltinKind(kind string) bool {
 	switch kind {
-	case "Box", "Volume", "Workload", "Service", "Ingress", "CronJob", "ExternalSecret":
+	case "Box", "Volume", "Workload", "Service", "Ingress", "CronJob", "ExternalSecret", "ExternalConfig":
 		return true
 	}
 	return false
@@ -455,6 +491,7 @@ type Bundle struct {
 	Ingresses       []Named[IngressSpec]        `json:"ingresses,omitempty"`
 	CronJobs        []Named[CronJobSpec]        `json:"cronJobs,omitempty"`
 	ExternalSecrets []Named[ExternalSecretSpec] `json:"externalSecrets,omitempty"`
+	ExternalConfigs []Named[ExternalConfigSpec] `json:"externalConfigs,omitempty"`
 	// Objects are the documents of plugin kinds, in manifest order.
 	Objects []Object `json:"objects,omitempty"`
 	// Agents are the workloads the master added for plugins whose kinds
@@ -642,6 +679,11 @@ func Parse(r io.Reader) (*Bundle, error) {
 			if decodeSpec(&s) {
 				b.ExternalSecrets = append(b.ExternalSecrets, Named[ExternalSecretSpec]{h.Metadata.Name, s})
 			}
+		case "ExternalConfig":
+			var s ExternalConfigSpec
+			if decodeSpec(&s) {
+				b.ExternalConfigs = append(b.ExternalConfigs, Named[ExternalConfigSpec]{h.Metadata.Name, s})
+			}
 		case "Ingress":
 			var s IngressSpec
 			if decodeSpec(&s) {
@@ -655,7 +697,7 @@ func Parse(r io.Reader) (*Bundle, error) {
 		case "Volume":
 			p.add(where, "a Volume has no document: list it as a Box member and apply creates it")
 		default:
-			p.add(where, "unknown kind %q (Box, Workload, Service, Ingress, CronJob, ExternalSecret)", h.Kind)
+			p.add(where, "unknown kind %q (Box, Workload, Service, Ingress, CronJob, ExternalSecret, ExternalConfig)", h.Kind)
 		}
 	}
 	if box == nil && len(p.list) == 0 {
@@ -735,6 +777,12 @@ func validate(b *Bundle, p *problems) {
 		docs["ExternalSecret/"+secret.Name] = true
 		if !ValidVaultPath(secret.Spec.VaultPath) {
 			p.add(where, "ExternalSecret %q: invalid relative vaultPath", secret.Name)
+		}
+	}
+	for _, c := range b.ExternalConfigs {
+		docs["ExternalConfig/"+c.Name] = true
+		if !ValidVaultPath(c.Spec.VaultPath) {
+			p.add(where, "ExternalConfig %q: invalid relative vaultPath", c.Name)
 		}
 	}
 	for _, w := range b.Workloads {
@@ -981,8 +1029,43 @@ func checkWorkload(at string, s WorkloadSpec, members map[string]bool, p *proble
 		}
 		mounts[sec.MountPath] = true
 	}
+	if len(s.Configs)+len(s.ConfigEnvFrom) > MaxConfigRefs {
+		p.add(at, "at most %d Config references", MaxConfigRefs)
+	}
+	seenConfigs := map[string]bool{}
+	for _, c := range s.Configs {
+		if !ValidName(c.Ref) {
+			p.add(at, "config ref %q must be a Box-local name", c.Ref)
+		}
+		if !absPath(c.MountPath) || mounts[c.MountPath] {
+			p.add(at, "config %q: mountPath must be a unique absolute path", c.Ref)
+		}
+		mounts[c.MountPath] = true
+	}
+	for _, c := range s.ConfigEnvFrom {
+		if !ValidName(c.Ref) || seenConfigs[c.Ref] {
+			p.add(at, "configEnvFrom %q must name a Config once", c.Ref)
+		}
+		seenConfigs[c.Ref] = true
+	}
 	if len(s.Env) > MaxEnv {
 		p.add(at, "at most %d env entries", MaxEnv)
+	}
+	if len(s.Env)+len(s.ConfigEnv) > 2*MaxEnv {
+		p.add(at, "env and Config env total %d entries; at most %d", len(s.Env)+len(s.ConfigEnv), 2*MaxEnv)
+	}
+	configEnvSize := 0
+	for _, e := range s.ConfigEnv {
+		configEnvSize += len(e.Name) + len(e.Value)
+		if !envNameRE.MatchString(e.Name) || len(e.Name) > 256 {
+			p.add(at, "Config key %q is not a valid environment variable name (letters, digits, and _, not starting with a digit)", e.Name)
+		}
+		if strings.ContainsRune(e.Value, 0) {
+			p.add(at, "Config env %s: value must not contain a NUL byte", e.Name)
+		}
+	}
+	if configEnvSize > MaxEnvBytes {
+		p.add(at, "Config env totals %d bytes; at most %d", configEnvSize, MaxEnvBytes)
 	}
 	envNames, envSize := map[string]bool{}, 0
 	for _, e := range s.Env {
@@ -1018,6 +1101,20 @@ func checkWorkload(at string, s WorkloadSpec, members map[string]bool, p *proble
 	}
 	if size > MaxFileBytes {
 		p.add(at, "files total %d bytes; at most %d", size, MaxFileBytes)
+	}
+	// Resolved Config files land inside their Config's mountPath.
+	if len(s.Files)+len(s.ConfigFiles) > 2*MaxFiles {
+		p.add(at, "files and Config files total %d; at most %d", len(s.Files)+len(s.ConfigFiles), 2*MaxFiles)
+	}
+	size = 0
+	for _, f := range s.ConfigFiles {
+		size += len(f.Content)
+		if !absPath(f.Path) {
+			p.add(at, "Config file %q: path must be a clean absolute path", f.Path)
+		}
+	}
+	if size > MaxFileBytes {
+		p.add(at, "Config files total %d bytes; at most %d", size, MaxFileBytes)
 	}
 	if r := s.Readiness; r != nil {
 		if !strings.HasPrefix(r.Path, "/") || !port(r.Port) {

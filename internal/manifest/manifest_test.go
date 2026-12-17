@@ -104,6 +104,12 @@ func TestRejections(t *testing.T) {
 		{"duplicate file", box(m) + workload("web", "  files: [{path: /etc/a, content: x}, {path: /etc/a, content: y}]\n"), "unique, clean absolute path"},
 		{"file in volume", box(m+"    - {kind: Volume, name: data}\n") + strings.Replace(workload("web", "  volumes: [{name: data, mountPath: /data}]\n  files: [{path: /data/x.conf, content: x}]\n"), "replicas: 2", "replicas: 1", 1), "inside the mount at /data"},
 		{"files too big", box(m) + workload("web", "  files: [{path: /etc/a, content: '"+strings.Repeat("x", MaxFileBytes+1)+"'}]\n"), "files total"},
+		{"config ref", box(m) + workload("web", "  configs: [{ref: '../x', mountPath: /etc/app}]\n"), "config ref \"../x\" must be a Box-local name"},
+		{"config mount", box(m) + workload("web", "  configs: [{ref: app, mountPath: etc}]\n"), "mountPath must be a unique absolute path"},
+		{"file in config", box(m) + workload("web", "  configs: [{ref: app, mountPath: /etc/app}]\n  files: [{path: /etc/app/x, content: x}]\n"), "inside the mount at /etc/app"},
+		{"config env twice", box(m) + workload("web", "  configEnvFrom: [{ref: app}, {ref: app}]\n"), "must name a Config once"},
+		{"resolved not in yaml", box(m) + workload("web", "  configFiles: [{path: /x, content: y}]\n"), "field configFiles not found"},
+		{"external config path", box(m+"    - {kind: ExternalConfig, name: app}\n") + workload("web", "") + "---\n" + head + "kind: ExternalConfig\nmetadata: {name: app}\nspec: {vaultPath: ../x}\n", "ExternalConfig \"app\": invalid relative vaultPath"},
 		{"not yaml", "{{{", "document 1"},
 	}
 	for _, c := range cases {
