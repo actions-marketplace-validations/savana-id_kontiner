@@ -25,6 +25,8 @@
 //	GET  /api/v1/boxes/{name}              operator, deployer         desired, last successful, actual
 //	POST /api/v1/boxes/{name}/rollback     operator, deployer         re-apply an earlier revision
 //	PATCH /api/v1/boxes/{name}/workloads/{workload} operator, deployer  merge-patch a workload spec (new revision)
+//	POST /api/v1/boxes/{name}/workloads/{workload}/restart operator, deployer  rolling restart (new revision)
+//	DELETE /api/v1/instances/{id}          operator, deployer         replace one instance (rolling)
 //	GET  /api/v1/ingress/config            worker (ingress agent)     routes + generation
 //	POST /api/v1/ingress/ack               worker (ingress agent)     generation applied
 //	GET  /api/v1/ingress/traefik           ingress, operator          the routes as Traefik dynamic config
@@ -154,6 +156,8 @@ func (s *Server) Handler() (http.Handler, error) {
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}", s.requireID(s.deleteBox, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/boxes/{name}/rollback", s.requireID(s.rollback, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("PATCH /api/v1/boxes/{name}/workloads/{workload}", s.requireID(s.patchWorkload, ca.RoleOperator, ca.RoleDeployer))
+	mux.HandleFunc("POST /api/v1/boxes/{name}/workloads/{workload}/restart", s.requireID(s.restartWorkload, ca.RoleOperator, ca.RoleDeployer))
+	mux.HandleFunc("DELETE /api/v1/instances/{id}", s.requireID(s.replaceInstance, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/ingress/config", s.require(s.ingressConfig, ca.RoleWorker))
 	mux.HandleFunc("POST /api/v1/ingress/ack", s.require(s.ingressAck, ca.RoleWorker))
 	mux.HandleFunc("GET /api/v1/ingress/traefik", s.require(s.traefikConfig, ca.RoleIngress, ca.RoleOperator))

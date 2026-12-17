@@ -55,7 +55,10 @@ Usage:
   kt describe KIND NAME Show one object: its spec, status, and instances
                         (get and describe: -o text|json|yaml)
   kt rollback box NAME  Re-apply the last successful (or a given) revision
+  kt rollout restart BOX WORKLOAD
+                        Replace every instance of a workload with a rolling update
   kt delete box NAME    Stop a Box's instances and remove it (volumes are kept)
+  kt delete instance ID Replace one instance: a new one is ready before it stops
   kt setup monitoring   Install Loki, Prometheus, and Grafana as the monitoring Box
   kt setup PLUGIN       Install a plugin from a trusted release descriptor
   kt secret set|delete  Manage Box Secrets (list with kt get secrets --box BOX)
@@ -95,6 +98,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runGet(args[1:], stdout, stderr)
 	case "rollback":
 		return runRollback(args[1:], stdout, stderr)
+	case "rollout":
+		return runRollout(args[1:], stdout, stderr)
 	case "delete":
 		return runDelete(args[1:], stdout, stderr)
 	case "volume":
