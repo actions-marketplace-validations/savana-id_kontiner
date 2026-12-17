@@ -173,6 +173,9 @@ func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise strin
 	}
 	instances := worker.NewLayout(dataDir).Instances
 	runcExec := agent.RuncExec{Roots: []string{filepath.Join(dataDir, "runc"), filepath.Join(dataDir, bootstrapDir, "runc")}}
+	if pn != nil {
+		runcExec.InstanceIP = pn.IP
+	}
 	logs := &agent.LogServer{API: m, Dir: instances, Log: stdout,
 		Exec: runcExec.Exec, Session: runcExec.Session}
 	go logs.Run(ctx)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -115,7 +116,16 @@ func (ss *sessions) claim(id, node string, a *attachment) bool {
 }
 
 func (s *Server) sessionRoutes(mux *http.ServeMux) {
-	// Operators only, as for kt exec.
+	mux.HandleFunc("GET /api/v1/port-forward", s.requireID(func(w http.ResponseWriter, r *http.Request, _ Identity) {
+		q := r.URL.Query()
+		port, _ := strconv.Atoi(q.Get("port"))
+		targets, err := s.M.ForwardTargets(q.Get("kind"), q.Get("name"), q.Get("box"), port)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, CodeInvalid, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, targets)
+	}, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/exec/session", s.requireID(s.execSession, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/exec-sessions/{id}", s.requireID(s.attachSession, ca.RoleWorker))
 }
@@ -145,7 +155,17 @@ func (s *Server) execSession(w http.ResponseWriter, r *http.Request, id Identity
 		writeErr(w, http.StatusBadRequest, CodeInvalid, err.Error())
 		return
 	}
-	node, ok := s.execTarget(w, ExecRequest{Instance: start.Instance, Command: start.Command})
+	var node string
+	var ok bool
+	if start.ForwardPort != 0 {
+		if start.ForwardPort < 1 || start.ForwardPort > 65535 || len(start.Command) != 0 || start.TTY || !start.Stdin {
+			writeErr(w, http.StatusBadRequest, CodeInvalid, "invalid port-forward session")
+			return
+		}
+		node, ok = s.sessionNode(w, start.Instance)
+	} else {
+		node, ok = s.execTarget(w, ExecRequest{Instance: start.Instance, Command: start.Command})
+	}
 	if !ok {
 		return
 	}
@@ -157,6 +177,8 @@ func (s *Server) execSession(w http.ResponseWriter, r *http.Request, id Identity
 	defer s.sessions.remove(sid)
 	mode := "stdin"
 	switch {
+	case start.ForwardPort != 0:
+		mode = fmt.Sprintf("port-forward TCP %d", start.ForwardPort)
 	case start.TTY:
 		mode = "tty"
 	case !start.Stdin:
