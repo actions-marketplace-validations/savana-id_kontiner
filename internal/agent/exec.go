@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,8 +30,9 @@ var instanceIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,159}$`)
 // `runc exec`: in the container's namespaces, as its process user and
 // working directory, without a terminal or stdin.
 type RuncExec struct {
-	Binary string   // default "runc"
-	Roots  []string // runc state directories to look for the instance in
+	InstanceIP func(string) (netip.Addr, bool)
+	Binary     string   // default "runc"
+	Roots      []string // runc state directories to look for the instance in
 }
 
 // Exec runs req and reports how it ended. It never returns an error: a

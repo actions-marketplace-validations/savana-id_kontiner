@@ -37,8 +37,9 @@ const MaxPayload = 32 << 10
 
 // Session opens a session: the payload of the Start frame.
 type Session struct {
-	Instance string   `json:"instance"`
-	Command  []string `json:"command"`
+	ForwardPort int      `json:"forwardPort,omitempty"`
+	Instance    string   `json:"instance"`
+	Command     []string `json:"command"`
 	// Stdin: the client sends standard input (kt exec -i).
 	Stdin bool `json:"stdin,omitempty"`
 	// TTY: run the command on a terminal (kt exec -t); output then comes
