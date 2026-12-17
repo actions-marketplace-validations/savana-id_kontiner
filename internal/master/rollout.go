@@ -44,6 +44,10 @@ type Assignment struct {
 	// Keep holds a finished run's record (and so its logs) for the
 	// CronJob's history: collect does not delete it while set.
 	Keep bool `json:"keep,omitempty"`
+	// Replace marks an instance an operator asked to replace (kt delete
+	// instance): converge treats it as outdated, so a replacement is placed
+	// and made ready before it is stopped, as in a rolling update.
+	Replace bool `json:"replace,omitempty"`
 	// PlacedEpoch is the node's fence epoch when the instance was placed.
 	PlacedEpoch uint64          `json:"placedEpoch"`
 	CreatedAt   time.Time       `json:"createdAt"`
@@ -722,7 +726,7 @@ func (m *Master) convergeWorkload(rec BoxRecord, w manifest.Named[manifest.Workl
 		switch {
 		case a.Stop:
 			stopping++
-		case currentFor(a, w) && a.APIAccess == rec.apiAccessFor(w.Name) &&
+		case currentFor(a, w) && !a.Replace && a.APIAccess == rec.apiAccessFor(w.Name) &&
 			(len(a.Volumes) != 0 || (nodes[a.Node].SystemWorker == systemOnly && !evicting(nodes[a.Node]))):
 			// A stateless instance on a draining or fenced node is replaced
 			// elsewhere like an outdated one; one with volumes stays with

@@ -145,6 +145,9 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 		if kept := keepScaledReplicas(rec, b); kept != nil {
 			b = kept
 		}
+		if kept := keepRestarts(rec, b); kept != nil {
+			b = kept
+		}
 	}
 	// The agents of the plugins whose kinds the Box uses, as registered now.
 	if b, err = m.withAgents(b); err != nil {

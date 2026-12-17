@@ -199,7 +199,7 @@ Members are converged in order: Volume, Workload, Service, then Ingress. The ope
 - **Idempotency keys** are bound to the bundle digest and the caller's identity. A retry with the same key and contents returns the same operation. The same key with different contents is rejected (409). Another caller's key is never treated as a replay.
 - **Master crash during an apply:** the revision history is written first, then the Box record, then the operation binding. A retry with the same key finishes an interrupted apply. Without a retry, an operation not bound to a revision is failed by the controller after 1 minute. Revision numbers are never reused.
 - **Worker status** is stored inside its assignment record with compare-and-swap. Status is only accepted for instances on that node with the same placement generation. The controller trusts it only when it is reported at the node's current fence epoch and the node is not fenced. Other reports are rejected and the agent must stop that instance.
-- **No continuous self-healing yet:** the controller only works inside operations. An instance that dies after a successful rollout is not replaced automatically yet.
+- **Repair after a successful rollout:** when an instance of the last successful revision fails outside any operation (for example its agent restarted during an upgrade and cleaned it up), the controller re-applies the Box itself as `kontiner:controller/repair`, which replaces the failed instance. It waits 2 minutes after the Box's latest operation, repairs each set of failed instances once, and leaves a revision that never succeeded to its deployer.
 
 Only one operation per Box may run at a time. A second apply is rejected (code 5) until the first operation finishes or is cancelled with `kt operation abort OP_ID`. An apply with identical contents creates no new revision, but still creates an operation so the Box is converged. Every apply carries a random `Idempotency-Key`. Network failures are retried with the same key, so nothing is applied twice.
 
@@ -289,12 +289,16 @@ interactive. Input and output stream both ways until the command exits, and
 - **The command must exist in the image.** Minimal images (distroless,
   `scratch`) often have no shell or tools.
 
-## 6. Rollback and delete
+## 6. Restart, rollback, and delete
 
 ```sh
-kt rollback box notes --wait   # ✅ return every member to the last successful revision
-kt delete box notes            # delete Workloads/Services/Ingresses; Volumes remain
+kt rollout restart notes web --wait   # replace every instance of web with a rolling update
+kt delete instance notes-web-1a2b3c4d # replace one instance: its replacement is ready before it stops
+kt rollback box notes --wait          # ✅ return every member to the last successful revision
+kt delete box notes                   # delete Workloads/Services/Ingresses; Volumes remain
 ```
+
+`kt rollout restart` sets the workload's `restartedAt` to the current time as a new revision, so the usual rollout rules apply (`maxSurge`, `maxUnavailable`, readiness, progress deadline, restore on failure). A later apply of a manifest without `restartedAt` keeps the value, so it does not restart the workload again. `kt delete instance` records no revision: it marks the instance for replacement and converges the Box, which places a new instance and stops the old one once the new one is ready (an instance with volumes is stopped first). For a CronJob run it only stops the run. Both commands need the operator role or a deployer identity for that Box.
 
 To delete data, delete the volume explicitly: `kt volume delete notes-data`.
 
