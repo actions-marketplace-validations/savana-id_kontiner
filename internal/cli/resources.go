@@ -58,6 +58,9 @@ var kinds = []kind{
 	{name: "secrets", aliases: []string{"secret"}, title: "Secret", path: "/api/v1/secrets", columns: []column{
 		{"BOX", field("box")}, {"NAME", field("name")}, {"KEYS", field("keys")}, {"SOURCE VERSION", field("sourceVersion")}, {"AGE", age("updatedAt")},
 	}},
+	{name: "configs", aliases: []string{"config", "cfg"}, title: "Config", path: "/api/v1/configs", columns: []column{
+		{"BOX", field("box")}, {"NAME", field("name")}, {"KEYS", field("keys")}, {"AGE", age("updatedAt")},
+	}},
 	{name: "workloads", aliases: []string{"workload", "wl"}, title: "Workload", bundle: "workloads", path: "/api/v1/workloads", columns: []column{
 		{"BOX", field("box")}, {"NAME", field("name")}, {"IMAGE", field("image")},
 		{"READY", func(m map[string]any) string { return fmt.Sprintf("%s/%s", field("ready")(m), field("replicas")(m)) }},
@@ -154,7 +157,7 @@ func kindHelp() string {
 	return "Usage: kt get KIND [NAME] [--box NAME] [--workload NAME] [-o text|json|yaml]\n" +
 		"  NAME: only that item (an ID for instances and operations); kt describe KIND NAME shows more\n" +
 		"       kt get objects PLUGIN-KIND [--box NAME]   (or kt get PLUGIN-KIND: objects of a kind a plugin registered)\n" +
-		"  --box/-b: workloads, instances, services, ingresses, volumes, cronjobs, external-secrets, secrets of one Box\n" +
+		"  --box/-b: workloads, instances, services, ingresses, volumes, cronjobs, external-secrets, secrets, configs of one Box\n" +
 		"  --workload/-w: instances and services of one Workload\nKinds (and accepted short names):\n" + strings.Join(parts, "\n")
 }
 

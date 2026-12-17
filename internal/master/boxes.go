@@ -99,6 +99,12 @@ func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (Ap
 // applyBox is ApplyBox; keepScaled false records b's replica counts as
 // given (PatchWorkload: the patch says what it changes).
 func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, keepScaled bool) (ApplyResult, error) {
+	// Every apply (a manifest, a patch, a restart, a rollback, a repair)
+	// takes the Configs' current contents and Secrets' fingerprints.
+	b, err := m.resolveRefs(b, nil)
+	if err != nil {
+		return ApplyResult{}, err
+	}
 	if err := m.CheckObjects(b); err != nil {
 		return ApplyResult{}, err
 	}

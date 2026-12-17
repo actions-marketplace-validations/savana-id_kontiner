@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -535,7 +536,9 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 		}
 		mounts = append(mounts, volume.BindMount(vp, v.MountPath, false))
 	}
-	fileMounts, err := e.writeFiles(dir, spec.Files)
+	// Config files (resolved by the master into the spec) after the
+	// workload's own files.
+	fileMounts, err := e.writeFiles(dir, slices.Concat(spec.Files, spec.ConfigFiles))
 	if err != nil {
 		return nil, nil, fmt.Errorf("files: %w", err)
 	}
@@ -559,7 +562,8 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	if len(hostname) > 63 {
 		hostname = hostname[:63]
 	}
-	env := withPath(mergeEnv(cfg.Env, spec.Env))
+	// Config env first, so the workload's own env wins on a shared name.
+	env := withPath(mergeEnv(cfg.Env, slices.Concat(spec.ConfigEnv, spec.Env)))
 	if len(spec.SecretEnvFrom) > 0 {
 		mount, err := e.prepareSecretEnv(ctx, in, env)
 		if err != nil {
