@@ -115,19 +115,22 @@ func (s *Server) execTarget(w http.ResponseWriter, req ExecRequest) (node string
 		writeErr(w, http.StatusBadRequest, CodeInvalid, fmt.Sprintf("command is limited to %d arguments and %d bytes", execMaxArgs, execMaxArgBytes))
 		return "", false
 	}
+	return s.sessionNode(w, req.Instance)
+}
+func (s *Server) sessionNode(w http.ResponseWriter, instance string) (node string, ok bool) {
 	all, err := s.M.ListInstances()
 	if err != nil {
 		fromError(w, err)
 		return "", false
 	}
 	for _, in := range all {
-		if in.ID == req.Instance {
+		if in.ID == instance {
 			node = in.Node
 			break
 		}
 	}
 	if node == "" {
-		writeErr(w, http.StatusNotFound, CodeNotFound, fmt.Sprintf("instance %s not found (kt get instances lists IDs)", req.Instance))
+		writeErr(w, http.StatusNotFound, CodeNotFound, fmt.Sprintf("instance %s not found (kt get instances lists IDs)", instance))
 		return "", false
 	}
 	nodes, err := s.M.Nodes.List()
@@ -142,7 +145,7 @@ func (s *Server) execTarget(w http.ResponseWriter, req ExecRequest) (node string
 		}
 	}
 	if !fresh {
-		writeErr(w, http.StatusServiceUnavailable, CodeInternal, fmt.Sprintf("worker %s is not reporting to the master; cannot exec in %s now", node, req.Instance))
+		writeErr(w, http.StatusServiceUnavailable, CodeInternal, fmt.Sprintf("worker %s is not reporting to the master; cannot exec in %s now", node, instance))
 		return "", false
 	}
 	return node, true
