@@ -340,13 +340,17 @@ func transient(err error) bool {
 }
 
 // reconcileCluster runs the tasks that are not about one Box operation:
-// cron jobs and forgetting stopped instances.
+// cron jobs, forgetting stopped instances, and repairing Boxes whose
+// instances failed outside an operation.
 func (m *Master) reconcileCluster(now time.Time) error {
 	var errs []error
 	if err := m.reconcileCronJobs(now); err != nil {
 		errs = append(errs, fmt.Errorf("cronjobs: %w", err))
 	}
 	if err := m.collect(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := m.repairBoxes(now); err != nil {
 		errs = append(errs, err)
 	}
 	if err := m.reconcileRestoreHold(); err != nil {
