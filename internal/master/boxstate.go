@@ -7,7 +7,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/deploy"
+	"github.com/savana-id/kontiner/internal/instance"
 
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
@@ -155,8 +157,81 @@ func (m *Master) GetBoxStatus(box string) (BoxStatus, error) {
 				out.Members = members
 			}
 		}
+		if latest.Phase.Terminal() {
+			liveMembers(rec, out.Members, all, nodes)
+		}
 	}
 	return out, nil
+}
+
+// liveMembers corrects, once the latest operation has ended, the Workload
+// and Service members it recorded with what is running now: instances fail
+// after an apply (an agent restart cleans them up), and a status that still
+// read "2/2 ready" would hide the outage.
+func liveMembers(rec BoxRecord, members []deploy.Member, all map[string]Assignment, nodes map[string]cluster.Node) {
+	type count struct{ ready, failed int }
+	live := map[string]*count{}
+	for _, a := range all {
+		if a.Box != rec.Name || a.Stop || a.Job != "" || !rec.current(a) {
+			continue
+		}
+		c := live[a.Workload]
+		if c == nil {
+			c = &count{}
+			live[a.Workload] = c
+		}
+		if ready(a, nodes) {
+			c.ready++
+		} else if s := trusted(a, nodes); s != nil && s.Phase == instance.PhaseFailed {
+			c.failed++
+		}
+	}
+	want := map[string]int{}
+	for _, w := range rec.Bundle.Workloads {
+		want[w.Name] = w.Spec.Replicas
+	}
+	selects := map[string]string{}
+	for _, s := range rec.Bundle.Services {
+		selects[s.Name] = s.Spec.Workload
+	}
+	degraded := func(workload string) (string, bool) {
+		n, ok := want[workload]
+		c := live[workload]
+		if c == nil {
+			c = &count{}
+		}
+		if !ok || c.ready >= n {
+			return "", false
+		}
+		why := fmt.Sprintf("%d/%d ready now", c.ready, n)
+		if c.failed > 0 {
+			why += fmt.Sprintf("; %d failed", c.failed)
+		}
+		return why, true
+	}
+	for i := range members {
+		mem := &members[i]
+		if mem.Phase != string(operation.Succeeded) {
+			continue
+		}
+		var why string
+		var bad bool
+		switch mem.Kind {
+		case "Workload":
+			why, bad = degraded(mem.Name)
+		case "Service":
+			if _, bad = degraded(selects[mem.Name]); bad {
+				n := 0
+				if c := live[selects[mem.Name]]; c != nil {
+					n = c.ready
+				}
+				why = fmt.Sprintf("%d ready endpoint(s) now", n)
+			}
+		}
+		if bad {
+			mem.Phase, mem.Reason = "Degraded", why
+		}
+	}
 }
 
 // ErrNoRollbackTarget means there is no earlier revision to roll back to.
