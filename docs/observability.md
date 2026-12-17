@@ -214,6 +214,51 @@ even one step lacks capacity, nothing runs:
   that fits (including the volume's disk space) and start there.
 [Prometheus metric format](https://prometheus.io/docs/instrumenting/exposition_formats/) · [HTTP service discovery](https://prometheus.io/docs/prometheus/latest/http_sd/)
 
+### Boxes, workloads, and instances
+
+The master exports what it records, so `kt setup monitoring` (which scrapes
+only the master) shows every Box, workload, and instance with no worker
+scraping:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `kontiner_box_revision` | `box`, `state=desired\|succeeded` | The Box's desired revision and its last successful one |
+| `kontiner_workload_replicas` | `box`, `workload`, `state=desired\|running\|ready` | Replicas |
+| `kontiner_workload_resources` | `box`, `workload`, `resource=cpu\|memory`, `bound=request\|limit` | Per replica, in cores and bytes |
+| `kontiner_instance_info` | `box`, `workload`, `instance_id`, `worker`, `revision`, `phase` | One series per instance (value 1) |
+| `kontiner_instance_cpu_cores` | `box`, `workload`, `instance_id` | CPU cores used over the worker's last report interval |
+| `kontiner_instance_memory_bytes` | `box`, `workload`, `instance_id` | Memory used (`memory.current`) at the worker's last report |
+
+The instance label is `instance_id` because Prometheus sets `instance` to the
+scrape target. CPU and memory come from the workers' instance reports, the
+same samples the HPA uses. Workers older than the master report CPU only.
+
+### Instance events
+
+The worker writes what happens to an instance into its log, as an `event`
+stream next to `stdout` and `stderr`:
+
+```
+2026-12-17T10:00:01.000Z event: started: image registry.example/web@sha256:…, revision 4, on worker-1
+2026-12-17T10:00:03.000Z event: ready
+2026-12-17T10:20:00.000Z event: killed: out of memory (limit 256Mi; killed by SIGKILL)
+2026-12-17T10:25:00.000Z event: stopping: SIGTERM, then SIGKILL after 30s
+2026-12-17T10:25:01.000Z event: stopped (exited with code 0)
+```
+
+`event: failed to start: …` explains an instance that never ran (an image
+that cannot be pulled, an unknown user, a volume). Events reach `kt logs` and
+Loki like the rest of the log. In Loki, select them with
+`{box="shop"} |~ "^\\S+ event: "`.
+
+### Traffic and latency
+
+Traefik writes its access log as JSON. The workers ship it to Loki like any
+instance log, so traffic needs no extra scrape target. Each Ingress appears as
+`ServiceName="BOX_INGRESS@http"`, with `DownstreamStatus` and `Duration` (in
+nanoseconds). The dashboards compute request rate, 5xx ratio, and p50/p95/p99
+latency per Ingress from it.
+
 ## The Prometheus and Grafana Box
 
 The [observability Box](../examples/observability/README.md) example provides the images, manifest, volumes, Prometheus retention, and Grafana datasource provisioning.
@@ -230,9 +275,9 @@ titles are currently in Indonesian.
 | UID | Contents |
 |---|---|
 | `kontiner-cluster` | Active agents, schedulable workers and those cordoned/draining/fenced, scrape targets down, heartbeat age, free disk, CPU, allocated capacity |
-| `kontiner-workloads` | Desired/running/ready replicas, restarts, failed probes, workload logs |
+| `kontiner-workloads` | Pick a Box, workload, and instance. Counts, a table of every workload (replicas, CPU and memory against requests and limits) and of every instance (worker, revision, phase, CPU, memory), CPU and memory per workload and per instance, failed instances, traffic and latency per Ingress, instance events, logs. Rollouts and failed instances are marked on the graphs |
 | `kontiner-volumes` | Running/failed/succeeded moves, moves per phase, volume generations, volume usage |
-| `kontiner-ingress` | Services without backends (503), ingresses behind on generation, 5xx, ready backends, configuration generation, requests per status |
+| `kontiner-ingress` | Services without backends (503), ingresses behind on generation, ready backends, configuration generation, then requests, 5xx ratio, latency, and status codes per Ingress from the Traefik access log |
 | `kontiner-scaling` | CPU utilization against the HPA target, HPA replicas, container CPU and memory |
 | `kontiner-control-plane` | etcd leader, leader changes, DB size, active operations and per phase, API requests |
 | `kontiner-logs` | Historical Loki logs per workload |

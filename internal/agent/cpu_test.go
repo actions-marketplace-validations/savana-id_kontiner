@@ -46,3 +46,32 @@ func TestStatusesReportCPU(t *testing.T) {
 		t.Errorf("retained %v, want a and b", cpu.retained)
 	}
 }
+
+type fakeCPUMem struct {
+	fakeCPU
+	mem map[string]uint64
+}
+
+func (f *fakeCPUMem) MemoryBytes(id string) (uint64, bool) { b, ok := f.mem[id]; return b, ok }
+
+// A CPU source that also knows memory adds it for running instances only.
+func TestStatusesReportMemory(t *testing.T) {
+	ex := newFakeExec()
+	assign := func(id string, stop bool) master.Assignment {
+		return master.Assignment{Assignment: cluster.Assignment{InstanceID: id}, Stop: stop}
+	}
+	for _, id := range []string{"a", "c"} {
+		if err := ex.Start(context.Background(), assign(id, false)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := &fakeCPUMem{fakeCPU: fakeCPU{cores: map[string]float64{"a": 0.5}}, mem: map[string]uint64{"a": 100, "c": 200}}
+	s := &Syncer{Exec: ex, CPU: src}
+	got := map[string]*uint64{}
+	for _, st := range s.statuses([]master.Assignment{assign("a", false), assign("c", true)}) {
+		got[st.InstanceID] = st.MemoryBytes
+	}
+	if got["a"] == nil || *got["a"] != 100 || got["c"] != nil {
+		t.Errorf("memory reports: a=%v c=%v", got["a"], got["c"])
+	}
+}
