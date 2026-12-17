@@ -256,6 +256,32 @@ first:
 kt get inst -b notes       # instances of the notes Box (-w NAME: one Workload)
 ```
 
+### Forward a local TCP port
+
+Use operator credentials and a CLI, master and worker that support port forwarding.
+The worker connects to the application's instance IP, so the application must
+listen on that address or all interfaces. No public ingress is required.
+
+```sh
+kt port-forward --box notes service/notes 9000:8080
+# In another terminal
+curl http://127.0.0.1:9000/ready
+```
+
+Each new TCP connection rotates through the Service's current ready replicas.
+Here the Service maps port 8080 to 3000. HTTP keep-alive requests on one
+connection stay on the same replica. Use Ctrl-C to close the listener and
+active connections. Each connection shares the exec session limits of 30
+minutes idle and 64 simultaneous sessions per master.
+
+To pin one ready replica or debug a specific instance, use the application
+port directly. Replace the example ID with one from `kt get instances`.
+
+```sh
+kt port-forward workload/notes 9000:3000
+kt port-forward instance/notes-notes-1a2b3c4d 9000:3000
+```
+
 ### Logs
 
 `kt logs` shows recent logs straight from the workers, through the master. It

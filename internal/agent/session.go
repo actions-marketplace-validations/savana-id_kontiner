@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,9 @@ var defaultSize = execstream.Size{Cols: 80, Rows: 24}
 func (e RuncExec) Session(ctx context.Context, s execstream.Session, sio SessionIO) execstream.Result {
 	if !instanceIDRE.MatchString(s.Instance) {
 		return execstream.Result{ExitCode: 255, Error: fmt.Sprintf("invalid instance ID %q", s.Instance)}
+	}
+	if s.ForwardPort != 0 {
+		return e.forward(ctx, s, sio)
 	}
 	if len(s.Command) == 0 {
 		return execstream.Result{ExitCode: 255, Error: "no command"}
@@ -320,4 +324,35 @@ func (l *LogServer) runSession(ctx context.Context, req logrelay.Request) {
 	case <-inputDone:
 	case <-time.After(10 * time.Second):
 	}
+}
+
+// Resolve on the worker so the client cannot supply an arbitrary dial address.
+func (e RuncExec) forward(ctx context.Context, s execstream.Session, sio SessionIO) execstream.Result {
+	fail := func(msg string) execstream.Result { return execstream.Result{ExitCode: 255, Error: msg} }
+	if e.InstanceIP == nil || sio.Stdin == nil || s.ForwardPort < 1 || s.ForwardPort > 65535 {
+		return fail("port-forward requires instance networking and a valid TCP port")
+	}
+	ip, ok := e.InstanceIP(s.Instance)
+	if !ok {
+		return fail("instance has no network lease")
+	}
+	d := net.Dialer{Timeout: 10 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(s.ForwardPort)))
+	if err != nil {
+		return fail(err.Error())
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	go func() {
+		if _, err := io.Copy(c, sio.Stdin); err != nil {
+			c.Close()
+			return
+		}
+		c.(*net.TCPConn).CloseWrite()
+	}()
+	if _, err := io.Copy(sio.Stdout, c); err != nil {
+		return fail(err.Error())
+	}
+	return execstream.Result{}
 }
