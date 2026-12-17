@@ -33,11 +33,23 @@ const (
 
 // Dashboard is one built-in dashboard.
 type Dashboard struct {
-	UID    string
-	Title  string
-	Tags   []string
-	Vars   []Var
-	Panels []Panel
+	UID         string
+	Title       string
+	Tags        []string
+	Vars        []Var
+	Panels      []Panel
+	Annotations []Annotation
+}
+
+// Annotation marks events on every time series panel of the dashboard: a
+// Prometheus expression that is non-empty at the event, or a Loki query
+// whose lines are the events.
+type Annotation struct {
+	Name  string
+	DS    string // Prometheus or Loki
+	Expr  string
+	Title string // Prometheus: title format, e.g. "{{box}}"
+	Color string
 }
 
 // Var is a templating variable backed by a label_values query.
@@ -52,11 +64,23 @@ type Var struct {
 type Panel struct {
 	Title       string
 	Description string
-	Type        string // timeseries, stat, logs
+	Type        string // timeseries, stat, logs, table
 	DS          string // Prometheus or Loki
 	Unit        string
 	W, H        int
 	Targets     []Target
+	// Columns, for a table: each query's value column ("Value #A" for the
+	// first query) gets this header and unit; every column not listed here
+	// or in Labels is hidden. Labels are the label columns to show, in order.
+	Columns []Column
+	Labels  []Column
+}
+
+// Column is one column of a table panel.
+type Column struct {
+	Field string // "Value #A", or a label name
+	Title string
+	Unit  string
 }
 
 // Target is one query of a panel.
@@ -67,6 +91,15 @@ type Target struct {
 
 var quoted = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 var ident = regexp.MustCompile(`[A-Za-z_:][A-Za-z0-9_:]*`)
+
+// sortedFields returns the field names of order, by position.
+func sortedFields(order map[string]int) []string {
+	out := make([]string, len(order))
+	for name, i := range order {
+		out[i] = name
+	}
+	return out
+}
 
 // MetricsIn returns the Kontiner and etcd metric names (plus `up`) referenced
 // by a PromQL expression. Quoted label values are ignored.
@@ -142,17 +175,21 @@ func Render(d Dashboard) ([]byte, error) {
 		Datasource   map[string]string `json:"datasource"`
 		Expr         string            `json:"expr"`
 		LegendFormat string            `json:"legendFormat,omitempty"`
+		Format       string            `json:"format,omitempty"`
+		Instant      bool              `json:"instant,omitempty"`
+		Range        *bool             `json:"range,omitempty"`
 	}
 	type panel struct {
-		ID          int               `json:"id"`
-		Type        string            `json:"type"`
-		Title       string            `json:"title"`
-		Description string            `json:"description,omitempty"`
-		Datasource  map[string]string `json:"datasource"`
-		GridPos     gridPos           `json:"gridPos"`
-		FieldConfig map[string]any    `json:"fieldConfig"`
-		Options     map[string]any    `json:"options"`
-		Targets     []target          `json:"targets"`
+		ID              int               `json:"id"`
+		Type            string            `json:"type"`
+		Title           string            `json:"title"`
+		Description     string            `json:"description,omitempty"`
+		Datasource      map[string]string `json:"datasource"`
+		GridPos         gridPos           `json:"gridPos"`
+		FieldConfig     map[string]any    `json:"fieldConfig"`
+		Options         map[string]any    `json:"options"`
+		Targets         []target          `json:"targets"`
+		Transformations []any             `json:"transformations,omitempty"`
 	}
 	type variable struct {
 		Name       string            `json:"name"`
@@ -182,24 +219,51 @@ func Render(d Dashboard) ([]byte, error) {
 			x, y, rowH = 0, y+rowH, 0
 		}
 		var targets []target
+		table := p.Type == "table"
 		for j, t := range p.Targets {
-			targets = append(targets, target{
-				RefID: string(rune('A' + j)), Datasource: dsRef(p.DS), Expr: t.Expr, LegendFormat: t.Legend,
-			})
+			tg := target{RefID: string(rune('A' + j)), Datasource: dsRef(p.DS), Expr: t.Expr, LegendFormat: t.Legend}
+			if table {
+				no := false
+				tg.Format, tg.Instant, tg.Range = "table", true, &no
+			}
+			targets = append(targets, tg)
 		}
 		defaults := map[string]any{}
 		if p.Unit != "" {
 			defaults["unit"] = p.Unit
 		}
 		options := map[string]any{}
-		if p.Type == "logs" {
+		overrides := []any{}
+		var transforms []any
+		switch p.Type {
+		case "logs":
 			options = map[string]any{"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"}
+		case "table":
+			options = map[string]any{"showHeader": true, "cellHeight": "sm"}
+			names, order := map[string]string{}, map[string]int{}
+			for n, c := range append(append([]Column(nil), p.Labels...), p.Columns...) {
+				names[c.Field], order[c.Field] = c.Title, n
+				if c.Unit != "" {
+					overrides = append(overrides, map[string]any{
+						"matcher":    map[string]string{"id": "byName", "options": c.Field},
+						"properties": []any{map[string]any{"id": "unit", "value": c.Unit}}})
+				}
+			}
+			// One row per label set: the queries' value columns side by
+			// side; columns not listed are hidden.
+			transforms = []any{
+				map[string]any{"id": "merge", "options": map[string]any{}},
+				map[string]any{"id": "filterFieldsByName", "options": map[string]any{
+					"include": map[string]any{"names": sortedFields(order)}}},
+				map[string]any{"id": "organize", "options": map[string]any{
+					"indexByName": order, "renameByName": names}},
+			}
 		}
 		panels = append(panels, panel{
 			ID: i + 1, Type: p.Type, Title: p.Title, Description: p.description(), Datasource: dsRef(p.DS),
 			GridPos:     gridPos{H: h, W: w, X: x, Y: y},
-			FieldConfig: map[string]any{"defaults": defaults, "overrides": []any{}},
-			Options:     options, Targets: targets,
+			FieldConfig: map[string]any{"defaults": defaults, "overrides": overrides},
+			Options:     options, Targets: targets, Transformations: transforms,
 		})
 		x += w
 		if h > rowH {
@@ -216,7 +280,21 @@ func Render(d Dashboard) ([]byte, error) {
 		})
 	}
 
+	annotations := []any{map[string]any{
+		"builtIn": 1, "name": "Annotations & Alerts", "type": "dashboard", "enable": true, "hide": true,
+		"iconColor":  "rgba(0, 211, 255, 1)",
+		"datasource": map[string]string{"type": "grafana", "uid": "-- Grafana --"},
+	}}
+	for _, a := range d.Annotations {
+		ann := map[string]any{"name": a.Name, "datasource": dsRef(a.DS), "enable": true, "iconColor": a.Color, "expr": a.Expr}
+		if a.DS == Prometheus {
+			ann["step"], ann["titleFormat"], ann["useValueForTime"] = "60s", a.Title, false
+		}
+		annotations = append(annotations, ann)
+	}
+
 	out := map[string]any{
+		"annotations":   map[string]any{"list": annotations},
 		"uid":           d.UID,
 		"title":         d.Title,
 		"tags":          d.Tags,
