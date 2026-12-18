@@ -540,6 +540,8 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 	switch {
 	case (len(spec.Secrets) > 0 || len(spec.SecretEnvFrom) > 0 || a.APIAccess) && e.cfg.Material == nil:
 		return nil, nil, errors.New("secrets are not supported by this worker without a control plane connection")
+	case len(spec.ImagePullSecrets) > 0 && e.cfg.Material == nil:
+		return nil, nil, errors.New("imagePullSecrets need a control plane connection; on a standalone worker use kt worker registry-login")
 	case spec.Init != nil:
 		return nil, nil, errors.New("init profiles are not supported by this worker yet")
 	case len(spec.Volumes) > 0 && e.cfg.Volumes == nil:
@@ -554,7 +556,11 @@ func (e *Executor) prepare(ctx context.Context, in *inst) (*exec.Cmd, *logbuf.In
 			return nil, nil, fmt.Errorf("image digest: %w", err)
 		}
 	}
-	dig, err := e.cfg.Puller.Ensure(ctx, ref, e.cfg.Platform)
+	pullCtx, err := e.pullContext(ctx, in)
+	if err != nil {
+		return nil, nil, err
+	}
+	dig, err := e.cfg.Puller.Ensure(pullCtx, ref, e.cfg.Platform)
 	if err != nil {
 		return nil, nil, fmt.Errorf("pull: %w", err)
 	}

@@ -270,11 +270,15 @@ func (s *Server) instanceMaterial(w http.ResponseWriter, r *http.Request, id Ide
 		return
 	}
 	reply := InstanceMaterial{Secrets: map[string]map[string][]byte{}, ControlPlaneEpoch: req.ControlPlaneEpoch}
-	refs := make([]string, 0, len(a.Spec.Secrets)+len(a.Spec.SecretEnvFrom))
+	refs := make([]string, 0, len(a.Spec.Secrets)+len(a.Spec.SecretEnvFrom)+len(a.Spec.ImagePullSecrets))
 	for _, m := range a.Spec.Secrets {
 		refs = append(refs, m.Ref)
 	}
 	for _, m := range a.Spec.SecretEnvFrom {
+		refs = append(refs, m.Ref)
+	}
+	// Pull credentials go only to the node assigned to run the image.
+	for _, m := range a.Spec.ImagePullSecrets {
 		refs = append(refs, m.Ref)
 	}
 	for _, ref := range refs {

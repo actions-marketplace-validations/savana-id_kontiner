@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +30,8 @@ const (
 )
 
 // registryAuthFile holds the worker's pull credentials (never the CI push
-// credentials): {"registries": {"host[:port]": {"username": "...", "password": "..."}}}.
+// credentials): {"registries": {"host[:port]": {"username": "...", "password": "..."}}},
+// or a Docker config.json ({"auths": {...}}).
 const registryAuthFile = "registry-auth.json"
 
 // registryCAFile is an optional PEM bundle trusted for the registry in
@@ -171,33 +171,14 @@ func newExecutors(ctx context.Context, o executorOptions) (*executors, error) {
 	return ex, nil
 }
 
+// loadRegistryAuth checks the worker's credentials file at start and
+// returns a keychain that reads it again on every pull, so kt worker
+// registry-login takes effect without a restart (also when the file does
+// not exist yet: until then, pulls are anonymous).
 func loadRegistryAuth(path string) (authn.Keychain, error) {
-	fi, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil // anonymous pulls
-	}
-	if err != nil {
+	kc := image.FileKeychain{Path: path}
+	if _, err := kc.Load(); err != nil {
 		return nil, err
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s holds credentials and must not be readable by group or others (chmod 600)", path)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var f struct {
-		Registries map[string]struct {
-			Username string `json:"username"`
-			Password string `json:"password"`
-		} `json:"registries"`
-	}
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	kc := image.StaticKeychain{}
-	for host, c := range f.Registries {
-		kc[host] = authn.AuthConfig{Username: c.Username, Password: c.Password}
 	}
 	return kc, nil
 }

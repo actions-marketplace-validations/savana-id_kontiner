@@ -6,6 +6,7 @@ OCI image references and a content-addressed local cache of image rootfs keyed b
 
 - `reference.go` — image reference parsing
 - `puller.go, registry.go` — pulling from registries
+- `credentials.go` — pull credentials: node file (Kontiner or Docker config format), per-pull credentials from imagePullSecrets, Docker Hub host aliases
 - `cache.go` — digest-keyed cache
 - `extract.go, rootfs.go` — layer extraction and rootfs
 - `import.go` — import local archives
