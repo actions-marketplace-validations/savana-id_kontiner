@@ -143,6 +143,8 @@ After upgrading the master, the first apply of a Box whose Workloads use Secrets
 
 ### Images from a private registry
 
+The full guide, with a GitHub Actions walkthrough, other registries, rotation, and troubleshooting: [private-registry.md](private-registry.md).
+
 A Workload can bring its own pull credentials in a Box Secret, so every worker can pull the image without setting anything up on the node:
 
 ```sh
