@@ -215,3 +215,40 @@ func TestImagePullSecretMaterial(t *testing.T) {
 		t.Errorf("another node got material: %d", code)
 	}
 }
+
+// secretEnvFrom may name a Secret written with kt secret set (no
+// ExternalSecret member): the assigned node receives it as material.
+func TestSecretEnvFromBoxSecretMaterial(t *testing.T) {
+	e := newEnv(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	operator := e.role("alice", ca.RoleOperator)
+	node := e.join("worker-one")
+	epoch := (&Server{M: e.m}).controlPlaneEpoch()
+	if code, out := e.do(node, "POST", "/api/v1/nodes/worker-one/status", StatusReport{AgentVersion: version.Version, ControlPlaneEpoch: epoch}); code != 200 {
+		t.Fatalf("heartbeat: %d %v", code, out)
+	}
+	const value = "plain-box-secret-value"
+	if code, out := e.do(operator, "PUT", "/api/v1/boxes/web/secrets/app-env", sdk.SecretUpdate{Values: map[string][]byte{"API_KEY": []byte(value)}}); code != 200 {
+		t.Fatalf("set Secret: %d %v", code, out)
+	}
+	doc := strings.Replace(webManifest, "  replicas: 2", "  replicas: 1\n  secretEnvFrom: [{ref: app-env}]", 1)
+	if code, body := e.apply(operator, doc, "", ""); code != 202 {
+		t.Fatalf("apply: %d %s", code, body)
+	}
+	if err := e.m.Reconcile(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	as, err := e.m.NodeAssignments("worker-one")
+	if err != nil || len(as) != 1 {
+		t.Fatalf("assignments: %d %v", len(as), err)
+	}
+	a := as[0]
+	if a.Spec.SecretVersions["app-env"] == "" {
+		t.Errorf("no Secret fingerprint: changing the Secret would not roll the workload out")
+	}
+	code, out := e.do(node, "POST", "/api/v1/nodes/worker-one/instance-material/"+a.InstanceID,
+		InstanceMaterialRequest{PlacementGeneration: a.PlacementGeneration, ControlPlaneEpoch: epoch})
+	if code != 200 || !strings.Contains(testJSON(t, out), base64.StdEncoding.EncodeToString([]byte(value))) {
+		t.Fatalf("assigned node did not receive the Secret: %d", code)
+	}
+}
