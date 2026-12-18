@@ -2,7 +2,7 @@
 // cluster's private range into one subnet per worker; each worker runs a
 // bridge with the subnet's first address as gateway and attaches every
 // instance to it with a veth pair. An instance reaches only the instances
-// of its own Box, on any worker (routes to the other workers' subnets:
+// of its own Box (and the Services other Boxes share with it), on any worker (routes to the other workers' subnets:
 // direct on the local network, IP-in-IP to workers behind a router);
 // other Boxes, the host, and other networks cannot open connections to it,
 // except through a Service's NodePort, which the agent proxies. The agent
@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 )
 
@@ -54,6 +55,37 @@ type Plan struct {
 	// Ingress lets the ingress controller's instances (another Box) reach
 	// the Ingress backends; nil when there is no controller.
 	Ingress *IngressAccess `json:"ingress,omitempty"`
+	// Shared are the Services other Boxes may reach: a second exception
+	// to Box isolation, at SERVICE.BOX on the Service's target port.
+	Shared []SharedService `json:"shared,omitempty"`
+}
+
+// AllBoxes in SharedService.Clients shares a Service with every Box.
+const AllBoxes = "*"
+
+// SharedService is a Service its Box shares with other Boxes. Instances
+// of the client Boxes resolve SERVICE.BOX to Ready and may open TCP
+// connections to Port of Addresses; nothing else of the Box opens up.
+type SharedService struct {
+	Box     string `json:"box"`
+	Service string `json:"service"`
+	Port    int    `json:"port"` // the target port, inside the instances
+	// Clients are the Boxes allowed in, or ["*"] for every Box.
+	Clients []string `json:"clients"`
+	// Addresses are the workload's running instances (the firewall lets
+	// clients through to them as soon as they start); Ready are the ready
+	// ones, which the name resolves to.
+	Addresses []string `json:"addresses"`
+	Ready     []string `json:"ready"`
+}
+
+// Name is the internal name of the shared Service: SERVICE.BOX.
+func (s SharedService) Name() string { return Name(s.Service, s.Box) }
+
+// Allows reports whether instances of box may use the Service. Its own
+// Box always may.
+func (s SharedService) Allows(box string) bool {
+	return box != "" && (box == s.Box || slices.Contains(s.Clients, AllBoxes) || slices.Contains(s.Clients, box))
 }
 
 // IngressAccess is the one exception to Box isolation: Sources (the
@@ -162,6 +194,25 @@ func (p Plan) Validate() error {
 			ap, err := netip.ParseAddrPort(ep)
 			if err != nil || !ap.Addr().Is4() || !cluster.Contains(ap.Addr()) || ap.Port() == 0 {
 				return fmt.Errorf("ingress backend %q is not IP:port inside %s", ep, p.ClusterCIDR)
+			}
+		}
+	}
+	for _, sh := range p.Shared {
+		at := "shared service " + sh.Name()
+		if !nameRE.MatchString(sh.Name()) {
+			return fmt.Errorf("%s is not SERVICE.BOX", at)
+		}
+		if sh.Port < 1 || sh.Port > 65535 {
+			return fmt.Errorf("%s: port %d is not a port", at, sh.Port)
+		}
+		for _, c := range sh.Clients {
+			if c != AllBoxes && !labelRE.MatchString(c) {
+				return fmt.Errorf("%s: client box %q is not a DNS label", at, c)
+			}
+		}
+		for _, ip := range append(append([]string(nil), sh.Addresses...), sh.Ready...) {
+			if a, err := netip.ParseAddr(ip); err != nil || !a.Is4() || !cluster.Contains(a) {
+				return fmt.Errorf("%s: address %q is not inside %s", at, ip, p.ClusterCIDR)
 			}
 		}
 	}

@@ -70,7 +70,7 @@ var kinds = []kind{
 		{"BOX", field("box")}, {"NAME", field("name")}, {"WORKLOAD", field("workload")}, {"PROTOCOL", field("protocol")},
 		{"PORT", func(m map[string]any) string { return field("port")(m) + "->" + field("targetPort")(m) }},
 		{"TYPE", field("type")}, {"NODEPORT", field("nodePort")},
-		{"ENDPOINTS", field("endpoints")},
+		{"SHARED", field("shareWith")}, {"ENDPOINTS", field("endpoints")},
 	}},
 	{name: "ingresses", aliases: []string{"ingress", "ing"}, title: "Ingress", bundle: "ingresses", path: "/api/v1/ingresses", columns: []column{
 		{"BOX", field("box")}, {"NAME", field("name")}, {"HOST", field("host")}, {"PATH", field("path")},

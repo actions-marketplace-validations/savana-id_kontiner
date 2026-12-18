@@ -20,18 +20,25 @@ import (
 // An instance only sees its own Box: WORKLOAD and WORKLOAD.BOX (either
 // with the .kontiner.internal suffix) resolve when BOX is the asking
 // instance's Box. Another Box's names are answered as if they did not
-// exist, so a Box cannot even learn which others run.
+// exist, so a Box cannot even learn which others run. The exception is a
+// shared Service: SERVICE.BOX resolves for the Boxes it is shared with.
 type DNS struct {
 	// Upstreams are host resolvers ("ip:53"); empty fails other names.
 	Upstreams []string
 	mu        sync.RWMutex
 	names     map[string][]netip.Addr // WORKLOAD.BOX -> ready addresses
 	boxOf     map[netip.Addr]string   // instance address -> its Box
+	shared    map[string]sharedName   // SERVICE.BOX -> who may resolve it
 }
 
-// SetView replaces the internal names (WORKLOAD.BOX -> addresses) and
-// which Box each instance address belongs to.
-func (d *DNS) SetView(names map[string][]string, boxOf map[netip.Addr]string) {
+type sharedName struct {
+	svc   SharedService
+	addrs []netip.Addr
+}
+
+// SetView replaces the internal names (WORKLOAD.BOX -> addresses), which
+// Box each instance address belongs to, and the shared Services.
+func (d *DNS) SetView(names map[string][]string, boxOf map[netip.Addr]string, shared []SharedService) {
 	m := make(map[string][]netip.Addr, len(names))
 	for n, ips := range names {
 		for _, ip := range ips {
@@ -40,8 +47,18 @@ func (d *DNS) SetView(names map[string][]string, boxOf map[netip.Addr]string) {
 			}
 		}
 	}
+	sh := make(map[string]sharedName, len(shared))
+	for _, svc := range shared {
+		n := sharedName{svc: svc}
+		for _, ip := range svc.Ready {
+			if a, err := netip.ParseAddr(ip); err == nil && a.Is4() {
+				n.addrs = append(n.addrs, a)
+			}
+		}
+		sh[svc.Name()] = n
+	}
 	d.mu.Lock()
-	d.names, d.boxOf = m, boxOf
+	d.names, d.boxOf, d.shared = m, boxOf, sh
 	d.mu.Unlock()
 }
 
@@ -97,6 +114,9 @@ func (d *DNS) answer(ctx context.Context, q []byte, src netip.Addr) []byte {
 		key = Name(workload, box) // WORKLOAD.BOX of the asker's own Box
 	}
 	ips, known := d.names[key]
+	if sh, ok := d.shared[lookup]; !known && ok && sh.svc.Allows(box) {
+		ips, known = sh.addrs, true // SERVICE.BOX shared with the asker's Box
+	}
 	d.mu.RUnlock()
 	switch {
 	case known && qclass == classIN:

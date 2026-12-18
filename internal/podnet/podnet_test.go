@@ -447,7 +447,7 @@ func TestDNS(t *testing.T) {
 	redisIP, webIP, outsider := netip.MustParseAddr("10.88.1.2"), netip.MustParseAddr("10.88.1.9"), netip.MustParseAddr("10.88.1.50")
 	d.SetView(map[string][]string{"redis.redis": {"10.88.1.2", "10.88.2.7"}, "web.shop": {"10.88.1.9"}},
 		map[netip.Addr]string{redisIP: "redis", netip.MustParseAddr("10.88.2.7"): "redis", webIP: "shop",
-			netip.MustParseAddr("127.0.0.1"): "redis"})
+			netip.MustParseAddr("127.0.0.1"): "redis"}, nil)
 	ctx := context.Background()
 
 	check := func(from netip.Addr, name string, qtype uint16, rcode byte, answers int) []byte {
