@@ -135,10 +135,43 @@ func (m *Master) NetworkPlan(node string) (podnet.Plan, error) {
 		}
 	}
 	sort.Slice(p.NodePorts, func(i, j int) bool { return p.NodePorts[i].Port < p.NodePorts[j].Port })
+	p.Shared = sharedServices(s)
 	if err := m.ingressPlan(&p, node, s); err != nil {
 		return p, err
 	}
 	return p, nil
+}
+
+// sharedServices lists the Services shared with other Boxes and their
+// instances: running ones for the firewall (a starting replica is let
+// through before it is ready, as within its own Box), ready ones for DNS.
+func sharedServices(s snapshot) []podnet.SharedService {
+	var out []podnet.SharedService
+	for _, rec := range s.boxes {
+		for _, sv := range rec.Bundle.Services {
+			if len(sv.Spec.ShareWith) == 0 || sv.Spec.Type == manifest.ServiceTypeHostPort {
+				continue
+			}
+			sh := podnet.SharedService{Box: rec.Name, Service: sv.Name, Port: sv.Spec.TargetPort,
+				Clients: slices.Sorted(slices.Values(sv.Spec.ShareWith)), Addresses: []string{}, Ready: []string{}}
+			for _, a := range s.all {
+				if a.Box != rec.Name || a.Workload != sv.Spec.Workload {
+					continue
+				}
+				if ip := runningIP(a, s.nodes); ip != "" {
+					sh.Addresses = append(sh.Addresses, ip)
+				}
+				if ip := instanceIP(a, s.nodes); ip != "" {
+					sh.Ready = append(sh.Ready, ip)
+				}
+			}
+			sort.Strings(sh.Addresses)
+			sort.Strings(sh.Ready)
+			out = append(out, sh)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out
 }
 
 // ingressPlan adds the ingress controller's part of node's plan: its
