@@ -124,6 +124,64 @@ The client side needs nothing in its manifest: the connection string is just the
 
 Shared Services are a network exception, not a security boundary inside the database: give each client Box its own database user, and share with named Boxes rather than `"*"` when you can.
 
+`shareWith` is a separate field, not a Service `type`, so it combines with any type. The default type with `shareWith` is reachable from other Boxes, on any worker, but never from outside the cluster. `type: NodePort` with `shareWith` is public on the workers' addresses and also reachable by the named Boxes over the instance network.
+
+### Adding a Service to a shared Box
+
+A Box is applied as a whole: the manifest lists every member, and `kt apply` removes the members it does not list. To add a Service to a shared Box such as `global`, edit the Box's full manifest, add the new members to `spec.members` and their documents below, and apply the whole file again. Applying a file with only the new Service would remove the Box's other members.
+
+```yaml
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: global
+spec:
+  members:
+    # ... existing members, unchanged ...
+    - { kind: Workload, name: billing-api }   # new
+    - { kind: Service, name: billing-api }    # new
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: billing-api
+spec:
+  image: ghcr.io/acme/billing-api:1.0.0
+  imagePullSecrets:          # a Secret of the global Box; see private-registry.md
+    - ref: ghcr
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: billing-api
+spec:
+  workload: billing-api
+  protocol: tcp
+  port: 8080
+  targetPort: 8080
+  shareWith: [shop, blog]    # or ["*"]
+```
+
+```sh
+# Secrets the new Workload uses must exist first, in the shared Box:
+printf %s "$GHCR_PULL_TOKEN" > /tmp/token
+kt secret set global ghcr --from-literal registry=ghcr.io \
+  --from-literal username=deploy-bot --from-file password=/tmp/token
+rm /tmp/token
+
+kt apply -f global.yaml --dry-run
+kt apply -f global.yaml --wait
+kt get svc -b global          # SHARED column
+```
+
+- **Running members keep running.** Instances whose Workload spec did not change are kept, so the existing databases do not restart. Only the new members roll out.
+- **Secrets belong to the shared Box.** The new Workload's `imagePullSecrets`, `secrets`, and `secretEnvFrom` name Secrets of `global`, not of the client Boxes. Credentials the clients use to connect (a database password, an API token) go in each client Box's own Secrets. See [Images from a private registry](private-registry.md) for the pull Secret keys and for rotation.
+- **Clients change nothing.** `shop` and `blog` reach `billing-api.global:8080` as soon as its instances are ready.
+- **Keep one copy of the manifest**, in git for example. Applying an older copy removes Services that were added since.
+
 ## NodePort Service (access from outside the cluster)
 
 To reach a Service from the local host or the LAN, use `type: NodePort`:
