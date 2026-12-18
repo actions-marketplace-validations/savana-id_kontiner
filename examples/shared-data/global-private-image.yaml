@@ -1,0 +1,113 @@
+# global, with a third shared Service whose image is in a private registry.
+# This is global.yaml plus the billing-api members: a Box is applied whole,
+# so the file lists every member. Applying only the new documents would
+# remove postgres and redis.
+#
+#   printf %s "$GHCR_PULL_TOKEN" > /tmp/token
+#   kt secret set global ghcr --from-literal registry=ghcr.io \
+#     --from-literal username=deploy-bot --from-file password=/tmp/token
+#   rm /tmp/token
+#   kt apply -f global-private-image.yaml --wait
+#
+# postgres and redis keep running (their spec is unchanged); only
+# billing-api rolls out. shop reaches it at billing-api.global:8080.
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: global
+spec:
+  members:
+    - { kind: Volume, name: postgres-data }
+    - { kind: Volume, name: redis-data }
+    - { kind: Workload, name: postgres }
+    - { kind: Workload, name: redis }
+    - { kind: Workload, name: billing-api }
+    - { kind: Service, name: postgres }
+    - { kind: Service, name: redis }
+    - { kind: Service, name: billing-api }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: postgres
+spec:
+  image: docker.io/library/postgres:17-alpine
+  user: postgres
+  replicas: 1
+  resources:
+    requests: { cpu: 200m, memory: 256Mi }
+    limits: { cpu: "2", memory: 1Gi, pids: 256 }
+  volumes:
+    - { name: postgres-data, mountPath: /var/lib/postgresql/data }
+  secrets:
+    - { ref: postgres, mountPath: /run/secrets/db }
+  env:
+    - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+    - { name: POSTGRES_PASSWORD_FILE, value: /run/secrets/db/password }
+  progressDeadline: 10m
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: redis
+spec:
+  image: docker.io/library/redis:7-alpine
+  user: redis
+  command: ["redis-server", "--appendonly", "yes", "--dir", "/data"]
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 64Mi }
+    limits: { cpu: "1", memory: 256Mi, pids: 64 }
+  volumes:
+    - { name: redis-data, mountPath: /data }
+---
+# Shared with two named Boxes. Clients connect straight to the instances,
+# on targetPort, so keep port and targetPort equal.
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  workload: postgres
+  protocol: tcp
+  port: 5432
+  targetPort: 5432
+  shareWith: [shop, blog]
+---
+# Shared with every Box, including ones created later.
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: redis
+spec:
+  workload: redis
+  protocol: tcp
+  port: 6379
+  targetPort: 6379
+  shareWith: ["*"]
+---
+# Pulled with the global Box's Secret ghcr (keys registry, username,
+# password). See docs/private-registry.md.
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: billing-api
+spec:
+  image: ghcr.io/acme/billing-api:1.0.0
+  imagePullSecrets:
+    - ref: ghcr
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "1", memory: 256Mi, pids: 128 }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: billing-api
+spec:
+  workload: billing-api
+  protocol: tcp
+  port: 8080
+  targetPort: 8080
+  shareWith: [shop]

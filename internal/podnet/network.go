@@ -148,7 +148,7 @@ func (n *Network) syncFirewallLocked(ctx context.Context) error {
 		return nil
 	}
 	boxes := n.boxesLocked()
-	f := Firewall{ClusterCIDR: n.plan.ClusterCIDR, Subnet: n.plan.Subnet, Boxes: boxes, Ingress: n.plan.Ingress}
+	f := Firewall{ClusterCIDR: n.plan.ClusterCIDR, Subnet: n.plan.Subnet, Boxes: boxes, Ingress: n.plan.Ingress, Shared: n.plan.Shared}
 	for _, peer := range n.plan.Peers {
 		f.Peers = append(f.Peers, peer.Address)
 	}
@@ -166,7 +166,7 @@ func (n *Network) syncFirewallLocked(ctx context.Context) error {
 			}
 		}
 	}
-	n.dns.SetView(n.plan.Names, boxOf)
+	n.dns.SetView(n.plan.Names, boxOf, n.plan.Shared)
 	return nil
 }
 
