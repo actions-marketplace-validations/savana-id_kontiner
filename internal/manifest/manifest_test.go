@@ -113,10 +113,30 @@ func TestRejections(t *testing.T) {
 		{"pull secret ref", box(m) + workload("web", "  imagePullSecrets: [{ref: '../x'}]\n"), "imagePullSecrets ref \"../x\" must be a unique Box-local Secret name"},
 		{"pull secret twice", box(m) + workload("web", "  imagePullSecrets: [{ref: ghcr}, {ref: ghcr}]\n"), "imagePullSecrets ref \"ghcr\""},
 		{"pull secrets cap", box(m) + workload("web", "  imagePullSecrets: [{ref: a}, {ref: b}, {ref: c}, {ref: d}, {ref: e}, {ref: f}, {ref: g}, {ref: h}, {ref: i}]\n"), "at most 8 imagePullSecrets"},
+		{"secret env ref", box(m) + workload("web", "  secretEnvFrom: [{ref: '../x'}]\n"), "secretEnvFrom \"../x\" must name a Box Secret once"},
+		{"secret env twice", box(m) + workload("web", "  secretEnvFrom: [{ref: app}, {ref: app}]\n"), "secretEnvFrom \"app\" must name a Box Secret once"},
 		{"not yaml", "{{{", "document 1"},
 	}
 	for _, c := range cases {
 		expectProblem(t, c.name, c.doc, c.want)
+	}
+}
+
+// secretEnvFrom takes a plain Box Secret (kt secret set) as well as one an
+// ExternalSecret member syncs from Vault.
+func TestSecretEnvFromBoxSecret(t *testing.T) {
+	m := "    - {kind: Workload, name: web}\n"
+	b, err := Parse(strings.NewReader(box(m) + workload("web", "  secretEnvFrom: [{ref: app-secret}]\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Workloads[0].Spec.SecretEnvFrom; len(got) != 1 || got[0].Ref != "app-secret" {
+		t.Errorf("secretEnvFrom = %v", got)
+	}
+	vault := box(m+"    - {kind: ExternalSecret, name: db}\n") + workload("web", "  secretEnvFrom: [{ref: db}, {ref: app-secret}]\n") +
+		"---\n" + head + "kind: ExternalSecret\nmetadata: {name: db}\nspec: {vaultPath: database/primary}\n"
+	if _, err := Parse(strings.NewReader(vault)); err != nil {
+		t.Errorf("ExternalSecret and Box Secret together: %v", err)
 	}
 }
 
