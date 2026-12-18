@@ -1,6 +1,6 @@
 # Networking and Services
 
-**Status**: Internal instance IPs, internal DNS, and NodePort Services are available (✅, KON-3.4/3.5). Ingress is served by a single Traefik installed with `kt setup traefik` (see [Ingress](#ingress-public-and-tls)); it has not been tested on a real cluster yet. Service-name DNS (`*.svc.kontiner.internal`) is still a design; see [DESIGN.md](../DESIGN.md).
+**Status**: Internal instance IPs, internal DNS, NodePort Services, and Services shared between Boxes are available (✅, KON-3.4/3.5). Ingress is served by a single Traefik installed with `kt setup traefik` (see [Ingress](#ingress-public-and-tls)); it has not been tested on a real cluster yet. Service-name DNS (`*.svc.kontiner.internal`) is still a design; see [DESIGN.md](../DESIGN.md).
 
 ## Internal instance IPs
 
@@ -24,12 +24,12 @@ By default **a Box is a network boundary**: an instance can only connect to othe
 | From | To an instance's internal IP |
 | --- | --- |
 | Another instance in the **same Box** (any worker) | ✅ allowed |
-| An instance from another Box, even on the same worker | ❌ blocked |
+| An instance from another Box, even on the same worker | ❌ blocked, unless a Service is [shared](#sharing-a-service-with-other-boxes) with that Box (then only that Service's port) |
 | The worker host (an ordinary process, `curl 10.88.0.2`) | ❌ blocked |
 | Outside networks (LAN, internet) and other clusters | ❌ blocked |
 | A NodePort Service (the proxy on the worker) | ✅ forwarded to ready instances |
 
-To connect two applications, put them in one Box, or expose one of them through a NodePort. There is no way yet to allow access between specific Boxes.
+To connect two applications, put them in one Box, [share a Service](#sharing-a-service-with-other-boxes) of one with the other's Box, or expose one of them through a NodePort.
 
 Instances can still reach outside networks (for example for downloads) through masquerading on the worker.
 
@@ -94,6 +94,35 @@ spec:
 - Traefik load-balances round-robin across the backends, then to the application port in the container.
 - Only ready instances become backends. With no ready backend, Traefik returns HTTP 503.
 - Private DNS points `notes.svc.kontiner.internal` to the private ingress address (design).
+
+## Sharing a Service with other Boxes
+
+One Box can serve many: a `data` Box runs PostgreSQL and Redis once, and the `shop` and `blog` Boxes use them. Add `shareWith` to the Services that other Boxes may use:
+
+```yaml
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  workload: postgres
+  protocol: tcp
+  port: 5432
+  targetPort: 5432
+  shareWith: [shop, blog]   # these Boxes; ["*"] for every Box
+```
+
+Instances of `shop` and `blog`, on any worker, can now connect to `postgres.data:5432` (or `postgres.data.kontiner.internal`). Nothing else opens up:
+
+- **Only the shared Service.** Clients reach the instances of the Service's workload on its `targetPort`, over TCP. Other workloads of the `data` Box, such as a backup job, and other ports stay blocked.
+- **Only the named Boxes.** For any other Box the name does not exist (NXDOMAIN) and the firewall drops its connections. `shareWith: ["*"]` shares with every Box, including ones created later.
+- **Name and port.** The name is `SERVICE.BOX`, resolving to the ready instances of the workload, like workload names do inside a Box. Clients connect straight to the instances, so they use the **`targetPort`**. Keep `port` and `targetPort` the same for shared Services to avoid confusion.
+- **Changes apply without restarts.** A new client instance is let through as soon as it starts on its worker. Other workers let it through once they get the next network plan, within a few seconds. Removing a Box from `shareWith`, or deleting the Service, closes access the same way for new connections. A connection that is already open between two workers can stay open until it ends (the firewall lets established connections finish), so restart the client workload if it must be cut at once.
+- `kt get svc` shows the Boxes in the SHARED column.
+
+The client side needs nothing in its manifest: the connection string is just the name, for example `DATABASE_URL=postgres://app@postgres.data:5432/shop`. Passwords are still each Box's own business: put them in a Secret of the client Box (`kt secret set`). Sharing opens the network path, not the credentials. See [examples/shared-data](../examples/shared-data) for a complete example, a `global` Box shared by others.
+
+Shared Services are a network exception, not a security boundary inside the database: give each client Box its own database user, and share with named Boxes rather than `"*"` when you can.
 
 ## NodePort Service (access from outside the cluster)
 
@@ -205,7 +234,7 @@ Hostname/path conflicts are validated at apply time.
 
 ### Traffic path and isolation
 
-Boxes are isolated from each other on the instance network. The only exception is Traefik: every worker's firewall lets the Traefik instance open connections to Ingress backends (the IP:port of instances behind the Service an Ingress refers to), and only to those ports. Other backends and Services without an Ingress stay unreachable from the `traefik` Box.
+Boxes are isolated from each other on the instance network. Besides [shared Services](#sharing-a-service-with-other-boxes), the only exception is Traefik: every worker's firewall lets the Traefik instance open connections to Ingress backends (the IP:port of instances behind the Service an Ingress refers to), and only to those ports. Other backends and Services without an Ingress stay unreachable from the `traefik` Box.
 
 ### Configuration acknowledgement
 

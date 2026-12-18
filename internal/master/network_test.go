@@ -315,3 +315,69 @@ func TestIngressTLS(t *testing.T) {
 		t.Errorf("plugin certificate replaced: %q", again[1].Cert)
 	}
 }
+
+// dataBox shares its postgres Service with shareWith, and keeps its
+// backup workload private.
+func dataBox(shareWith string) string {
+	return `apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata: {name: data}
+spec: {members: [{kind: Workload, name: postgres}, {kind: Workload, name: backup}, {kind: Service, name: db}]}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: postgres}
+spec:
+  image: docker.io/library/postgres:17
+  replicas: 1
+  resources: {requests: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata: {name: backup}
+spec:
+  image: registry.lab.example/backup:1
+  replicas: 1
+  resources: {requests: {cpu: 100m, memory: 64Mi}}
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata: {name: db}
+spec: {workload: postgres, protocol: tcp, port: 5432, targetPort: 5432` + shareWith + `}
+`
+}
+
+func TestNetworkPlanSharedService(t *testing.T) {
+	a, b := node("a", 8000), node("b", 8000)
+	a.Address, b.Address = "192.168.1.20", "192.168.1.21"
+	l := newLab(t, a, b)
+	if op := l.until(l.applyDoc(dataBox("")).ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("apply data: %s %s", op.Phase, op.Reason)
+	}
+	if p, _ := l.m.NetworkPlan("a"); len(p.Shared) != 0 {
+		t.Fatalf("nothing shared yet: %+v", p.Shared)
+	}
+	if op := l.until(l.applyDoc(dataBox(", shareWith: [shop, blog]")).ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("share data: %s %s", op.Phase, op.Reason)
+	}
+	for _, n := range []string{"a", "b"} { // every worker gets it
+		p, err := l.m.NetworkPlan(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Validate(); err != nil {
+			t.Fatalf("plan does not validate: %v\n%+v", err, p.Shared)
+		}
+		if len(p.Shared) != 1 {
+			t.Fatalf("%s: shared %+v", n, p.Shared)
+		}
+		sh := p.Shared[0]
+		if sh.Name() != "db.data" || sh.Port != 5432 || !reflect.DeepEqual(sh.Clients, []string{"blog", "shop"}) {
+			t.Errorf("%s: shared %+v", n, sh)
+		}
+		// Only the postgres instance, not the backup workload's.
+		if want := p.Names["postgres.data"]; len(want) != 1 || !reflect.DeepEqual(sh.Ready, want) || !reflect.DeepEqual(sh.Addresses, want) {
+			t.Errorf("%s: shared addresses %v ready %v, want %v (backup %v)", n, sh.Addresses, sh.Ready, want, p.Names["backup.data"])
+		}
+	}
+}

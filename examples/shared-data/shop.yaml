@@ -1,0 +1,45 @@
+# shop: a client of the global Box. It needs nothing special in its
+# manifest: postgres.global and redis.global resolve for it because global
+# shares those Services with it.
+#
+#   kt secret set shop db --from-literal DATABASE_URL='postgres://shop:PASSWORD@postgres.global:5432/shop'
+#   kt apply -f shop.yaml --wait
+#
+# Create the shop database and user once, from inside the global Box:
+#
+#   kt get inst -b global -w postgres        # the instance ID
+#   kt exec INSTANCE -- psql -U postgres \
+#     -c "CREATE USER shop PASSWORD 'PASSWORD'" -c "CREATE DATABASE shop OWNER shop"
+apiVersion: kontiner.io/v1alpha1
+kind: Box
+metadata:
+  name: shop
+spec:
+  members:
+    - { kind: Workload, name: web }
+    - { kind: Service, name: web }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Workload
+metadata:
+  name: web
+spec:
+  image: registry.lab.example/shop:1
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+  secretEnvFrom:
+    - { ref: db }                 # DATABASE_URL
+  env:
+    - { name: REDIS_URL, value: "redis://redis.global:6379/0" }
+---
+apiVersion: kontiner.io/v1alpha1
+kind: Service
+metadata:
+  name: web
+spec:
+  workload: web
+  protocol: http
+  port: 8080
+  targetPort: 8080
+  type: NodePort

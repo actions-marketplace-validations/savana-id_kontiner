@@ -338,6 +338,10 @@ type ServiceSpec struct {
 	// address of each worker that runs the workload. Only the ingress Box
 	// that kt setup traefik installs may use it.
 	HostPort int `yaml:"hostPort,omitempty" json:"hostPort,omitempty"`
+	// ShareWith lets instances of other Boxes reach the Service at
+	// SERVICE.BOX:targetPort, on any worker: the Box names, or ["*"] for
+	// every Box. Empty keeps the Service inside its own Box.
+	ShareWith []string `yaml:"shareWith,omitempty" json:"shareWith,omitempty"`
 }
 
 // ServiceTypeNodePort opens a Service on every worker.
@@ -853,6 +857,17 @@ func validate(b *Bundle, p *problems) {
 		}
 		if s.Spec.TargetPort > 0 && s.Spec.TargetPort < 1024 {
 			p.add(at, "targetPort %d is privileged; applications listen on 1024 or above and Service maps the port", s.Spec.TargetPort)
+		}
+		for _, c := range s.Spec.ShareWith {
+			switch {
+			case c == podnet.AllBoxes && len(s.Spec.ShareWith) > 1:
+				p.add(at, "shareWith: %q already means every Box; list Box names or \"*\" alone", podnet.AllBoxes)
+			case c != podnet.AllBoxes && !nameRE.MatchString(c):
+				p.add(at, "shareWith: %q is not a Box name", c)
+			}
+		}
+		if len(s.Spec.ShareWith) > 0 && s.Spec.Type == ServiceTypeHostPort {
+			p.add(at, "shareWith does not apply to type: HostPort")
 		}
 		if s.Spec.HostPort != 0 && s.Spec.Type != ServiceTypeHostPort {
 			p.add(at, "hostPort needs type: HostPort")

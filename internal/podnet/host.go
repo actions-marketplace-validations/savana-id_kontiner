@@ -62,6 +62,7 @@ type Firewall struct {
 	Peers       []string            // other workers' addresses
 	Boxes       map[string][]string // Box -> its instances' addresses, cluster-wide
 	Ingress     *IngressAccess      // the ingress controller's way to the backends
+	Shared      []SharedService     // Services other Boxes may reach
 }
 
 // key identifies a firewall, so an unchanged one is not reloaded.
@@ -75,6 +76,8 @@ func (f Firewall) key() string { return Ruleset(f) }
 //     (the inet table filters routed packets);
 //   - the ingress controller's instances reach the Ingress backends, on
 //     their ports only (and the backends answer them);
+//   - instances of the Boxes a Service is shared with reach its instances,
+//     on its target port only (and those instances answer them);
 //   - other workers reach this worker's instances (NodePort proxy hops),
 //     directly or through the IP-in-IP tunnel, which accepts packets only
 //     from them;
@@ -115,6 +118,15 @@ func Ruleset(f Firewall) string {
 			sameBox.WriteString("\t\tip saddr @ingress_src ip daddr . tcp dport @ingress_dst accept\n")
 			sameBox.WriteString("\t\tip saddr . tcp sport @ingress_dst ip daddr @ingress_src accept\n")
 		}
+	}
+	open, pairs := sharedAccess(f)
+	if len(open) > 0 {
+		fmt.Fprintf(&sets, "\tset shared_open {\n\t\ttype ipv4_addr . inet_service\n\t\tcomment \"services shared with every box\"\n\t\telements = { %s }\n\t}\n", strings.Join(open, ", "))
+		fmt.Fprintf(&sameBox, "\t\tip saddr %[1]s ip daddr . tcp dport @shared_open accept\n\t\tip saddr . tcp sport @shared_open ip daddr %[1]s accept\n", f.ClusterCIDR)
+	}
+	if len(pairs) > 0 {
+		fmt.Fprintf(&sets, "\tset shared_pairs {\n\t\ttype ipv4_addr . ipv4_addr . inet_service\n\t\tcomment \"client . shared service\"\n\t\telements = { %s }\n\t}\n", strings.Join(pairs, ", "))
+		sameBox.WriteString("\t\tip saddr . ip daddr . tcp dport @shared_pairs accept\n\t\tip daddr . ip saddr . tcp sport @shared_pairs accept\n")
 	}
 	elements := ""
 	if len(peers) > 0 {
@@ -161,6 +173,43 @@ table bridge kontiner {
 	}
 }
 `, c, f.Subnet, ProxyMark, elements, sets.String(), sameBox.String(), Tunnel)
+}
+
+// sharedAccess lists the firewall elements of the shared Services: open
+// holds "IP . port" of Services shared with every Box, pairs holds
+// "client . IP . port" for those shared with some Boxes, a client being
+// any instance of an allowed Box (as f.Boxes knows them).
+func sharedAccess(f Firewall) (open, pairs []string) {
+	for _, sh := range f.Shared {
+		if sh.Port < 1 || sh.Port > 65535 {
+			continue
+		}
+		var dst []string
+		for _, ip := range sh.Addresses {
+			if a, err := netip.ParseAddr(ip); err == nil && a.Is4() {
+				dst = append(dst, fmt.Sprintf("%s . %d", a, sh.Port))
+			}
+		}
+		if slices.Contains(sh.Clients, AllBoxes) {
+			open = append(open, dst...)
+			continue
+		}
+		for _, c := range sh.Clients {
+			if c == sh.Box {
+				continue // its own Box is already allowed in
+			}
+			for _, ip := range f.Boxes[c] {
+				if a, err := netip.ParseAddr(ip); err == nil && a.Is4() {
+					for _, d := range dst {
+						pairs = append(pairs, a.String()+" . "+d)
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(open)
+	sort.Strings(pairs)
+	return slices.Compact(open), slices.Compact(pairs)
 }
 
 // applyHost brings the bridge and routes in line with p.

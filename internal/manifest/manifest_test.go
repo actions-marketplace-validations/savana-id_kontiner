@@ -93,6 +93,8 @@ func TestRejections(t *testing.T) {
 		{"nodePort twice", box(m+"    - {kind: Service, name: web}\n    - {kind: Service, name: web2}\n") + workload("web", "") +
 			"---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, type: NodePort, nodePort: 30001}\n" +
 			"---\n" + head + "kind: Service\nmetadata: {name: web2}\nspec: {workload: web, protocol: tcp, port: 81, targetPort: 8081, type: NodePort, nodePort: 30001}\n", "nodePort 30001 is also used by Service"},
+		{"shareWith name", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, shareWith: [Shop_1]}\n", `shareWith: "Shop_1" is not a Box name`},
+		{"shareWith star and names", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 80, targetPort: 8080, shareWith: ['*', shop]}\n", `"*" alone`},
 		{"privileged port", box(m+"    - {kind: Service, name: web}\n") + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: http, port: 80, targetPort: 80}\n", "privileged"},
 		{"ingress host", box(m+"    - {kind: Service, name: web}\n    - {kind: Ingress, name: web}\n") + workload("web", "") +
 			"---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: http, port: 80, targetPort: 8080}\n" +
@@ -119,6 +121,19 @@ func TestRejections(t *testing.T) {
 	}
 	for _, c := range cases {
 		expectProblem(t, c.name, c.doc, c.want)
+	}
+}
+
+func TestServiceShareWith(t *testing.T) {
+	m := "    - {kind: Workload, name: web}\n    - {kind: Service, name: web}\n"
+	for _, share := range []string{"['*']", "[shop, blog]"} {
+		b, err := Parse(strings.NewReader(box(m) + workload("web", "") + "---\n" + head + "kind: Service\nmetadata: {name: web}\nspec: {workload: web, protocol: tcp, port: 8080, targetPort: 8080, shareWith: " + share + "}\n"))
+		if err != nil {
+			t.Fatalf("%s: %v", share, err)
+		}
+		if len(b.Services[0].Spec.ShareWith) == 0 {
+			t.Errorf("%s: shareWith lost", share)
+		}
 	}
 }
 
