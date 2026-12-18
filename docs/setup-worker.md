@@ -162,11 +162,23 @@ The installer runs `kt node join`. The manual steps are in
 
 Running containers:
 - **Images.** Pulled from a private registry over HTTPS only, by digest. The platform and every layer digest (compressed and diff ID) are checked before an image is used. Image references must name the registry host. Layers are extracted without escaping the rootfs (`..` paths, symlinks, hard links), OCI whiteouts are applied, and device nodes are skipped.
-- **Pull credentials.** `<data-dir>/registry-auth.json` (must be 0600; only the worker's pull credentials, never CI push credentials):
+- **Pull credentials.** Two sources, tried in this order:
+  1. The Workload's `imagePullSecrets` (Box Secrets sent by the master to the assigned node only; see [deploy-box.md](deploy-box.md#images-from-a-private-registry)).
+  2. The node's own `<data-dir>/registry-auth.json` (must be 0600; only the worker's pull credentials, never CI push credentials). Manage it with:
 
-  ```json
-  {"registries": {"registry.lab.example": {"username": "worker", "password": "..."}}}
-  ```
+     ```sh
+     printf %s "$TOKEN" | sudo kt worker registry-login ghcr.io --username deploy-bot --password-stdin
+     sudo kt worker registry-list            # hosts and user names, never passwords
+     sudo kt worker registry-logout ghcr.io
+     ```
+
+     Or write it yourself, in Kontiner's format or as a Docker `config.json` with inline `auths` (credential helpers are not supported):
+
+     ```json
+     {"registries": {"registry.lab.example": {"username": "worker", "password": "..."}}}
+     ```
+
+     The agent reads the file again on every pull, so changes take effect without a restart. `docker.io` and `index.docker.io` are the same host.
 
   The registry's private CA (when it is not a public CA) goes in `<data-dir>/registry-ca.pem`.
 - **Isolation.** PID, mount, UTS, IPC, network, cgroup, and user namespaces. Every capability is dropped, `no_new_privs`, seccomp (a denylist of dangerous syscalls), and sensitive `/proc` and `/sys` paths are masked. The user comes from the image's `USER`.
