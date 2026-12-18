@@ -70,6 +70,8 @@ type ServiceSummary struct {
 	Endpoints  int    `json:"endpoints"` // ready instances it reaches
 	Type       string `json:"type"`      // ClusterIP or NodePort
 	NodePort   int    `json:"nodePort,omitempty"`
+	// ShareWith are the other Boxes that reach it at NAME.BOX ("*": all).
+	ShareWith []string `json:"shareWith,omitempty"`
 }
 
 // IngressSummary is one Ingress of one Box.
@@ -188,7 +190,7 @@ func (m *Master) ListServices() ([]ServiceSummary, error) {
 		for _, sv := range rec.Bundle.Services {
 			ss := ServiceSummary{Box: rec.Name, Name: sv.Name, Workload: sv.Spec.Workload, Protocol: sv.Spec.Protocol,
 				Port: sv.Spec.Port, TargetPort: sv.Spec.TargetPort, Endpoints: len(m.endpoints(rec, sv.Spec, s.all, s.nodes)),
-				Type: "ClusterIP"}
+				Type: "ClusterIP", ShareWith: sv.Spec.ShareWith}
 			if sv.Spec.Type == manifest.ServiceTypeNodePort {
 				ss.Type, ss.NodePort = manifest.ServiceTypeNodePort, ports[rec.Name+"/"+sv.Name]
 			}

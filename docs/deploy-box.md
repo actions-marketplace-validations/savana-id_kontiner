@@ -103,7 +103,7 @@ spec:
 - `env` adds environment variables on top of the image's env; for the same name, the Workload's value wins. Names are letters, digits, and `_` (not starting with a digit), at most 128 entries and 64 KiB.
 - `files` mounts small read-only files in every instance, at most 64 files and 256 KiB per Workload, and never inside a volume mount.
 - Changing `env` or `files` is a spec change: instances are replaced through a normal rollout.
-- Both are stored in the Box revision and are readable by anyone who may read that Box. Use `secrets:` for Secret references once KON-3.6 is available. Values from Vault will come in through the KON-3.8 plugin.
+- Both are stored in the Box revision and are readable by anyone who may read that Box. Put secret values in a Box Secret instead: as files with `secrets:`, or as environment variables with `secretEnvFrom` (see [Secrets as environment variables](#secrets-as-environment-variables)).
 
 ### Configs: editable config outside the manifest
 
@@ -133,6 +133,26 @@ spec:
 - It is not a secret: operators and deployers of the Box can read it. Workers older than the master ignore Configs, so upgrade workers before using them.
 - **From Vault:** declare an `ExternalConfig` member (`spec.vaultPath`, like `ExternalSecret`). The Vault plugin keeps the Config of the same name in sync, and each new Vault version rolls out its workloads. A Config synced from Vault can't be changed with `kt config set` or `kt config edit`. See `plugins/external-secret-operator-vault/README.md`.
 
+### Secrets as environment variables
+
+`secretEnvFrom` turns every key of a Box Secret into an environment variable, like `envFrom: secretRef` in Kubernetes:
+
+```sh
+kt secret set notes app-env --from-literal API_KEY=... --from-file DATABASE_URL=./db-url
+```
+
+```yaml
+spec:
+  secretEnvFrom:
+    - ref: app-env              # a Secret set with kt secret set, or one an ExternalSecret syncs from Vault
+```
+
+- The values never go into the Box revision or the runc bundle on disk. The process gets them through a pipe when it starts.
+- Every key must be a valid environment variable name. A key that is already set by the image's `ENV`, a Config, or `env` fails the instance (`duplicate Secret environment key`): choose one place for each name.
+- If the Secret does not exist yet, the instance waits with the reason `secret NAME not available`.
+- Changing the Secret rolls the Workload out (see below), because a running process can't receive new env.
+- It needs a statically built `kt` on the worker, as the release binaries are.
+
 ### Secrets roll out too
 
 Changing a Secret also rolls out the Workloads of its Box that use it (`secrets:` or `secretEnvFrom`). That covers `kt secret set` and a Vault sync of an `ExternalSecret`. The revision records only a fingerprint of each Secret (a hash of its ciphertext), never the values. Instances still read the values when they start. Creating a Secret that a Workload already references also rolls it out.
@@ -142,6 +162,8 @@ Deleting a Secret does not roll anything out on its own. The next rollout of the
 After upgrading the master, the first apply of a Box whose Workloads use Secrets rolls them out once, because it records the fingerprints for the first time.
 
 ### Images from a private registry
+
+The full guide, with a GitHub Actions walkthrough, other registries, rotation, and troubleshooting: [private-registry.md](private-registry.md).
 
 A Workload can bring its own pull credentials in a Box Secret, so every worker can pull the image without setting anything up on the node:
 
