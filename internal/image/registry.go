@@ -22,7 +22,8 @@ import (
 // Registry resolves and fetches images from an OCI registry (CNCF
 // Distribution) over HTTPS. It satisfies Resolver and Fetcher.
 type Registry struct {
-	// Keychain supplies pull credentials; nil pulls anonymously.
+	// Keychain supplies the node's pull credentials; nil pulls
+	// anonymously. Credentials attached with WithCredentials go first.
 	Keychain authn.Keychain
 	// Transport is the base HTTP transport (nil = http.DefaultTransport).
 	// Every request through it is forced to HTTPS.
@@ -58,10 +59,14 @@ func (r Registry) options(ctx context.Context) []remote.Option {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	kc := r.Keychain
-	if kc == nil {
-		kc = authn.NewMultiKeychain() // anonymous
+	var chain []authn.Keychain // the first with credentials for the host wins
+	if c := CredentialsFrom(ctx); c != nil {
+		chain = append(chain, c)
 	}
+	if r.Keychain != nil {
+		chain = append(chain, r.Keychain)
+	}
+	kc := authn.NewMultiKeychain(chain...) // none: anonymous
 	return []remote.Option{remote.WithContext(ctx), remote.WithTransport(httpsOnly{base}), remote.WithAuthFromKeychain(kc)}
 }
 
@@ -277,15 +282,4 @@ func decompress(r io.Reader) (io.Reader, func(), error) {
 	default:
 		return br, func() {}, nil
 	}
-}
-
-// StaticKeychain holds pull credentials per registry host (host[:port]).
-type StaticKeychain map[string]authn.AuthConfig
-
-// Resolve returns the credentials for res, or anonymous access.
-func (k StaticKeychain) Resolve(res authn.Resource) (authn.Authenticator, error) {
-	if c, ok := k[res.RegistryStr()]; ok {
-		return authn.FromConfig(c), nil
-	}
-	return authn.Anonymous, nil
 }

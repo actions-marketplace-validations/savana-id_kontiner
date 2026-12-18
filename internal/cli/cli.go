@@ -34,6 +34,7 @@ Usage:
   kt worker preflight   Check Linux host requirements for a worker
   kt worker run         Start the worker agent (standalone: runs Box manifests from <data-dir>/boxes)
   kt worker ship-logs   Replay an instance's retained logs to Loki
+  kt worker registry-login  Store this worker's pull credentials for a private registry (also: registry-logout, registry-list)
   kt image import PATH  Add an image to the worker's cache from an OCI layout or docker archive
   kt registry init      Run the private registry on this worker (also: registry user add|rotate|remove|list)
   kt master init        Bootstrap the control plane (CA, token store)
@@ -231,7 +232,7 @@ func runNode(args []string, stdout, stderr io.Writer) int {
 
 func runWorker(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: kt worker <preflight|run|ship-logs|net-attach>")
+		fmt.Fprintln(stderr, "Usage: kt worker <preflight|run|ship-logs|net-attach|registry-login|registry-logout|registry-list>")
 		return 2
 	}
 	switch args[0] {
@@ -243,6 +244,8 @@ func runWorker(args []string, stdout, stderr io.Writer) int {
 		return runLogReplay(args[1:], stdout, stderr)
 	case "net-attach":
 		return runNetAttach(args[1:], os.Stdin, stderr)
+	case "registry-login", "registry-logout", "registry-list":
+		return runRegistryLogin(args[0], args[1:], os.Stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "Unknown worker command: %q\nRun kt help for usage.\n", args[0])
 		return 2

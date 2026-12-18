@@ -141,6 +141,35 @@ Deleting a Secret does not roll anything out on its own. The next rollout of the
 
 After upgrading the master, the first apply of a Box whose Workloads use Secrets rolls them out once, because it records the fingerprints for the first time.
 
+### Images from a private registry
+
+A Workload can bring its own pull credentials in a Box Secret, so every worker can pull the image without setting anything up on the node:
+
+```sh
+# One registry: keys registry, username, password (a token works as the password)
+printf %s "$GHCR_TOKEN" > /tmp/token
+kt secret set notes ghcr --from-literal registry=ghcr.io --from-literal username=deploy-bot --from-file password=/tmp/token
+rm /tmp/token
+
+# Or a Docker config with inline "auths" (credential helpers are not supported)
+kt secret set notes registry-creds --from-file config.json=./docker-config.json
+```
+
+```yaml
+spec:
+  image: ghcr.io/acme/notes:1.4.2
+  imagePullSecrets:
+    - ref: ghcr
+```
+
+- Before each pull, the worker asks the master for the Secrets of that instance's assignment. Only the node assigned to run the instance gets them, and they are never written to the worker's disk.
+- The Workload's Secrets are tried first, in order (the first one that names a host wins). For hosts that none of them names, the worker falls back to its own `registry-auth.json` (see [setup-worker.md](setup-worker.md)), then pulls anonymously.
+- `docker.io`, `index.docker.io`, and `registry-1.docker.io` are the same host.
+- Changing a pull Secret does **not** roll the Workload out: the next pull uses the new value. Rotate a token with `kt secret set`, then restart if you need it to take effect at once.
+- If a pull Secret doesn't exist yet, the instance waits with the reason `image pull secret NAME not available`. A Secret without usable credentials fails the instance.
+- An image already in a worker's cache is reused without asking the registry again when the reference is pinned by digest.
+- Standalone workers (no master) can't use `imagePullSecrets`; use `kt worker registry-login` on the node instead.
+
 ### Command and args
 
 `command` replaces the image's `ENTRYPOINT` and `args` replaces its `CMD`. If only `command` is set, the image's `CMD` is ignored too.
@@ -366,7 +395,7 @@ To delete data, delete the volume explicitly: `kt volume delete notes-data`.
 
 ## Deploying from CI
 
-Copy the [deploy workflow](../examples/github-actions/deploy.yml) to `.github/workflows/deploy.yml` in the application repo. Keep the Box manifest in `deploy/box.yaml`, with an image already published to a registry the Kontiner nodes can reach. Every push to `main` runs the deploy and waits for the rollout result.
+Copy the [deploy workflow](../examples/github-actions/deploy.yml) to `.github/workflows/deploy.yml` in the application repo. Keep the Box manifest in `deploy/box.yaml`, with an image already published to a registry the Kontiner nodes can reach. If that registry is private (for example a private GHCR package), store a read-only pull token once with `kt secret set` and list it under `imagePullSecrets` in the Workload (see [Images from a private registry](#images-from-a-private-registry)). Don't reuse CI's push token for this. Every push to `main` runs the deploy and waits for the rollout result.
 
 Create a `production` environment in GitHub and fill in the four secrets from the example below. For GitHub-hosted runners, `KONTINER_SERVER` must be an HTTPS URL reachable from the runner. For an internal API, use a self-hosted runner that can reach it. A self-hosted runner can also use the `context` input, configured on the runner host, instead of the four connection inputs.
 

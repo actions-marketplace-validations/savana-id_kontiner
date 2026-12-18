@@ -137,6 +137,16 @@ type SecretEnvRef struct {
 	Ref string `yaml:"ref" json:"ref"`
 }
 
+// ImagePullSecret names a Box Secret holding registry credentials for
+// pulling the workload's image: key config.json (a Docker config with
+// "auths"), or keys registry, username, and password.
+type ImagePullSecret struct {
+	Ref string `yaml:"ref" json:"ref"`
+}
+
+// MaxImagePullSecrets caps imagePullSecrets per workload.
+const MaxImagePullSecrets = 8
+
 type SecretMount struct {
 	Ref       string `yaml:"ref" json:"ref"`
 	MountPath string `yaml:"mountPath" json:"mountPath"`
@@ -267,6 +277,11 @@ type WorkloadSpec struct {
 	Volumes       []VolumeMount  `yaml:"volumes,omitempty" json:"volumes,omitempty"`
 	Secrets       []SecretMount  `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	SecretEnvFrom []SecretEnvRef `yaml:"secretEnvFrom,omitempty" json:"secretEnvFrom,omitempty"`
+	// ImagePullSecrets name Box Secrets with credentials for the image's
+	// registry. The worker asks the master for them before each pull and
+	// tries them before its own registry-auth.json. Changing such a Secret
+	// does not roll the workload out: the next pull uses the new value.
+	ImagePullSecrets []ImagePullSecret `yaml:"imagePullSecrets,omitempty" json:"imagePullSecrets,omitempty"`
 	// Env sets environment variables, over the image's (same name: this
 	// wins). Not for secrets: they are stored with the Box revision.
 	Env []EnvVar `yaml:"env,omitempty" json:"env,omitempty"`
@@ -1019,6 +1034,16 @@ func checkWorkload(at string, s WorkloadSpec, members map[string]bool, p *proble
 	}
 	if len(s.Volumes) > 0 && s.Replicas > 1 {
 		p.add(at, "a workload with volumes is single-writer: replicas must be 0 or 1")
+	}
+	if len(s.ImagePullSecrets) > MaxImagePullSecrets {
+		p.add(at, "at most %d imagePullSecrets", MaxImagePullSecrets)
+	}
+	seenPull := map[string]bool{}
+	for _, ps := range s.ImagePullSecrets {
+		if !ValidName(ps.Ref) || seenPull[ps.Ref] {
+			p.add(at, "imagePullSecrets ref %q must be a unique Box-local Secret name", ps.Ref)
+		}
+		seenPull[ps.Ref] = true
 	}
 	for _, sec := range s.Secrets {
 		if !ValidName(sec.Ref) && !legacySecretRefRE.MatchString(sec.Ref) {

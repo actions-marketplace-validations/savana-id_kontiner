@@ -110,10 +110,23 @@ func TestRejections(t *testing.T) {
 		{"config env twice", box(m) + workload("web", "  configEnvFrom: [{ref: app}, {ref: app}]\n"), "must name a Config once"},
 		{"resolved not in yaml", box(m) + workload("web", "  configFiles: [{path: /x, content: y}]\n"), "field configFiles not found"},
 		{"external config path", box(m+"    - {kind: ExternalConfig, name: app}\n") + workload("web", "") + "---\n" + head + "kind: ExternalConfig\nmetadata: {name: app}\nspec: {vaultPath: ../x}\n", "ExternalConfig \"app\": invalid relative vaultPath"},
+		{"pull secret ref", box(m) + workload("web", "  imagePullSecrets: [{ref: '../x'}]\n"), "imagePullSecrets ref \"../x\" must be a unique Box-local Secret name"},
+		{"pull secret twice", box(m) + workload("web", "  imagePullSecrets: [{ref: ghcr}, {ref: ghcr}]\n"), "imagePullSecrets ref \"ghcr\""},
+		{"pull secrets cap", box(m) + workload("web", "  imagePullSecrets: [{ref: a}, {ref: b}, {ref: c}, {ref: d}, {ref: e}, {ref: f}, {ref: g}, {ref: h}, {ref: i}]\n"), "at most 8 imagePullSecrets"},
 		{"not yaml", "{{{", "document 1"},
 	}
 	for _, c := range cases {
 		expectProblem(t, c.name, c.doc, c.want)
+	}
+}
+
+func TestImagePullSecrets(t *testing.T) {
+	b, err := Parse(strings.NewReader(box("    - {kind: Workload, name: web}\n") + workload("web", "  imagePullSecrets: [{ref: ghcr}, {ref: hub}]\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Workloads[0].Spec.ImagePullSecrets; len(got) != 2 || got[0].Ref != "ghcr" || got[1].Ref != "hub" {
+		t.Errorf("imagePullSecrets = %v", got)
 	}
 }
 
