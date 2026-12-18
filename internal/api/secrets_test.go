@@ -174,3 +174,44 @@ func testJSON(t *testing.T, out any) string {
 	}
 	return string(raw)
 }
+
+// imagePullSecrets reach the node assigned to run the image, and only it.
+func TestImagePullSecretMaterial(t *testing.T) {
+	e := newEnv(t)
+	t.Cleanup(func() { _ = e.m.Close() })
+	operator := e.role("alice", ca.RoleOperator)
+	node := e.join("worker-one")
+	other := e.join("worker-two")
+	epoch := (&Server{M: e.m}).controlPlaneEpoch()
+	if code, out := e.do(node, "POST", "/api/v1/nodes/worker-one/status", StatusReport{AgentVersion: version.Version, ControlPlaneEpoch: epoch}); code != 200 {
+		t.Fatalf("heartbeat: %d %v", code, out)
+	}
+	const token = "ghcr-pull-token-value"
+	if code, out := e.do(operator, "PUT", "/api/v1/boxes/web/secrets/ghcr", sdk.SecretUpdate{Values: map[string][]byte{
+		"registry": []byte("ghcr.io"), "username": []byte("bot"), "password": []byte(token)}}); code != 200 {
+		t.Fatalf("set Secret: %d %v", code, out)
+	}
+	doc := strings.Replace(webManifest, "  replicas: 2", "  replicas: 1\n  imagePullSecrets: [{ref: ghcr}]", 1)
+	if code, body := e.apply(operator, doc, "", ""); code != 202 {
+		t.Fatalf("apply: %d %s", code, body)
+	}
+	if err := e.m.Reconcile(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	as, err := e.m.NodeAssignments("worker-one")
+	if err != nil || len(as) != 1 {
+		t.Fatalf("assignments: %d %v", len(as), err)
+	}
+	a := as[0]
+	if len(a.Spec.ImagePullSecrets) != 1 || a.Spec.SecretVersions != nil {
+		t.Fatalf("spec: pull secrets %v, versions %v (a pull Secret must not roll the workload out)", a.Spec.ImagePullSecrets, a.Spec.SecretVersions)
+	}
+	req := InstanceMaterialRequest{PlacementGeneration: a.PlacementGeneration, ControlPlaneEpoch: epoch}
+	code, out := e.do(node, "POST", "/api/v1/nodes/worker-one/instance-material/"+a.InstanceID, req)
+	if code != 200 || !strings.Contains(testJSON(t, out), base64.StdEncoding.EncodeToString([]byte(token))) {
+		t.Fatalf("assigned node did not receive the pull Secret: %d", code)
+	}
+	if code, _ := e.do(other, "POST", "/api/v1/nodes/worker-two/instance-material/"+a.InstanceID, req); code != 403 {
+		t.Errorf("another node got material: %d", code)
+	}
+}
