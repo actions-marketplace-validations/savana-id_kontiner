@@ -966,9 +966,11 @@ func validateWorkload(w Named[WorkloadSpec], members map[string]bool, p *problem
 	if len(w.Spec.SecretEnvFrom)+len(w.Spec.Secrets) > 64 {
 		p.add(w.Name, "at most 64 Secret references per workload")
 	}
+	// secretEnvFrom names a Box Secret: one written with kt secret set, or
+	// one an ExternalSecret member keeps in sync from Vault.
 	for _, ref := range w.Spec.SecretEnvFrom {
-		if !members["ExternalSecret/"+ref.Ref] || seenSecrets[ref.Ref] {
-			p.add(w.Name, "secretEnvFrom %q must name a unique ExternalSecret member", ref.Ref)
+		if !ValidName(ref.Ref) || seenSecrets[ref.Ref] {
+			p.add(w.Name, "secretEnvFrom %q must name a Box Secret once", ref.Ref)
 		}
 		seenSecrets[ref.Ref] = true
 	}
