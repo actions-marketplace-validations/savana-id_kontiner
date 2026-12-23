@@ -17,6 +17,26 @@ kt get vol      # STATUS "Creating on worker-a", then "Ready"
 
 The same name on another node is rejected (409).
 
+## Run an image without a manifest
+
+`kt run IMAGE BOX` creates a Box with one workload and waits until it is ready:
+
+```sh
+kt run nginxinc/nginx-unprivileged:1.27-alpine web --port 8080
+kt run ghcr.io/acme/worker:1.0 jobs --replicas 3 -e QUEUE=mail -- --verbose
+kt run redis:7-alpine cache --user redis --print > cache.yaml   # start a manifest
+```
+
+- **Image names** without a registry come from Docker Hub, and the tag defaults to `latest`: `nginx` is `docker.io/library/nginx:latest`. Name a tag or digest for anything you keep.
+- **`--port`** is the port the application listens on, 1024 or above. It opens a NodePort on every worker, chosen by the master or set with `--node-port`. Without `--port`, the Box has no Service.
+- **`-e NAME=VALUE`** sets an environment variable. It is stored with the Box, so use a [Secret](#secrets-as-environment-variables) for passwords.
+- **Arguments after `--`** replace the image's `CMD`.
+- **`--replicas`, `--cpu`, `--memory`, `--user`** set the replica count, resource requests (default 100m and 128Mi, without limits), and process user. The replica count is fixed, without autoscaling.
+- **New Boxes only.** If the Box exists, the command changes nothing. Change it with `kt apply`.
+- Volumes, Ingresses, readiness checks, and Secrets need a manifest: save one with `--print` and edit it.
+
+Containers have no Linux capabilities, so some official images, such as `nginx` and `redis`, need a `--user` or an unprivileged variant ([Process user](#process-user)).
+
 ## 2. Write the manifest
 
 One `notes.yaml` file with the Box document followed by its members.

@@ -283,6 +283,15 @@ Redis/PostgreSQL demos use a regular worker. [Demo options](docs/setup-master.md
 
 Workers must be able to pull the image from an HTTPS registry (see `kt registry init` in [worker setup](docs/setup-worker.md)).
 
+The quickest way is `kt run IMAGE BOX`, which creates a Box with one workload, without a manifest
+([details](docs/deploy-box.md#run-an-image-without-a-manifest)):
+
+```sh
+kt run nginxinc/nginx-unprivileged:1.27-alpine web --port 8080
+```
+
+For anything more, write a manifest:
+
 ```yaml
 # hello.yaml
 apiVersion: kontiner.io/v1alpha1

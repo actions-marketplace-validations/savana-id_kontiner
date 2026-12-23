@@ -51,6 +51,7 @@ Usage:
   kt restore status     The hold after a control-plane restore (also: release [--force])
   kt context add NAME   Save an API server and identity (also: use, remove, list)
   kt box init [NAME]    Write a sample Box (Gitea web UI + PostgreSQL) to box.yaml
+  kt run IMAGE BOX      Run an image as a new Box, without a manifest (--port, -e, --print)
   kt apply -f FILE      Apply a Box manifest (--dry-run, --wait, --output json)
   kt operation wait ID  Follow an operation (also: get, abort)
   kt get KIND [NAME]    List nodes, boxes, workloads, services, ingresses, volumes,
@@ -103,6 +104,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runWorker(args[1:], stdout, stderr)
 	case "box", "bx":
 		return runBox(args[1:], stdout, stderr)
+	case "run":
+		return runRun(args[1:], stdout, stderr)
 	case "apply":
 		return runApply(args[1:], stdout, stderr)
 	case "operation":
