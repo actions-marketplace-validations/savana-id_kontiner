@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png" alt="Kontiner logo" width="200">
+</p>
+
 # Kontiner
 
 **Multi-tenant ready container orchestration for Linux.** Kontiner runs OCI
