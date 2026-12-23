@@ -28,6 +28,11 @@ fi
 
 last=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "$commit" 2>/dev/null || true)
 if [ -z "$last" ]; then
+	# The history of main was rewritten after v0.1.44, so the tags up to there
+	# are not ancestors of its commits: take the highest release.
+	last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+fi
+if [ -z "$last" ]; then
 	echo v0.1.0
 	exit 0
 fi
