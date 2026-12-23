@@ -211,40 +211,15 @@ replace all earlier ones; --scrape "" removes them.
 // printMonitoringAccess tells how to open Grafana: every worker serves the
 // NodePort.
 func printMonitoringAccess(ctx context.Context, c *client.Client, opts monitoring.Options, newPassword bool, stdout io.Writer) {
-	port := opts.GrafanaPort
-	var svcs struct {
-		Items []master.ServiceSummary `json:"items"`
-	}
-	if c.JSON(ctx, "GET", "/api/v1/services", nil, &svcs) == nil {
-		for _, s := range svcs.Items {
-			if s.Box == monitoring.Box && s.Name == "grafana" && s.NodePort > 0 {
-				port = s.NodePort
-			}
-		}
-	}
-	var nodes struct {
-		Items []struct {
-			Name    string `json:"name"`
-			Address string `json:"address"`
-		} `json:"items"`
-	}
+	port := nodePortOf(ctx, c, monitoring.Box, "grafana", opts.GrafanaPort)
 	fmt.Fprintln(stdout)
 	if opts.GrafanaHost != "" {
 		fmt.Fprintln(stdout, "Grafana through Traefik (point the host's DNS at the Traefik worker; needs kt setup traefik):")
 		fmt.Fprintf(stdout, "  https://%s/   (TLS Secret %s; self-signed while you have not written your own)\n", opts.GrafanaHost, opts.GrafanaTLSRef)
 	}
 	fmt.Fprintln(stdout, "Grafana (every worker serves it):")
-	shown := 0
-	if c.JSON(ctx, "GET", "/api/v1/nodes", nil, &nodes) == nil {
-		for _, n := range nodes.Items {
-			if n.Address != "" {
-				fmt.Fprintf(stdout, "  http://%s   (worker %s)\n", net.JoinHostPort(n.Address, strconv.Itoa(port)), n.Name)
-				shown++
-			}
-		}
-	}
-	if shown == 0 {
-		fmt.Fprintf(stdout, "  http://WORKER-ADDRESS:%d\n", port)
+	for _, a := range workerAddresses(ctx, c) {
+		fmt.Fprintf(stdout, "  http://%s   (worker %s)\n", net.JoinHostPort(a.Address, strconv.Itoa(port)), a.Name)
 	}
 	fmt.Fprintf(stdout, "  user: admin\n  password: %s\n", opts.GrafanaPassword)
 	if !newPassword {
@@ -252,6 +227,47 @@ func printMonitoringAccess(ctx context.Context, c *client.Client, opts monitorin
 	}
 	fmt.Fprintln(stdout, "\nWorkers now ship every instance's logs to Loki; dashboards are in the Kontiner folder.")
 	fmt.Fprintln(stdout, "Recent logs: kt logs NAME   (Box; also kt logs wk NAME, kt logs ins ID)")
+}
+
+// nodePortOf is the port the master opened for a NodePort Service, or
+// fallback when it cannot be read.
+func nodePortOf(ctx context.Context, c *client.Client, box, service string, fallback int) int {
+	var svcs struct {
+		Items []master.ServiceSummary `json:"items"`
+	}
+	if c.JSON(ctx, "GET", "/api/v1/services", nil, &svcs) == nil {
+		for _, s := range svcs.Items {
+			if s.Box == box && s.Name == service && s.NodePort > 0 {
+				return s.NodePort
+			}
+		}
+	}
+	return fallback
+}
+
+type workerAddress struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// workerAddresses lists the workers with a known address, or a placeholder
+// when there is none to show.
+func workerAddresses(ctx context.Context, c *client.Client) []workerAddress {
+	var nodes struct {
+		Items []workerAddress `json:"items"`
+	}
+	var out []workerAddress
+	if c.JSON(ctx, "GET", "/api/v1/nodes", nil, &nodes) == nil {
+		for _, n := range nodes.Items {
+			if n.Address != "" {
+				out = append(out, n)
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = []workerAddress{{Name: "any", Address: "WORKER-ADDRESS"}}
+	}
+	return out
 }
 
 // loopback reports whether the API URL's host is a loopback address or
