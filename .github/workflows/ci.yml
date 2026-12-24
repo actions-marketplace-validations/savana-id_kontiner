@@ -1,12 +1,20 @@
 name: CI
 
-on: [push, pull_request]
+# Branches named docs/... run no CI, neither for a push nor for their pull
+# request (the jobs' if: a pull_request trigger cannot filter its own branch).
+# Once merged, main runs everything as usual, before any release.
+on:
+  push:
+    branches-ignore: ['docs/**']
+    tags: ['**'] # with a branch filter alone, tags would not run
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
   go:
+    if: ${{ !startsWith(github.head_ref, 'docs/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -24,6 +32,7 @@ jobs:
           scripts/test-install.sh bash
 
   install-arm64:
+    if: ${{ !startsWith(github.head_ref, 'docs/') }}
     # Runs the arm64 binary for real (and picks amd64 for a fake x86_64 uname).
     runs-on: ubuntu-24.04-arm
     steps:
