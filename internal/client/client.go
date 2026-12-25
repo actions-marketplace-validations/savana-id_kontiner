@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -157,6 +158,20 @@ type Client struct {
 	http *http.Client
 }
 
+// dialTimeout bounds opening a connection; tests shorten it. Without it, an
+// address that does not answer blocks until the kernel gives up, after about
+// two minutes.
+var dialTimeout = 5 * time.Second
+
+func dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, network, addr)
+	var ne net.Error
+	if err != nil && ctx.Err() == nil && errors.As(err, &ne) && ne.Timeout() {
+		return nil, fmt.Errorf("no answer from %s within %s; check that the master is up and that this is its address (kt context list): %w", addr, dialTimeout, err)
+	}
+	return conn, err
+}
+
 // New builds a client from resolved options.
 func New(o Options) (*Client, error) {
 	u, err := url.Parse(o.Server)
@@ -183,7 +198,7 @@ func New(o Options) (*Client, error) {
 	// for https://203.0.113.10:9433 an IP SAN of 203.0.113.10. There is no
 	// option to skip verification, no proxy, and no redirect is followed.
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13},
-		Proxy: nil, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
+		Proxy: nil, DialContext: dial, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second}
 	hc := &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 		return fmt.Errorf("the API redirected to %s: refused (the client never follows redirects)", req.URL.Redacted())
 	}}
