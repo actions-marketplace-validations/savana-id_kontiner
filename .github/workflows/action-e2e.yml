@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   deploy-box:
+    # Not for pull requests from docs/... branches, as in ci.yml.
+    if: ${{ !startsWith(github.head_ref, 'docs/') }}
     runs-on: ubuntu-latest
     env:
       KONTINER_VERSION: v0.0.0-ci
