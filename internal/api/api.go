@@ -107,21 +107,29 @@ func (s *Server) now() time.Time {
 // CA (optional at the TLS layer only so that enrollment works; every other
 // route requires one).
 func TLSConfig(authority *ca.CA, serverCertPEM, serverKeyPEM []byte) (*tls.Config, error) {
-	cert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
+	cert, err := serverPair(authority, serverCertPEM, serverKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(authority.Cert)
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{*cert},
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		ClientCAs:    pool,
+	}, nil
+}
+
+func serverPair(authority *ca.CA, certPEM, keyPEM []byte) (*tls.Certificate, error) {
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return nil, err
 	}
 	// Send the CA after the leaf so a joining worker can check it against the
 	// pinned fingerprint before it holds the CA certificate.
 	cert.Certificate = append(cert.Certificate, authority.Cert.Raw)
-	pool := x509.NewCertPool()
-	pool.AddCert(authority.Cert)
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.VerifyClientCertIfGiven,
-		ClientCAs:    pool,
-	}, nil
+	return &cert, nil
 }
 
 // Handler returns the API routes.

@@ -107,7 +107,12 @@ func Load(certPEM, keyPEM []byte) (*CA, error) {
 // IssueServer issues a server certificate (ExtKeyUsageServerAuth) for the given
 // DNS names and IPs, signed by the CA.
 func (c *CA) IssueServer(commonName string, dnsNames []string, ips []net.IP) (certPEM, keyPEM []byte, err error) {
-	return c.issue(commonName, dnsNames, ips, x509.ExtKeyUsageServerAuth)
+	return c.IssueServerAt(commonName, dnsNames, ips, time.Now())
+}
+
+// IssueServerAt is IssueServer with the certificate's lifetime starting at now.
+func (c *CA) IssueServerAt(commonName string, dnsNames []string, ips []net.IP, now time.Time) (certPEM, keyPEM []byte, err error) {
+	return c.issueFor(commonName, nil, dnsNames, ips, nil, x509.ExtKeyUsageServerAuth, leafValidity, now)
 }
 
 // IssueClient issues a client certificate and key for a role, generated on the
@@ -141,7 +146,7 @@ func (c *CA) IssueClientFor(commonName, role string, validity time.Duration, box
 		}
 		uris = append(uris, &url.URL{Scheme: boxScheme, Host: "box", Path: "/" + b})
 	}
-	return c.issueFor(commonName, []string{role}, nil, nil, uris, x509.ExtKeyUsageClientAuth, validity)
+	return c.issueFor(commonName, []string{role}, nil, nil, uris, x509.ExtKeyUsageClientAuth, validity, time.Now())
 }
 
 const boxScheme = "kontiner"
@@ -304,19 +309,11 @@ func (c *CA) signClient(csr *x509.CertificateRequest, cn, role string) ([]byte, 
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), nil
 }
 
-func (c *CA) issue(commonName string, dnsNames []string, ips []net.IP, eku x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
-	return c.issueWith(commonName, nil, dnsNames, ips, eku)
-}
-
-func (c *CA) issueWith(commonName string, org, dnsNames []string, ips []net.IP, eku x509.ExtKeyUsage) (certPEM, keyPEM []byte, err error) {
-	return c.issueFor(commonName, org, dnsNames, ips, nil, eku, leafValidity)
-}
-
 // Backdate is how far before its issue a leaf certificate's NotBefore is
 // set, to tolerate clock skew between hosts.
 const Backdate = time.Minute
 
-func (c *CA) issueFor(commonName string, org, dnsNames []string, ips []net.IP, uris []*url.URL, eku x509.ExtKeyUsage, validity time.Duration) (certPEM, keyPEM []byte, err error) {
+func (c *CA) issueFor(commonName string, org, dnsNames []string, ips []net.IP, uris []*url.URL, eku x509.ExtKeyUsage, validity time.Duration, now time.Time) (certPEM, keyPEM []byte, err error) {
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
@@ -325,7 +322,7 @@ func (c *CA) issueFor(commonName string, org, dnsNames []string, ips []net.IP, u
 	if err != nil {
 		return nil, nil, err
 	}
-	now := time.Now().Add(-Backdate)
+	now = now.Add(-Backdate)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: commonName, Organization: org},

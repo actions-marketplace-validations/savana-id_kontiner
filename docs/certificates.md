@@ -55,10 +55,12 @@ be enrolled again:
 
 ## API server certificate rotation
 
-Issue a new server certificate from the cluster CA, install it on the master,
-then restart the API. Workers verify it through the CA, so nothing changes on
-the workers. Schedule it with master maintenance, before two thirds of its
-validity have passed.
+The master renews its own API certificates, private and public, after two
+thirds of their lifetime. It checks when it starts and, while it runs, at most
+once an hour when a client connects, so no restart is needed. Workers verify
+the certificate through the CA, so nothing changes on the workers. If a renewal
+fails, the master logs `api: server certificate not renewed`, keeps the current
+certificate, and tries again an hour later.
 
 The master also reissues its API certificate on restart when the names in
 `KONTINER_MASTER_ADVERTISE` (`--advertise` in the installer) are not all

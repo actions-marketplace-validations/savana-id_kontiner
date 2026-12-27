@@ -78,15 +78,13 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer m.Close()
-	certPEM, keyPEM, issued, err := m.APIServerCert(names, time.Now())
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if issued {
-		fmt.Fprintf(stdout, "issued API server certificate for %s\n", strings.Join(names, ", "))
-	}
-	tlsCfg, err := api.TLSConfig(m.CA, certPEM, keyPEM)
+	tlsCfg, err := api.RenewingTLSConfig(m.CA, func(now time.Time) ([]byte, []byte, error) {
+		certPEM, keyPEM, issued, err := m.APIServerCert(names, now)
+		if issued {
+			fmt.Fprintf(stdout, "issued API server certificate for %s\n", strings.Join(names, ", "))
+		}
+		return certPEM, keyPEM, err
+	}, nil)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -99,15 +97,13 @@ func runMasterServe(args []string, stdout, stderr io.Writer) int {
 	}
 	var public *http.Server
 	if publicIP != nil {
-		pc, pk, issued, err := m.PublicServerCert(publicIP, time.Now())
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		if issued {
-			fmt.Fprintf(stdout, "issued public API server certificate for %s\n", publicIP)
-		}
-		ptls, err := api.PublicTLSConfig(m.CA, pc, pk)
+		ptls, err := api.PublicRenewingTLSConfig(m.CA, func(now time.Time) ([]byte, []byte, error) {
+			certPEM, keyPEM, issued, err := m.PublicServerCert(publicIP, now)
+			if issued {
+				fmt.Fprintf(stdout, "issued public API server certificate for %s\n", publicIP)
+			}
+			return certPEM, keyPEM, err
+		}, nil)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

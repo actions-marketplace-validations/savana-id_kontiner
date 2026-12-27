@@ -47,8 +47,12 @@ func PublicTLSConfig(authority *ca.CA, serverCertPEM, serverKeyPEM []byte) (*tls
 	if err != nil {
 		return nil, err
 	}
+	return requireClientCert(cfg), nil
+}
+
+func requireClientCert(cfg *tls.Config) *tls.Config {
 	cfg.ClientAuth = tls.RequireAndVerifyClientCert
-	return cfg, nil
+	return cfg
 }
 
 // PublicHandler wraps the API handler (from Handler) for the public
