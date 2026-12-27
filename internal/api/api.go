@@ -54,6 +54,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"slices"
 	"time"
@@ -151,7 +152,7 @@ func (s *Server) Handler() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return mux, nil
+	return audited("private", mux, auditPrivate), nil
 }
 
 func (s *Server) routes() (*router, error) {
@@ -367,6 +368,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.enrollError(w, err)
 		return
 	}
+	log.Printf("audit: node %s enrolled", req.Name)
 	writeJSON(w, http.StatusCreated, CertificateResponse{string(res.ClientCertPEM), string(res.CACertPEM)})
 }
 

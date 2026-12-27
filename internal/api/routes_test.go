@@ -102,6 +102,10 @@ var routeRoles = map[string]string{
 	"GET /api/v1/metrics/targets": "operator monitoring",
 }
 
+// roleNames are the roles as routeRoles names them.
+var roleNames = map[string]string{"operator": ca.RoleOperator, "deployer": ca.RoleDeployer, "worker": ca.RoleWorker,
+	"box": ca.RoleBox, "monitoring": ca.RoleMonitoring, "ingress": ca.RoleIngress}
+
 var pathParam = regexp.MustCompile(`\{[a-z]+\}`)
 
 // routeCaller calls routes without a network, as a caller with a
@@ -110,6 +114,7 @@ type routeCaller struct {
 	t   *testing.T
 	m   *master.Master
 	mux *router
+	h   http.Handler // what the private listener serves
 }
 
 func newRouteCaller(t *testing.T) *routeCaller {
@@ -123,7 +128,7 @@ func newRouteCaller(t *testing.T) *routeCaller {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &routeCaller{t: t, m: m, mux: mux}
+	return &routeCaller{t: t, m: m, mux: mux, h: audited("private", mux, auditPrivate)}
 }
 
 func (c *routeCaller) cert(role string, boxes ...string) *x509.Certificate {
@@ -166,7 +171,7 @@ func (c *routeCaller) call(pattern string, cert *x509.Certificate) (int, string)
 		c.t.Fatalf("%s %s is served by %q, want %q", method, path, got, pattern)
 	}
 	w := httptest.NewRecorder()
-	c.mux.ServeHTTP(w, r)
+	c.h.ServeHTTP(w, r)
 	var body errorBody
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
 	return w.Code, body.Error.Message
@@ -188,8 +193,7 @@ func TestEveryRouteWithEveryRole(t *testing.T) {
 		return
 	}
 	certs := map[string]*x509.Certificate{"no certificate": nil}
-	for name, role := range map[string]string{"operator": ca.RoleOperator, "deployer": ca.RoleDeployer, "worker": ca.RoleWorker,
-		"box": ca.RoleBox, "monitoring": ca.RoleMonitoring, "ingress": ca.RoleIngress} {
+	for name, role := range roleNames {
 		certs[name] = c.cert(role)
 	}
 	for pattern, roles := range routeRoles {

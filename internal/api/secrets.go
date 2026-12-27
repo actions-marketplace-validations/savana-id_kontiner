@@ -314,6 +314,7 @@ func (s *Server) instanceMaterial(w http.ResponseWriter, r *http.Request, id Ide
 			writeErr(w, http.StatusBadRequest, CodeInvalid, "invalid instance CSR")
 			return
 		}
+		s.audit(id, "issue API identity for box "+a.Box+" instance "+a.InstanceID)
 		reply.Certificate = string(cert)
 		reply.CACertificate = string(s.M.CA.CertPEM())
 	}
