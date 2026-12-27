@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest a change or an addition
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem do you want to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Kontiner to do?
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you solve it today?
