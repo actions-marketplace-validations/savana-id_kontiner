@@ -31,7 +31,7 @@ type StatusRequest struct {
 	ObservedRevision int64           `json:"observedRevision"`
 }
 
-func (s *Server) kindRoutes(mux *http.ServeMux) {
+func (s *Server) kindRoutes(mux *router) {
 	mux.HandleFunc("GET /api/v1/kinds", s.requireID(s.listKinds, ca.RoleOperator, ca.RoleDeployer, ca.RoleBox))
 	mux.HandleFunc("GET /api/v1/kinds/{kind}", s.requireID(s.getKind, ca.RoleOperator, ca.RoleDeployer, ca.RoleBox))
 	mux.HandleFunc("PUT /api/v1/kinds/{kind}", s.requireID(s.putKind, ca.RoleOperator))

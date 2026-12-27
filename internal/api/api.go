@@ -132,13 +132,34 @@ func serverPair(authority *ca.CA, certPEM, keyPEM []byte) (*tls.Certificate, err
 	return &cert, nil
 }
 
+// router is a ServeMux that keeps its patterns, so that a test can check
+// the roles of every route.
+type router struct {
+	*http.ServeMux
+	patterns []string
+}
+
+// HandleFunc registers a route.
+func (m *router) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.patterns = append(m.patterns, pattern)
+	m.ServeMux.HandleFunc(pattern, h)
+}
+
 // Handler returns the API routes.
 func (s *Server) Handler() (http.Handler, error) {
+	mux, err := s.routes()
+	if err != nil {
+		return nil, err
+	}
+	return mux, nil
+}
+
+func (s *Server) routes() (*router, error) {
 	metricsHandler, err := s.M.MetricsHandler(s.Targets)
 	if err != nil {
 		return nil, err
 	}
-	mux := http.NewServeMux()
+	mux := &router{ServeMux: http.NewServeMux()}
 	mux.HandleFunc("POST /api/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /api/v1/renew", s.requireID(s.renew, ca.RoleWorker))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/status", s.requireID(s.nodeStatus, ca.RoleWorker))

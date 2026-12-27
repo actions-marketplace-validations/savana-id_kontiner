@@ -115,7 +115,7 @@ func (ss *sessions) claim(id, node string, a *attachment) bool {
 	return true
 }
 
-func (s *Server) sessionRoutes(mux *http.ServeMux) {
+func (s *Server) sessionRoutes(mux *router) {
 	mux.HandleFunc("GET /api/v1/port-forward", s.requireID(func(w http.ResponseWriter, r *http.Request, _ Identity) {
 		q := r.URL.Query()
 		port, _ := strconv.Atoi(q.Get("port"))

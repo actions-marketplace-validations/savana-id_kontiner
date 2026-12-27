@@ -41,7 +41,7 @@ type ExecResponse struct {
 	logrelay.ExecResult
 }
 
-func (s *Server) execRoutes(mux *http.ServeMux) {
+func (s *Server) execRoutes(mux *router) {
 	// Operators only: a deployer may change its Box's spec, not run
 	// arbitrary commands inside instances.
 	mux.HandleFunc("POST /api/v1/exec", s.requireID(s.exec, ca.RoleOperator))

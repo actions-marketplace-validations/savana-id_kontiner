@@ -14,7 +14,7 @@ import (
 	"github.com/savana-id/kontiner/sdk"
 )
 
-func (s *Server) secretRoutes(mux *http.ServeMux) {
+func (s *Server) secretRoutes(mux *router) {
 	mux.HandleFunc("GET /api/v1/external-secrets", s.requireID(list(s.M.ListExternalSecrets, func(x master.ExternalSecretSummary) string { return x.Box }), ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/secrets", s.requireID(list(s.M.ListAllSecrets, func(x master.SecretSummary) string { return x.Box }), ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/boxes/{name}/secrets", s.requireID(s.listSecrets, ca.RoleOperator, ca.RoleDeployer))
