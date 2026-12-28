@@ -11,6 +11,8 @@
 //	POST /api/v1/nodes/{name}/uncordon     operator
 //	POST /api/v1/nodes/{name}/drain        operator                   cordon, move stateless instances away
 //	GET  /api/v1/nodes/{name}/drain        operator                   what is left on the node
+//	GET  /api/v1/nodes/{name}/drain/preview operator                  what a drain would do; changes nothing
+//	POST /api/v1/nodes/{name}/drain/versions/{version} operator       drain only as the preview with that version showed
 //	POST /api/v1/nodes/{name}/fence        operator                   isolate a suspected-failed node
 //	POST /api/v1/nodes/{name}/unfence      operator                   with stop evidence (stays cordoned)
 //	GET  /api/v1/restore-hold              operator                   hold after a control-plane restore

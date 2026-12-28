@@ -44,9 +44,17 @@ const BlockedByVolumes = "uses volumes on this node; move them first (volume mov
 // stateless instances on other nodes, then stops them here. Instances with
 // volumes stay (single writer, data is local) and are reported as blocked.
 func (m *Master) DrainNode(name, caller string) (DrainStatus, error) {
-	if _, err := m.Nodes.SetDrain(name, true); err != nil {
+	// A checked drain of another node must not miss this one: see setDrainAt.
+	m.sched.Lock()
+	_, err := m.Nodes.SetDrain(name, true)
+	m.sched.Unlock()
+	if err != nil {
 		return DrainStatus{}, err
 	}
+	return m.startDrain(name, caller)
+}
+
+func (m *Master) startDrain(name, caller string) (DrainStatus, error) {
 	ops, err := m.reconvergeNode(name, caller)
 	if err != nil {
 		return DrainStatus{}, err
