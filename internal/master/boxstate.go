@@ -35,6 +35,8 @@ type InstanceView struct {
 	Reason string `json:"reason,omitempty"`
 	// IP is the internal address (WORKLOAD.BOX resolves to the ready ones).
 	IP string `json:"ip,omitempty"`
+	// Usage is nil before the worker's first report.
+	Usage *InstanceUsage `json:"usage,omitempty"`
 }
 
 // BoxEvent is one entry of a Box's history: an operation starting, its
@@ -120,12 +122,13 @@ func (m *Master) GetBoxStatus(box string) (BoxStatus, error) {
 	if err != nil {
 		return BoxStatus{}, err
 	}
+	now := time.Now()
 	for _, a := range all {
 		if a.Box != box {
 			continue
 		}
 		v := InstanceView{ID: a.InstanceID, Workload: a.Workload, Revision: a.RevisionNum, Node: a.Node,
-			Phase: "Assigned", Ready: ready(a, nodes), Stopping: a.Stop}
+			Phase: "Assigned", Ready: ready(a, nodes), Stopping: a.Stop, Usage: usage(a, nodes, now)}
 		if s := trusted(a, nodes); s != nil {
 			v.Phase, v.Reason = shownPhase(a, s, finished)
 			v.IP = s.IP

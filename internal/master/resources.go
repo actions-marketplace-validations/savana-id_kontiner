@@ -109,6 +109,8 @@ type InstanceSummary struct {
 	Stopping  bool      `json:"stopping,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	IP        string    `json:"ip,omitempty"` // internal address, once reported
+	// Usage is nil before the worker's first report.
+	Usage *InstanceUsage `json:"usage,omitempty"`
 }
 
 // OperationSummary is one operation, newest first in lists.
@@ -311,9 +313,10 @@ func (m *Master) ListInstances() ([]InstanceSummary, error) {
 		return nil, err
 	}
 	out := make([]InstanceSummary, 0, len(s.all))
+	now := time.Now()
 	for _, a := range s.all {
 		is := InstanceSummary{ID: a.InstanceID, Box: a.Box, Workload: a.Workload, Revision: a.RevisionNum, Node: a.Node,
-			Phase: "Assigned", Ready: ready(a, s.nodes), Stopping: a.Stop && !a.Keep, CreatedAt: a.CreatedAt}
+			Phase: "Assigned", Ready: ready(a, s.nodes), Stopping: a.Stop && !a.Keep, CreatedAt: a.CreatedAt, Usage: usage(a, s.nodes, now)}
 		if st := trusted(a, s.nodes); st != nil {
 			is.Phase, _ = shownPhase(a, st, finished)
 			is.IP = st.IP

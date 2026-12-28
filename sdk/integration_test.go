@@ -86,6 +86,13 @@ type cluster_ struct {
 
 // startCluster runs a master with its API and one worker whose agent and
 // the master's controller loop until the test ends.
+// idle says that every instance uses no CPU and 5 MiB.
+type idle struct{}
+
+func (idle) CPUCores(string) (float64, bool)   { return 0, true }
+func (idle) MemoryBytes(string) (uint64, bool) { return 5 << 20, true }
+func (idle) Retain(map[string]bool)            {}
+
 func startCluster(t *testing.T) *cluster_ {
 	t.Helper()
 	m, err := master.Bootstrap(t.TempDir())
@@ -125,7 +132,7 @@ func startCluster(t *testing.T) *cluster_ {
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncer := &agent.Syncer{API: api_, Exec: &readyExec{inst: map[string]*agent.ExecStatus{}}, Version: version.Version,
+	syncer := &agent.Syncer{API: api_, Exec: &readyExec{inst: map[string]*agent.ExecStatus{}}, Version: version.Version, CPU: idle{},
 		Address: "10.0.0.1", Disk: func() (int64, bool) { return 50 << 30, false }, Log: io.Discard}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -243,6 +250,15 @@ func TestAgainstAPI(t *testing.T) {
 	}
 	if wl.Image != "registry.lab.example/web:1.0" || wl.Replicas != 2 || ready != 2 {
 		t.Errorf("workload = %+v", wl)
+	}
+	listed, err := op.ListInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range append(listed, wl.Instances...) {
+		if u := in.Usage; u == nil || u.CPUCores == nil || *u.CPUCores != 0 || u.MemoryBytes == nil || *u.MemoryBytes != 5<<20 || time.Since(u.ReportedAt) > time.Minute {
+			t.Errorf("usage of %s = %+v", in.ID, u)
+		}
 	}
 
 	// Typed errors.

@@ -229,6 +229,9 @@ type Instance struct {
 	IP string `json:"ip,omitempty"`
 	// CreatedAt is when the instance was placed (ListInstances only).
 	CreatedAt time.Time `json:"createdAt,omitempty"`
+	// Usage is nil before the worker's first report, and from a master too
+	// old to say.
+	Usage *InstanceUsage `json:"usage,omitempty"`
 }
 
 // boxWire is the API's Box status; the bundle is decoded only as far as
