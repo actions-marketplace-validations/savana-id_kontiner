@@ -3,8 +3,11 @@ package sdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -20,6 +23,9 @@ type BoxConfig struct {
 	Source        string    `json:"source,omitempty"`
 	SourceVersion uint64    `json:"sourceVersion,omitempty"`
 	UpdatedAt     time.Time `json:"updatedAt"`
+	// Version names this state of the Config, for SetConfigAt and
+	// DeleteConfigAt. It is empty from a master too old for them.
+	Version string `json:"version,omitempty"`
 }
 
 // BoxConfigMetadata describes a Config without its values.
@@ -29,6 +35,9 @@ type BoxConfigMetadata struct {
 	Source        string    `json:"source,omitempty"`
 	SourceVersion uint64    `json:"sourceVersion,omitempty"`
 	UpdatedAt     time.Time `json:"updatedAt"`
+	// Version names this state of the Config, for SetConfigAt and
+	// DeleteConfigAt. It is empty from a master too old for them.
+	Version string `json:"version,omitempty"`
 }
 
 // BoxConfigUpdate replaces every key of one Config. Source and
@@ -38,6 +47,10 @@ type BoxConfigUpdate struct {
 	Data          map[string]string `json:"data"`
 	Source        string            `json:"source,omitempty"`
 	SourceVersion uint64            `json:"sourceVersion,omitempty"`
+	// IfVersion, if set, makes the update fail with ErrPrecondition unless
+	// the Config is at this version, or with "" unless there is none. It is
+	// no error when the Config has these contents already.
+	IfVersion *string `json:"ifVersion,omitempty"`
 }
 
 // ConfigBinding is an ExternalConfig declared in the target Box.
@@ -92,22 +105,57 @@ type ConfigChange struct {
 // SetConfig replaces every key of a Config, or makes it, and rolls out the
 // workloads using it. It is ErrConflict for a Config that a plugin syncs.
 func (c *Client) SetConfig(ctx context.Context, box, name string, data map[string]string) (*ConfigChange, error) {
-	body, err := json.Marshal(BoxConfigUpdate{Data: data})
+	return c.setConfig(ctx, box, name, BoxConfigUpdate{Data: data})
+}
+
+// SetConfigAt is SetConfig for a Config that is still at this version, as
+// GetConfig gave it, or with "" for one that does not exist yet. Otherwise it
+// is ErrPrecondition and nothing changes: read the Config again. It is no
+// error when the Config has these contents already. A master too old for it is
+// ErrIncompatible, and nothing changes either.
+func (c *Client) SetConfigAt(ctx context.Context, box, name, version string, data map[string]string) (*ConfigChange, error) {
+	return c.setConfig(ctx, box, name, BoxConfigUpdate{Data: data, IfVersion: &version})
+}
+
+func (c *Client) setConfig(ctx context.Context, box, name string, u BoxConfigUpdate) (*ConfigChange, error) {
+	body, err := json.Marshal(u)
 	if err != nil {
 		return nil, err
 	}
 	var ch ConfigChange
 	h := http.Header{"Content-Type": {"application/json"}}
-	if err := c.do(ctx, http.MethodPut, configURL(box, name), h, body, &ch); err != nil {
+	err = c.do(ctx, http.MethodPut, configURL(box, name), h, body, &ch)
+	var e *APIError
+	if u.IfVersion != nil && errors.As(err, &e) && e.Code == "invalid" && strings.Contains(e.Message, `unknown field "ifVersion"`) {
+		return nil, errOldConfigs
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &ch, nil
 }
 
+var errOldConfigs = fmt.Errorf("%w: this master cannot change a Config only if it is still the same; upgrade it", ErrIncompatible)
+
 // DeleteConfig deletes a Config. It is ErrConflict while a workload uses it,
 // and no error when there is none.
 func (c *Client) DeleteConfig(ctx context.Context, box, name string) error {
 	return c.do(ctx, http.MethodDelete, configURL(box, name), nil, nil, nil)
+}
+
+// DeleteConfigAt is DeleteConfig for a Config that is still at this version,
+// as GetConfig gave it. At another version it is ErrPrecondition and nothing
+// changes. A master too old for it is ErrIncompatible.
+func (c *Client) DeleteConfigAt(ctx context.Context, box, name, version string) error {
+	if version == "" {
+		return errOldConfigs // GetConfig always gives one otherwise
+	}
+	err := c.do(ctx, http.MethodDelete, configURL(box, name)+"/versions/"+url.PathEscape(version), nil, nil, nil)
+	var e *APIError
+	if errors.As(err, &e) && e.Status == http.StatusNotFound { // the route
+		return errOldConfigs
+	}
+	return err
 }
 
 func configURL(box, name string) string {

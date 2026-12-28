@@ -30,7 +30,8 @@
 //	POST /api/v1/boxes/{name}/workloads/{workload}/restart operator, deployer  rolling restart (new revision)
 //	DELETE /api/v1/instances/{id}          operator, deployer         replace one instance (rolling)
 //	GET  /api/v1/configs                   operator, deployer         every Config (keys, no values)
-//	GET|PUT|DELETE /api/v1/boxes/{name}/configs/{config} operator, deployer  read, set (rolls out its users), delete
+//	GET|PUT|DELETE /api/v1/boxes/{name}/configs/{config} operator, deployer  read, set (rolls out its users; ifVersion in the body), delete
+//	DELETE /api/v1/boxes/{name}/configs/{config}/versions/{version} operator, deployer  delete only that version
 //	GET  /api/v1/ingress/config            worker (ingress agent)     routes + generation
 //	POST /api/v1/ingress/ack               worker (ingress agent)     generation applied
 //	GET  /api/v1/ingress/traefik           ingress, operator          the routes as Traefik dynamic config

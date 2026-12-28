@@ -1,6 +1,7 @@
 package master
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/savana-id/kontiner/internal/manifest"
 	"github.com/savana-id/kontiner/internal/operation"
+	"github.com/savana-id/kontiner/internal/store"
 	"github.com/savana-id/kontiner/sdk"
 )
 
@@ -211,5 +213,92 @@ func TestExternalConfig(t *testing.T) {
 	}
 	if _, err := l.m.PutConfig("shop", "app", "box:other", "box:other", sdk.BoxConfigUpdate{Data: map[string]string{"app.conf": "x"}, Source: "o", SourceVersion: 9}); err == nil {
 		t.Error("another writer took over the Config")
+	}
+}
+
+// A restored snapshot takes the store's revision back, so a later change gets
+// the revision of one that is lost. It must not get its version too.
+func TestConfigVersionAfterRestore(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	put := func(v string, at *string) (string, error) {
+		res, err := l.m.PutConfig("shop", "app", "", "ops/ci", sdk.BoxConfigUpdate{Data: map[string]string{"MODE": v}, IfVersion: at})
+		return res.Config.Version, err
+	}
+	kv := store.NewMemKV()
+	l.m.KV = kv
+	var snap bytes.Buffer
+	if err := kv.Snapshot(&snap); err != nil {
+		t.Fatal(err)
+	}
+	lost, err := put("lost", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Restore(&snap); err != nil {
+		t.Fatal(err)
+	}
+	now, err := put("now", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b, _ := strings.Cut(lost, "-"); !strings.HasPrefix(now, a+"-") || strings.HasSuffix(now, "-"+b) {
+		t.Fatalf("versions %s and %s", lost, now)
+	}
+	if _, err := put("late", &lost); !errors.Is(err, ErrStaleConfig) {
+		t.Errorf("set at a lost version: %v", err)
+	}
+	if err := l.m.DeleteConfigAt("shop", "app", lost); !errors.Is(err, ErrStaleConfig) {
+		t.Errorf("delete at a lost version: %v", err)
+	}
+	if err := l.m.DeleteConfigAt("shop", "app", now); err != nil {
+		t.Errorf("delete: %v", err)
+	}
+}
+
+// lateKV runs late once, after a Config is read.
+type lateKV struct {
+	store.KV
+	late func()
+}
+
+func (k *lateKV) Get(key string) (store.Item, error) {
+	it, err := k.KV.Get(key)
+	if f := k.late; f != nil && strings.HasPrefix(key, configsPrefix) {
+		k.late = nil
+		f()
+	}
+	return it, err
+}
+
+// Someone changes the Config after its version was checked, and before the
+// store is written.
+func TestConfigVersionLateChange(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	kv := &lateKV{KV: l.m.KV}
+	l.m.KV = kv
+	put := func(v string, at *string) (string, error) {
+		res, err := l.m.PutConfig("shop", "app", "", "ops/ci", sdk.BoxConfigUpdate{Data: map[string]string{"MODE": v}, IfVersion: at})
+		return res.Config.Version, err
+	}
+	version := ""
+	for i, change := range []func() error{
+		func() error { _, err := put("mine", &version); return err }, // a new one
+		func() error { _, err := put("mine", &version); return err },
+		func() error { return l.m.DeleteConfigAt("shop", "app", version) },
+	} {
+		var late string
+		kv.late = func() {
+			var err error
+			if late, err = put("late"+strings.Repeat("!", i), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := change(); !errors.Is(err, ErrStaleConfig) {
+			t.Errorf("change %d: %v", i, err)
+		}
+		if c, err := l.m.GetConfig("shop", "app"); err != nil || c.Version != late || !strings.HasPrefix(c.Data["MODE"], "late") {
+			t.Fatalf("change %d: the late one is lost: %+v %v", i, c, err)
+		}
+		version = late
 	}
 }
