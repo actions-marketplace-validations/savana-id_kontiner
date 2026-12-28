@@ -36,7 +36,7 @@ metadata: {name: web}
 spec:
   image: registry.lab.example/web:TAG
   replicas: 2
-  resources: {requests: {cpu: 100m, memory: 64Mi}}
+  resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {memory: 128Mi}}
 `
 
 // readyExec makes every instance Ready at once.
@@ -250,6 +250,9 @@ func TestAgainstAPI(t *testing.T) {
 	}
 	if wl.Image != "registry.lab.example/web:1.0" || wl.Replicas != 2 || ready != 2 {
 		t.Errorf("workload = %+v", wl)
+	}
+	if wl.Requests != (sdk.Resources{CPUMillis: 100, MemBytes: 64 << 20}) || wl.Limits != (sdk.Resources{MemBytes: 128 << 20}) {
+		t.Errorf("requests %+v, limits %+v", wl.Requests, wl.Limits)
 	}
 	listed, err := op.ListInstances(ctx)
 	if err != nil {
