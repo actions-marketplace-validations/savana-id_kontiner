@@ -1,10 +1,15 @@
 name: Auto release
 
-# Tags every merge to main as a release once CI has passed on it, then
-# publishes it with release.yml. The tag is the last release with the patch
-# bumped; a merged pull request labelled release:minor bumps the minor
-# version instead, and release:skip makes no release. Commits that change
-# only documentation (docs/, *.md) make no release. See scripts/next-tag.sh.
+# Tags the newest commit on main that has passed CI, then publishes it with
+# release.yml. Checking main instead of only the triggering commit means rapid
+# merges (where GitHub's concurrency queue drops intermediate runs) and
+# out-of-order CI completions never skip the latest commit or release an older
+# one twice. The tag is the last release with the patch bumped; any merged pull
+# request since the last release labelled release:minor bumps the minor version
+# instead, and if every code change since the last release is labelled
+# release:skip, no release is made. Commits that change only documentation
+# (docs/, *.md) make no release. See scripts/pick-release.sh and
+# scripts/next-tag.sh.
 #
 # Moving the action's v1 tag stays a deliberate step (promote-action.yml).
 on:
@@ -16,8 +21,7 @@ on:
 permissions:
   contents: read
 
-# One tagging at a time, in merge order: two quick merges must not compute
-# the same tag.
+# One tagging at a time: two quick merges must not compute the same tag.
 concurrency:
   group: auto-release
   cancel-in-progress: false
@@ -33,41 +37,42 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
+      actions: read # list successful CI runs on main
       contents: write # push the tag
-      pull-requests: read # read the merged pull request's labels
+      pull-requests: read # read merged pull requests' labels
     outputs:
       tag: ${{ steps.next.outputs.tag }}
+      sha: ${{ steps.next.outputs.sha }}
     env:
-      SHA: ${{ github.event.workflow_run.head_sha }}
+      TRIGGER_SHA: ${{ github.event.workflow_run.head_sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: main
           fetch-depth: 0
-      - name: Pick the bump from the merged pull request's labels
-        id: bump
-        run: |
-          labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq '[.[].labels[].name] | join(",")' || true)
-          bump=patch
-          case ",$labels," in
-          *,release:skip,*) bump=skip ;;
-          *,release:minor,*) bump=minor ;;
-          esac
-          echo "labels: ${labels:-none}; bump: $bump"
-          echo "bump=$bump" >> "$GITHUB_OUTPUT"
-      - name: Decide the tag
+      - name: Pick the newest commit on main with green CI
         id: next
         run: |
-          tag=$(scripts/next-tag.sh "$SHA" "${{ steps.bump.outputs.bump }}")
-          if [ -z "$tag" ]; then
-            echo "No release for $SHA (already tagged, documentation only, or release:skip)." >> "$GITHUB_STEP_SUMMARY"
+          green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100" \
+            --jq '.workflow_runs[] | select(.conclusion == "success" and .head_repository.full_name == env.GITHUB_REPOSITORY) | .head_sha')
+          green=$(printf '%s\n%s\n' "$TRIGGER_SHA" "$green" | sort -u)
+          pick=$(GREEN_SHAS="$green" scripts/pick-release.sh HEAD)
+          if [ -z "$pick" ]; then
+            echo "No release due for main (latest green commit is already released, docs-only, or release:skip)." >> "$GITHUB_STEP_SUMMARY"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "sha=" >> "$GITHUB_OUTPUT"
+          else
+            tag=${pick% *}
+            sha=${pick#* }
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Push the tag
         if: steps.next.outputs.tag != ''
         env:
           TAG: ${{ steps.next.outputs.tag }}
+          SHA: ${{ steps.next.outputs.sha }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
