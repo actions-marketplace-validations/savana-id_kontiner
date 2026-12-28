@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
@@ -36,20 +38,44 @@ func deletionKey(opID string) string { return "boxdelete/" + opID }
 // instances, after the ingress dropped its routes. Volumes are kept, and so
 // is the revision history: applying the Box again continues its revisions.
 func (m *Master) DeleteBox(name, idempotencyKey, caller string) (operation.Operation, error) {
-	if _, err := m.GetBox(name); err != nil {
+	return m.deleteBox(name, 0, idempotencyKey, caller)
+}
+
+// DeleteBoxAt is DeleteBox for a Box whose desired revision is still this one.
+// Otherwise it is ErrStaleRevision and nothing is deleted. A Box that was
+// deleted and applied again has other revisions.
+func (m *Master) DeleteBoxAt(name string, revision int64, idempotencyKey, caller string) (operation.Operation, error) {
+	if revision < 1 {
+		return operation.Operation{}, fmt.Errorf("%w: a Box has no revision %d", ErrStaleRevision, revision)
+	}
+	return m.deleteBox(name, revision, idempotencyKey, caller)
+}
+
+// deleteBox deletes a Box, only at ifRevision unless that is 0.
+func (m *Master) deleteBox(name string, ifRevision int64, idempotencyKey, caller string) (operation.Operation, error) {
+	req := operation.Request{Type: OpDeleteBox, Target: boxTarget(name), IdempotencyKey: idempotencyKey, Fingerprint: deleteFingerprint(ifRevision), Caller: caller}
+	rec, err := m.GetBox(name)
+	if err != nil {
 		// A retry after the delete finished finds its operation by key.
 		if errors.Is(err, store.ErrNotFound) && idempotencyKey != "" {
-			if op, oerr := m.Operations.CreateRequest(operation.Request{Type: OpDeleteBox, Target: boxTarget(name),
-				IdempotencyKey: idempotencyKey, Fingerprint: "delete", Caller: caller}); oerr == nil && op.Phase != operation.Pending {
-				return op, nil
+			if op, oerr := m.Operations.CreateRequest(req); oerr == nil && op.Phase != operation.Pending {
+				return op, staleDelete(op)
 			} else if oerr == nil {
 				_, _ = m.Operations.Advance(op.ID, operation.Failed, "box "+name+" not found")
 			}
 		}
 		return operation.Operation{}, err
 	}
-	op, err := m.Operations.CreateRequest(operation.Request{Type: OpDeleteBox, Target: boxTarget(name),
-		IdempotencyKey: idempotencyKey, Fingerprint: "delete", Caller: caller})
+	if ifRevision != 0 && rec.Revision != ifRevision {
+		// Refuse without an operation, which would show as the Box's last one.
+		// Only a retry has one already.
+		if _, err := m.Operations.Requested(caller, idempotencyKey); idempotencyKey == "" || errors.Is(err, store.ErrNotFound) {
+			return operation.Operation{}, staleRevision(rec, ifRevision)
+		} else if err != nil {
+			return operation.Operation{}, err
+		}
+	}
+	op, err := m.Operations.CreateRequest(req)
 	if err != nil {
 		return operation.Operation{}, err
 	}
@@ -59,7 +85,38 @@ func (m *Master) DeleteBox(name, idempotencyKey, caller string) (operation.Opera
 		}
 	}
 	m.notify(name)
-	return m.Operations.Get(op.ID)
+	if op, err = m.Operations.Get(op.ID); err != nil {
+		return op, err
+	}
+	return op, staleDelete(op)
+}
+
+const deleteAt = "delete at "
+
+// deleteFingerprint also keeps the condition with the operation, because the
+// controller may begin the delete, at once or after a crash.
+func deleteFingerprint(ifRevision int64) string {
+	if ifRevision == 0 {
+		return "delete"
+	}
+	return deleteAt + strconv.FormatInt(ifRevision, 10)
+}
+
+// deleteCondition is the only revision that op may delete, or 0.
+func deleteCondition(op operation.Operation) (int64, error) {
+	at, ok := strings.CutPrefix(op.Fingerprint, deleteAt)
+	if !ok {
+		return 0, nil
+	}
+	return strconv.ParseInt(at, 10, 64)
+}
+
+// staleDelete is ErrStaleRevision for a delete that ended because of it.
+func staleDelete(op operation.Operation) error {
+	if why, ok := strings.CutPrefix(op.Reason, ErrStaleRevision.Error()); ok && op.Phase == operation.Failed {
+		return fmt.Errorf("%w%s", ErrStaleRevision, why)
+	}
+	return nil
 }
 
 // beginDelete removes the desired state and moves the operation to Running.
@@ -74,6 +131,13 @@ func (m *Master) beginDelete(op operation.Operation) error {
 		}
 		if gerr != nil {
 			return gerr
+		}
+		// The operation's target lock keeps this true until the Box is gone.
+		if at, err := deleteCondition(op); err != nil {
+			return err
+		} else if at != 0 && rec.Revision != at {
+			_, err := m.Operations.Transition(op.ID, []operation.Phase{operation.Pending}, operation.Failed, staleRevision(rec, at).Error())
+			return err
 		}
 		raw, _ := json.Marshal(deletion{Box: box, HadIngress: len(rec.Bundle.Ingresses) > 0, Kinds: objectKinds(&rec.Bundle, nil)})
 		if _, err := m.KV.Put(deletionKey(op.ID), raw, 0); err != nil && !errors.Is(err, store.ErrConflict) {

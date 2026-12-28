@@ -25,6 +25,7 @@
 //	POST /api/v1/apply[?dryRun=true[&preview=true]] operator          YAML Box manifest; Idempotency-Key, If-Match (revision), If-None-Match (*) headers
 //	GET  /api/v1/boxes/{name}              operator, deployer         desired, last successful, actual
 //	GET  /api/v1/boxes/{name}/revisions[/{revision}] operator, deployer  history: who, how, result, and what changed (names only)
+//	POST /api/v1/boxes/{name}/delete       operator                   delete it only at ifRevision
 //	POST /api/v1/boxes/{name}/rollback     operator, deployer         re-apply an earlier revision
 //	PATCH /api/v1/boxes/{name}/workloads/{workload} operator, deployer  merge-patch a workload spec (new revision)
 //	POST /api/v1/boxes/{name}/workloads/{workload}/restart operator, deployer  rolling restart (new revision)
@@ -191,6 +192,7 @@ func (s *Server) routes() (*router, error) {
 	mux.HandleFunc("POST /api/v1/monitoring/credentials", s.require(s.monitoringCredentials, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}", s.requireID(s.getBox, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}", s.requireID(s.deleteBox, ca.RoleOperator))
+	mux.HandleFunc("POST /api/v1/boxes/{name}/delete", s.requireID(s.deleteBoxAt, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}/revisions", s.requireID(s.listRevisions, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/boxes/{name}/revisions/{revision}", s.requireID(s.getRevision, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("POST /api/v1/boxes/{name}/rollback", s.requireID(s.rollback, ca.RoleOperator, ca.RoleDeployer))

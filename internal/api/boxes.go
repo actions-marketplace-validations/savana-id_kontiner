@@ -180,20 +180,44 @@ func (s *Server) listBoxes(w http.ResponseWriter, _ *http.Request, id Identity) 
 // deleteBox serves DELETE /api/v1/boxes/{name} (operators only): it starts
 // the delete operation and answers 202 with it.
 func (s *Server) deleteBox(w http.ResponseWriter, r *http.Request, id Identity) {
-	name := r.PathValue("name")
-	op, err := s.M.DeleteBox(name, r.Header.Get("Idempotency-Key"), id.Caller())
-	switch {
-	case errors.Is(err, operation.ErrTargetBusy):
-		writeErr(w, http.StatusConflict, CodeConflict, "another operation is in progress for this box; wait for it or abort it")
-		return
-	case errors.Is(err, operation.ErrIdempotencyMismatch):
-		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
-		return
-	case err != nil:
-		fromError(w, err)
+	op, err := s.M.DeleteBox(r.PathValue("name"), r.Header.Get("Idempotency-Key"), id.Caller())
+	writeDelete(w, r, op, err)
+}
+
+// DeleteBoxRequest names the only revision of the Box that may be deleted.
+type DeleteBoxRequest struct {
+	IfRevision int64 `json:"ifRevision"`
+}
+
+// deleteBoxAt serves POST /api/v1/boxes/{name}/delete (operators only):
+// deleteBox, but 412 unless the Box is still at a revision. It has its own
+// route because an older master would ignore a condition on the other one.
+func (s *Server) deleteBoxAt(w http.ResponseWriter, r *http.Request, id Identity) {
+	var req DeleteBoxRequest
+	if !decode(w, r, &req) {
 		return
 	}
-	writeJSON(w, http.StatusAccepted, ApplyResponse{Result: result(op, master.BoxRecord{Name: name}), Changed: true})
+	if req.IfRevision < 1 {
+		writeErr(w, http.StatusBadRequest, CodeInvalid, "ifRevision must be a Box revision number")
+		return
+	}
+	op, err := s.M.DeleteBoxAt(r.PathValue("name"), req.IfRevision, r.Header.Get("Idempotency-Key"), id.Caller())
+	writeDelete(w, r, op, err)
+}
+
+func writeDelete(w http.ResponseWriter, r *http.Request, op operation.Operation, err error) {
+	switch {
+	case errors.Is(err, master.ErrStaleRevision):
+		writeErr(w, http.StatusPreconditionFailed, CodeConflict, err.Error())
+	case errors.Is(err, operation.ErrTargetBusy):
+		writeErr(w, http.StatusConflict, CodeConflict, "another operation is in progress for this box; wait for it or abort it")
+	case errors.Is(err, operation.ErrIdempotencyMismatch):
+		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
+	case err != nil:
+		fromError(w, err)
+	default:
+		writeJSON(w, http.StatusAccepted, ApplyResponse{Result: result(op, master.BoxRecord{Name: r.PathValue("name")}), Changed: true})
+	}
 }
 
 func (s *Server) getBox(w http.ResponseWriter, r *http.Request, id Identity) {

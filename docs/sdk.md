@@ -23,7 +23,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `Rollback(ctx, box, toRevision, ActionOptions)` | `POST /api/v1/boxes/{name}/rollback` | operator, deployer |
 | `RestartWorkload(ctx, box, workload, ActionOptions)` | `POST /api/v1/boxes/{name}/workloads/{workload}/restart` | operator, deployer |
 | `DeleteInstance(ctx, id, ActionOptions)` | `DELETE /api/v1/instances/{id}` | operator, deployer |
-| `DeleteBox(ctx, box, ActionOptions)` | `DELETE /api/v1/boxes/{name}` | operator |
+| `DeleteBox(ctx, box, ActionOptions)` | `DELETE /api/v1/boxes/{name}`; with `IfRevision` `POST …/delete` | operator |
 | `AbortOperation(ctx, id, reason)` | `POST /api/v1/operations/{id}/abort` | operator, deployer (its own applies) |
 | `ListInstances(ctx)` | `GET /api/v1/instances` | operator, deployer (its Boxes) |
 | `ListCronJobs(ctx)` | `GET /api/v1/cronjobs` | operator, deployer (its Boxes) |
@@ -119,6 +119,7 @@ op, err := c.AbortOperation(ctx, res.OperationID, "wrong image")
 
 - **Each is an operation.** Follow `res.OperationID` with `WaitOperation`, as after `Apply`. A rollback and a restart record a new Box revision.
 - **`Rollback` with `ActionOptions.IfRevision`** is made only if the Box is still at that revision. Otherwise it fails with `ErrPrecondition`, and nothing changes. A master too old for it refuses the rollback with `ErrIncompatible`; it never rolls back without the condition. In the API it is the body field `ifRevision`.
+- **`DeleteBox` with `ActionOptions.IfRevision`** works the same: it deletes the Box only at that revision, also when it was deleted and applied again meanwhile. In the API it is `POST /api/v1/boxes/{name}/delete` with the body field `ifRevision`, because an older master would ignore a condition on the `DELETE` route.
 - **`DeleteInstance`** replaces the instance like a rolling update: the new one is ready before the old one stops (an instance with volumes stops first). For a CronJob run it only stops the run, and a finished run is removed from the CronJob's history. `OperationID` is empty when no new operation started: for a CronJob run, and when an operation already running for the Box does the replacement.
 - **`AbortOperation`** fails with `ErrConflict` once the operation has ended, and for a Box delete, which cannot be aborted. A deployer may only abort its own applies.
 - **Retries** are safe: like `Apply`, each call sends an idempotency key, random unless `ActionOptions.IdempotencyKey` sets one.

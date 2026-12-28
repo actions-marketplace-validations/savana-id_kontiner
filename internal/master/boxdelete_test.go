@@ -3,7 +3,9 @@ package master
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/savana-id/kontiner/internal/manifest"
 	"github.com/savana-id/kontiner/internal/operation"
@@ -158,6 +160,136 @@ func TestDeleteBoxResumesAfterCrash(t *testing.T) {
 	if _, err := l.m.GetBox("shop"); !errors.Is(err, store.ErrNotFound) || l.boxInstances("shop") != 0 {
 		t.Errorf("not deleted: %v, %d left", err, l.boxInstances("shop"))
 	}
+}
+
+// Only the revision that the caller saw is deleted; anything else stays as it
+// is, without an operation that would look like the Box's last one.
+func TestDeleteBoxAt(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.until(l.applyDoc(shop("1", 1, "")).ID, nil)
+	last := l.until(l.applyDoc(shop("2", 1, "")).ID, nil)
+	untouched := func(revision int64) {
+		t.Helper()
+		if rec, err := l.m.GetBox("shop"); err != nil || rec.Revision != revision || l.liveInstances("shop") != 1 {
+			t.Fatalf("the Box: revision %d, want %d, %d instances, %v", rec.Revision, revision, l.liveInstances("shop"), err)
+		}
+		if bs, _ := l.m.ListBoxes(); len(bs) != 1 || bs[0].LastOperation != last.ID {
+			t.Errorf("last operation: %+v", bs)
+		}
+	}
+	for _, at := range []int64{1, 3, 0, -1} {
+		for _, key := range []string{"", "k"} {
+			if op, err := l.m.DeleteBoxAt("shop", at, key, "ops/alice"); !errors.Is(err, ErrStaleRevision) || op.ID != "" {
+				t.Errorf("at %d: %+v %v", at, op, err)
+			}
+			untouched(2)
+		}
+	}
+	if _, err := l.m.DeleteBoxAt("nope", 1, "", "ops/alice"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("unknown box: %v", err)
+	}
+	op, err := l.m.DeleteBoxAt("shop", 2, "k1", "ops/alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := l.until(op.ID, nil); done.Phase != operation.Succeeded || l.boxInstances("shop") != 0 {
+		t.Fatalf("%s %s, %d instances", done.Phase, done.Reason, l.boxInstances("shop"))
+	}
+	retry := func() {
+		t.Helper()
+		if again, err := l.m.DeleteBoxAt("shop", 2, "k1", "ops/alice"); err != nil || again.ID != op.ID || again.Phase != operation.Succeeded {
+			t.Errorf("retry: %+v %v", again, err)
+		}
+	}
+	retry()
+	// Made again with the same contents, it is another Box: the caller of the
+	// first delete gets its answer, and a second one deletes nothing.
+	last = l.until(l.applyDoc(shop("2", 1, "")).ID, nil)
+	untouched(3)
+	retry()
+	if _, err := l.m.DeleteBoxAt("shop", 2, "k2", "ops/bob"); !errors.Is(err, ErrStaleRevision) {
+		t.Errorf("a Box made again: %v", err)
+	}
+	if _, err := l.m.DeleteBoxAt("shop", 3, "k1", "ops/alice"); !errors.Is(err, operation.ErrIdempotencyMismatch) {
+		t.Errorf("the key of another delete: %v", err)
+	}
+	if _, err := l.m.DeleteBox("shop", "k1", "ops/alice"); !errors.Is(err, operation.ErrIdempotencyMismatch) {
+		t.Errorf("the key of a conditional delete: %v", err)
+	}
+	untouched(3)
+}
+
+// The Box changed between the check and the operation, or the master died in
+// between: whoever begins the delete looks at the revision again.
+func TestDeleteBoxAtBegunLate(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.until(l.applyDoc(shop("1", 1, "")).ID, nil)
+	l.until(l.applyDoc(shop("2", 1, "")).ID, nil)
+	{
+		op, err := l.m.Operations.CreateRequest(operation.Request{Type: OpDeleteBox, Target: boxTarget("shop"), IdempotencyKey: "k", Fingerprint: "delete at 1", Caller: "ops/alice"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := l.until(op.ID, nil)
+		if done.Phase != operation.Failed || !strings.Contains(done.Reason, "it is at revision 2, not 1") || l.liveInstances("shop") != 1 {
+			t.Errorf("%s %s, %d instances", done.Phase, done.Reason, l.liveInstances("shop"))
+		}
+		// The caller learns it too, not that a delete was accepted.
+		if _, err := l.m.DeleteBoxAt("shop", 1, "k", "ops/alice"); !errors.Is(err, ErrStaleRevision) {
+			t.Errorf("retry: %v", err)
+		}
+	}
+	op, err := l.m.Operations.CreateRequest(operation.Request{Type: OpDeleteBox, Target: boxTarget("shop"), Fingerprint: "delete at 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := l.until(op.ID, nil); done.Phase != operation.Succeeded || l.boxInstances("shop") != 0 {
+		t.Errorf("%s %s", done.Phase, done.Reason)
+	}
+}
+
+// Of a change and a delete at the same time, a delete that is accepted never
+// takes a change with it that its caller did not see.
+func TestDeleteBoxAtRacesWithChanges(t *testing.T) {
+	deleted, changed := 0, 0
+	for i := range 12 {
+		l := newLab(t, node("a", 4000))
+		l.until(l.applyDoc(shop("1", 1, "")).ID, nil)
+		b, err := manifest.Parse(strings.NewReader(shop("2", 1, "")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var applyErr, deleteErr error
+		var applied ApplyResult
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			time.Sleep(time.Duration(i%5) * 50 * time.Microsecond)
+			applied, applyErr = l.m.ApplyBox(b, "", "ops/ci")
+		}()
+		go func() { defer wg.Done(); <-start; _, deleteErr = l.m.DeleteBoxAt("shop", 1, "", "ops/alice") }()
+		close(start)
+		wg.Wait()
+		if deleteErr == nil {
+			deleted++
+			// An apply afterwards would be busy, or make the Box again.
+			if applyErr == nil {
+				t.Fatalf("both: the apply recorded revision %d", applied.Box.Revision)
+			}
+			continue
+		}
+		if !errors.Is(deleteErr, ErrStaleRevision) && !errors.Is(deleteErr, operation.ErrTargetBusy) {
+			t.Fatal(deleteErr)
+		}
+		if rec, err := l.m.GetBox("shop"); err != nil || applyErr == nil && rec.Revision != 2 {
+			t.Fatalf("not deleted, but: %+v %v", rec.Revision, err)
+		}
+		changed++
+	}
+	t.Logf("%d deleted, %d refused", deleted, changed)
 }
 
 // describe explains a failed apply: why it failed, which member, what the
