@@ -450,33 +450,38 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, id Identity)
 
 func (s *Server) listNodes(w http.ResponseWriter, _ *http.Request) {
 	ns, err := s.M.Nodes.List()
+	if err == nil {
+		ns, err = s.M.WithAllocated(ns...) // never nil
+	}
 	if err != nil {
 		fromError(w, err)
 		return
-	}
-	if ns == nil {
-		ns = []cluster.Node{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": ns})
 }
 
 func (s *Server) getNode(w http.ResponseWriter, r *http.Request) {
 	n, err := s.M.Nodes.Get(r.PathValue("name"))
+	s.writeNode(w, n, err)
+}
+
+// writeNode answers with n and what is allocated on it, or with err.
+func (s *Server) writeNode(w http.ResponseWriter, n cluster.Node, err error) {
+	var ns []cluster.Node
+	if err == nil {
+		ns, err = s.M.WithAllocated(n)
+	}
 	if err != nil {
 		fromError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, n)
+	writeJSON(w, http.StatusOK, ns[0])
 }
 
 func (s *Server) nodeAction(fn func(string) (cluster.Node, error)) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
 		n, err := fn(r.PathValue("name"))
-		if err != nil {
-			fromError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, n)
+		s.writeNode(w, n, err)
 	}
 }
 

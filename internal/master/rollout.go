@@ -1002,6 +1002,16 @@ func request(s manifest.WorkloadSpec) (scheduler.Request, error) {
 	return scheduler.Request{Resources: cluster.Resources{CPUMillis: cpu, MemBytes: mem}, RequiredVolumes: vols}, nil
 }
 
+// WithAllocated returns copies of nodes with Allocated as the scheduler
+// counts it. The stored nodes do not have it.
+func (m *Master) WithAllocated(nodes ...cluster.Node) ([]cluster.Node, error) {
+	all, _, err := m.assignments()
+	if err != nil {
+		return nil, err
+	}
+	return withAllocations(nodes, all), nil
+}
+
 // withAllocations returns node copies whose Allocated is the sum of the
 // requests of every assignment on them, stopping ones included until gone.
 func withAllocations(nodes []cluster.Node, all map[string]Assignment) []cluster.Node {
