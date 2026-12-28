@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/cron"
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/operation"
@@ -461,5 +462,92 @@ func TestCronJobDeleteFinishedRun(t *testing.T) {
 	}
 	if _, ok := all[runs[1].Instance]; !ok {
 		t.Error("other run's instance gone")
+	}
+}
+
+// allocated is what the scheduler counts on node a.
+func (l *lab) allocated() cluster.Resources {
+	l.t.Helper()
+	nodes, err := l.m.Nodes.List()
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	all, _, err := l.m.assignments()
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	for _, n := range withAllocations(nodes, all) {
+		if n.Name == "a" {
+			return n.Allocated
+		}
+	}
+	l.t.Fatal("no node a")
+	return cluster.Resources{}
+}
+
+// A run in progress reserves its CPU and memory. A finished one is only
+// history: it must not keep the next run, or a Workload, from being placed.
+func TestCronJobFinishedRunReservesNothing(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.align()
+	const hourly = "0 * * * *"
+	doc := strings.Replace(cronDoc(hourly, "job", "", true), "cpu: 100m, memory: 32Mi", "cpu: 3000m, memory: 1Gi", 1)
+	if op := l.until(l.applyDoc(doc).ID, nil); op.Phase != operation.Succeeded {
+		t.Fatalf("apply: %s %s", op.Phase, op.Reason)
+	}
+	web := cluster.Resources{CPUMillis: 500, MemBytes: 64 << 20}
+	both := cluster.Resources{CPUMillis: 3500, MemBytes: 64<<20 + 1<<30}
+	if got := l.allocated(); got != web {
+		t.Fatalf("before: %+v", got)
+	}
+	want := ""
+	for i, outcome := range []string{"done", "fail", "done"} {
+		l.behave["job"] = "slow"
+		l.tick(hourly)
+		l.step()
+		if st := l.cronState(); phases(st) != want+RunRunning {
+			cjs, _ := l.m.ListCronJobs(l.now)
+			t.Fatalf("run %d did not start: %s, waiting %q", i, phases(st), cjs[0].Waiting)
+		}
+		if got := l.allocated(); got != both {
+			t.Errorf("run %d in progress: %+v, want %+v", i, got, both)
+		}
+		l.behave["job"] = outcome
+		l.step()
+		l.step()
+		want += map[string]string{"done": RunSucceeded, "fail": RunFailed}[outcome]
+		if st := l.cronState(); phases(st) != want {
+			t.Fatalf("run %d: %s, want %s", i, phases(st), want)
+		}
+		if got := l.allocated(); got != web {
+			t.Errorf("run %d finished: %+v, want %+v", i, got, web)
+		}
+		want += ","
+	}
+}
+
+// A run past its deadline is recorded as failed at once, but its process
+// holds CPU and memory until the worker has stopped it.
+func TestCronJobOverdueRunReservesUntilStopped(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	l.align()
+	l.behave["job"] = "slow"
+	const hourly = "0 * * * *"
+	l.until(l.applyDoc(cronDoc(hourly, "job", "  activeDeadline: 1m\n", true)).ID, nil)
+	l.tick(hourly)
+	l.step()
+	l.silent = map[string]bool{"a": true}
+	l.now = l.now.Add(2 * time.Minute)
+	l.step()
+	if st := l.cronState(); phases(st) != RunFailed || !strings.Contains(st.Runs[0].Reason, "activeDeadline") {
+		t.Fatalf("not overdue: %+v", st.Runs)
+	}
+	if got := l.allocated(); got.CPUMillis != 600 {
+		t.Errorf("not stopped yet: %+v", got)
+	}
+	l.silent = nil
+	l.step()
+	if got := l.allocated(); got.CPUMillis != 500 {
+		t.Errorf("stopped: %+v", got)
 	}
 }

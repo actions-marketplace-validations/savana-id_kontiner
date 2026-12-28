@@ -1012,12 +1012,21 @@ func withAllocations(nodes []cluster.Node, all map[string]Assignment) []cluster.
 		out[i], idx[n.Name] = n, i
 	}
 	for _, a := range all {
-		if i, ok := idx[a.Node]; ok {
+		if i, ok := idx[a.Node]; ok && !endedRun(a) {
 			out[i].Allocated.CPUMillis += a.Resources.CPUMillis
 			out[i].Allocated.MemBytes += a.Resources.MemBytes
 		}
 	}
 	return out
+}
+
+// endedRun reports whether a is only the record of a CronJob run, kept for
+// the job's history: its process has ended, so it needs no capacity. A run
+// that passed its deadline is kept too, but counts until its worker reports
+// that it stopped.
+func endedRun(a Assignment) bool {
+	s := a.Status
+	return a.Keep && s != nil && s.PlacementGeneration == a.PlacementGeneration && s.Phase.Terminal()
 }
 
 func unschedulable(n int, reasons map[string]string) string {
