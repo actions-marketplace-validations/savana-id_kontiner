@@ -91,7 +91,7 @@ func (l *LogServer) answerExec(ctx context.Context, req logrelay.Request) {
 	res := logrelay.ExecResult{Error: "this worker does not run commands (kt exec)"}
 	if l.Exec != nil {
 		if l.Log != nil {
-			fmt.Fprintf(l.Log, "worker: exec in %s: %q\n", req.Exec.Instance, req.Exec.Command)
+			fmt.Fprintf(l.Log, "worker: exec in %s: %s\n", req.Exec.Instance, logrelay.ProgramName(req.Exec.Command))
 		}
 		res = l.Exec(ctx, *req.Exec)
 	}
