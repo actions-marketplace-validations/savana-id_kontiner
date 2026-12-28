@@ -32,6 +32,10 @@ type WorkloadSummary struct {
 	Instances int    `json:"instances"` // placed
 	Ready     int    `json:"ready"`
 	Revision  int64  `json:"revision"`
+	// Requests and Limits are per replica, as in Workload. A master too old
+	// to send them leaves both 0; a workload always has requests.
+	Requests Resources `json:"requests"`
+	Limits   Resources `json:"limits"`
 }
 
 // Service is a Service of a Box's desired revision.

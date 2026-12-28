@@ -8,6 +8,7 @@ import (
 
 	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/manifest"
+	"github.com/savana-id/kontiner/internal/quantity"
 )
 
 // Read-only listings behind `kt get KIND`. Each reads every kind of
@@ -22,6 +23,21 @@ type WorkloadSummary struct {
 	Instances int    `json:"instances"`
 	Ready     int    `json:"ready"`
 	Revision  int64  `json:"revision"`
+	// Requests and Limits are per replica; 0 is no limit.
+	Requests cluster.Resources `json:"requests"`
+	Limits   cluster.Resources `json:"limits"`
+}
+
+// amounts returns requests or limits as numbers, 0 for one that is not set.
+// Quantities were validated when the revision was recorded.
+func amounts(l manifest.ResourceList) (r cluster.Resources) {
+	if l.CPU != "" {
+		r.CPUMillis, _ = quantity.ParseCPUMillis(l.CPU)
+	}
+	if l.Memory != "" {
+		r.MemBytes, _ = quantity.ParseMemoryBytes(l.Memory)
+	}
+	return r
 }
 
 type ExternalSecretSummary struct {
@@ -175,7 +191,8 @@ func (m *Master) ListWorkloads() ([]WorkloadSummary, error) {
 	out := []WorkloadSummary{}
 	for _, rec := range s.boxes {
 		for _, w := range rec.Bundle.Workloads {
-			ws := WorkloadSummary{Box: rec.Name, Name: w.Name, Image: w.Spec.Image, Replicas: w.Spec.Replicas, Revision: rec.Revision}
+			ws := WorkloadSummary{Box: rec.Name, Name: w.Name, Image: w.Spec.Image, Replicas: w.Spec.Replicas, Revision: rec.Revision,
+				Requests: amounts(w.Spec.Resources.Requests), Limits: amounts(w.Spec.Resources.Limits)}
 			for _, a := range s.all {
 				if a.Box == rec.Name && a.Workload == w.Name && !a.Stop {
 					ws.Instances++

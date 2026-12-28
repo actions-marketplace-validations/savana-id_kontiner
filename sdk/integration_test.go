@@ -254,6 +254,9 @@ func TestAgainstAPI(t *testing.T) {
 	if wl.Requests != (sdk.Resources{CPUMillis: 100, MemBytes: 64 << 20}) || wl.Limits != (sdk.Resources{MemBytes: 128 << 20}) {
 		t.Errorf("requests %+v, limits %+v", wl.Requests, wl.Limits)
 	}
+	if wls, err := op.ListWorkloads(ctx); err != nil || len(wls) != 1 || wls[0].Requests != wl.Requests || wls[0].Limits != wl.Limits {
+		t.Errorf("workloads = %+v %v", wls, err)
+	}
 	listed, err := op.ListInstances(ctx)
 	if err != nil {
 		t.Fatal(err)
