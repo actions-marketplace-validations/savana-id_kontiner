@@ -81,7 +81,8 @@ type RevisionPage struct {
 }
 
 // ListRevisions returns a page of a Box's history. ErrNotFound for a Box
-// that does not exist, also from a master too old to list revisions.
+// that does not exist. A master too old to list revisions answers with an
+// APIError of status 404 that is not ErrNotFound.
 func (c *Client) ListRevisions(ctx context.Context, box string, o RevisionOptions) (*RevisionPage, error) {
 	q := url.Values{}
 	if o.Before != 0 {
