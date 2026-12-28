@@ -151,6 +151,12 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 	case err != nil:
 		return ApplyResult{}, err
 	}
+	// The operation's target lock and the CAS on rev keep this true until the
+	// new revision is recorded. When this operation recorded rec itself, a
+	// concurrent retry of the same request was faster.
+	if from.ifRevision != 0 && rec.Revision != from.ifRevision && rec.Operation != op.ID {
+		return ApplyResult{}, staleRevision(rec, from.ifRevision)
+	}
 	declared := rec.DeclaredReplicas
 	if keepScaled {
 		declared = declaredReplicas(b.WithoutAgents())

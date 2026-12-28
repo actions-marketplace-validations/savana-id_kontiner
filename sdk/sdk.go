@@ -133,7 +133,7 @@ var (
 	ErrConflict        = errors.New("conflict") // e.g. another operation runs on the Box, or a key reused for another request
 	ErrIncompatible    = errors.New("incompatible version")
 	// ErrPrecondition: the Box changed since the revision the call was
-	// conditioned on (PatchOptions.IfRevision). It also matches ErrConflict.
+	// conditioned on (IfRevision). It also matches ErrConflict.
 	ErrPrecondition = errors.New("precondition failed")
 )
 

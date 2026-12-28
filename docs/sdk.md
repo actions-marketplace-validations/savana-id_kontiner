@@ -83,6 +83,7 @@ res, err = c.PatchWorkload(ctx, "shop", "web", map[string]any{
 - **Replicas restart nothing**: it only adds or stops instances. The same goes for `scaling`, `rollout`, and `progressDeadline`.
 - **No change** (`Changed == false`): no new revision and nothing restarts.
 - **Concurrent changes.** `IfRevision` makes the change fail (`ErrPrecondition`) if the Box has moved to another revision. `SetEnv` and `UnsetEnv` use it automatically so variables changed by someone else are not overwritten; retry the call if it fails.
+- **A plugin's agent** cannot be changed (`ErrInvalid`). `GetWorkload` names its plugin in `Workload.Plugin`.
 - The patch result is validated like a manifest (`ErrInvalid` with `Problems`). A deployer can only change Boxes it is allowed to; system Boxes only by an operator.
 - The API: `PATCH /api/v1/boxes/{box}/workloads/{workload}` with a JSON merge patch body, and the optional headers `If-Match: REVISION` and `Idempotency-Key`.
 
@@ -97,6 +98,7 @@ op, err := c.AbortOperation(ctx, res.OperationID, "wrong image")
 ```
 
 - **Each is an operation.** Follow `res.OperationID` with `WaitOperation`, as after `Apply`. A rollback and a restart record a new Box revision.
+- **`Rollback` with `ActionOptions.IfRevision`** is made only if the Box is still at that revision. Otherwise it fails with `ErrPrecondition`, and nothing changes. A master too old for it refuses the rollback with `ErrIncompatible`; it never rolls back without the condition. In the API it is the body field `ifRevision`.
 - **`DeleteInstance`** replaces the instance like a rolling update: the new one is ready before the old one stops (an instance with volumes stops first). For a CronJob run it only stops the run, and a finished run is removed from the CronJob's history. `OperationID` is empty when no new operation started: for a CronJob run, and when an operation already running for the Box does the replacement.
 - **`AbortOperation`** fails with `ErrConflict` once the operation has ended, and for a Box delete, which cannot be aborted. A deployer may only abort its own applies.
 - **Retries** are safe: like `Apply`, each call sends an idempotency key, random unless `ActionOptions.IdempotencyKey` sets one.
@@ -190,7 +192,7 @@ API errors have the type `*sdk.APIError` (`Status`, `Code`, `Message`, `Problems
 | `ErrForbidden` | `forbidden` (403) | a deployer calls `ListNodes`, or a Box outside its permissions |
 | `ErrNotFound` | `not_found` (404) | the Box, workload, or operation does not exist |
 | `ErrConflict` | `conflict` (409) | another operation is running on the Box, or a key was reused for a different request |
-| `ErrPrecondition` | `conflict` (412) | the Box changed since `PatchOptions.IfRevision`; also matches `ErrConflict` |
+| `ErrPrecondition` | `conflict` (412) | the Box changed since `IfRevision` of `PatchOptions`, or of `ActionOptions` for a rollback; also matches `ErrConflict` |
 | `ErrIncompatible` | `incompatible_version` (409) | incompatible version |
 
 Failures to reach the API have the type `*sdk.TransportError`, returned once the retries run out.

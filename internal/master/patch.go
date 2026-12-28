@@ -14,6 +14,26 @@ import (
 // desired one (someone else changed the Box in between).
 var ErrStaleRevision = errors.New("the Box has changed since that revision")
 
+func staleRevision(rec BoxRecord, ifRevision int64) error {
+	return fmt.Errorf("%w: it is at revision %d, not %d", ErrStaleRevision, rec.Revision, ifRevision)
+}
+
+// checkRevision refuses a change of rec that is only for ifRevision (0: any),
+// before an operation is started for it. recordApply checks again, when nothing
+// else can change the Box. A retry of the request that recorded rec passes: it
+// gets its operation back.
+func (m *Master) checkRevision(rec BoxRecord, ifRevision int64, idempotencyKey, caller string) error {
+	if ifRevision == 0 || rec.Revision == ifRevision {
+		return nil
+	}
+	if idempotencyKey != "" && rec.Operation != "" {
+		if op, err := m.Operations.Get(rec.Operation); err == nil && op.IdempotencyKey == idempotencyKey && op.Caller == caller {
+			return nil
+		}
+	}
+	return staleRevision(rec, ifRevision)
+}
+
 // ErrInvalidPatch: the patch is not a JSON object, or leaves a spec that
 // does not decode.
 var ErrInvalidPatch = errors.New("invalid workload patch")
@@ -34,9 +54,10 @@ func (m *Master) patchWorkload(box, workload string, patch []byte, ifRevision in
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	if ifRevision != 0 && rec.Revision != ifRevision {
-		return ApplyResult{}, fmt.Errorf("%w: it is at revision %d, not %d", ErrStaleRevision, rec.Revision, ifRevision)
+	if err := m.checkRevision(rec, ifRevision, idempotencyKey, caller); err != nil {
+		return ApplyResult{}, err
 	}
+	from.ifRevision = ifRevision
 	// Work on a copy: rec is the recorded state.
 	var b manifest.Bundle
 	raw, _ := json.Marshal(rec.Bundle)

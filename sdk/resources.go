@@ -214,6 +214,9 @@ type Workload struct {
 	Requests  Resources
 	Limits    Resources
 	Instances []Instance
+	// Plugin is the plugin whose agent this is, or "". The master manages an
+	// agent and refuses changes of it.
+	Plugin string
 }
 
 // Instance is one copy of a workload, or one run of a CronJob. A finished
@@ -244,7 +247,11 @@ type Instance struct {
 type boxWire struct {
 	Box
 	Bundle struct {
-		Members   []BoxMember `json:"members"`
+		Members []BoxMember `json:"members"`
+		Agents  []struct {
+			Plugin   string `json:"plugin"`
+			Workload string `json:"workload"`
+		} `json:"agents"`
 		Workloads []struct {
 			Name string `json:"name"`
 			Spec struct {
@@ -279,6 +286,11 @@ func (c *Client) GetBox(ctx context.Context, name string) (*Box, error) {
 			Requests: wl.Spec.Resources.Requests.resources(), Limits: wl.Spec.Resources.Limits.resources()}
 		for _, v := range wl.Spec.Volumes {
 			x.Volumes = append(x.Volumes, v.Name)
+		}
+		for _, a := range w.Bundle.Agents {
+			if a.Workload == wl.Name {
+				x.Plugin = a.Plugin
+			}
 		}
 		for _, in := range b.Instances {
 			if in.Workload == wl.Name {

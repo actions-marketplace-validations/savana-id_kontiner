@@ -185,6 +185,10 @@ func (s *Server) getBox(w http.ResponseWriter, r *http.Request, id Identity) {
 // RollbackRequest names the revision to return to (0: the last successful).
 type RollbackRequest struct {
 	ToRevision int64 `json:"toRevision"`
+	// IfRevision, when not 0, refuses the rollback (412) unless it is the
+	// Box's desired revision. It is in the body and not in If-Match because a
+	// master that does not know it refuses the field, and would ignore the header.
+	IfRevision int64 `json:"ifRevision,omitempty"`
 }
 
 func (s *Server) rollback(w http.ResponseWriter, r *http.Request, id Identity) {
@@ -196,10 +200,17 @@ func (s *Server) rollback(w http.ResponseWriter, r *http.Request, id Identity) {
 	if !decode(w, r, &req) {
 		return
 	}
-	res, err := s.M.RollbackBox(r.PathValue("name"), req.ToRevision, r.Header.Get("Idempotency-Key"), id.Caller())
+	if req.IfRevision < 0 {
+		writeErr(w, http.StatusBadRequest, CodeInvalid, "ifRevision must be a Box revision number")
+		return
+	}
+	res, err := s.M.RollbackBox(r.PathValue("name"), req.ToRevision, req.IfRevision, r.Header.Get("Idempotency-Key"), id.Caller())
 	switch {
 	case errors.Is(err, manifest.ErrInvalid):
 		invalidManifest(w, err) // e.g. a Config it uses is gone
+		return
+	case errors.Is(err, master.ErrStaleRevision):
+		writeErr(w, http.StatusPreconditionFailed, CodeConflict, err.Error())
 		return
 	case errors.Is(err, master.ErrNoRollbackTarget):
 		writeErr(w, http.StatusConflict, CodeConflict, err.Error())

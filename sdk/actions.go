@@ -3,9 +3,11 @@ package sdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -16,6 +18,12 @@ type ActionOptions struct {
 	// Empty: a random key, reused for the retries of this call. Reusing a
 	// key for a different request fails with ErrConflict.
 	IdempotencyKey string
+	// IfRevision, when not 0, makes a Rollback only if the Box's desired
+	// revision is still this one; otherwise it fails with ErrPrecondition
+	// and changes nothing. A master too old for it refuses the rollback, and
+	// the error is ErrIncompatible. The other actions do not have it: they
+	// fail when it is set.
+	IfRevision int64
 }
 
 // Rollback returns a Box to an earlier revision: toRevision, or with 0 the
@@ -25,11 +33,19 @@ type ActionOptions struct {
 func (c *Client) Rollback(ctx context.Context, box string, toRevision int64, o ActionOptions) (*Result, error) {
 	body, err := json.Marshal(struct {
 		ToRevision int64 `json:"toRevision"`
-	}{toRevision})
+		IfRevision int64 `json:"ifRevision,omitempty"`
+	}{toRevision, o.IfRevision})
 	if err != nil {
 		return nil, err
 	}
-	return c.action(ctx, http.MethodPost, "/boxes/"+url.PathEscape(box)+"/rollback", body, o)
+	conditional := o.IfRevision != 0
+	o.IfRevision = 0 // it is in the body
+	r, err := c.action(ctx, http.MethodPost, "/boxes/"+url.PathEscape(box)+"/rollback", body, o)
+	var e *APIError
+	if conditional && errors.As(err, &e) && e.Code == "invalid" && strings.Contains(e.Message, `unknown field "ifRevision"`) {
+		return nil, fmt.Errorf("%w: this master cannot roll back only if the revision is still the same; upgrade it", ErrIncompatible)
+	}
+	return r, err
 }
 
 // RestartWorkload replaces every instance of a workload with a rolling
@@ -58,6 +74,9 @@ func (c *Client) DeleteBox(ctx context.Context, box string, o ActionOptions) (*R
 
 // action sends a mutation that answers with an operation's result.
 func (c *Client) action(ctx context.Context, method, path string, body []byte, o ActionOptions) (*Result, error) {
+	if o.IfRevision != 0 {
+		return nil, errors.New("sdk: IfRevision is only for Rollback")
+	}
 	key := o.IdempotencyKey
 	if key == "" {
 		key = NewIdempotencyKey()
