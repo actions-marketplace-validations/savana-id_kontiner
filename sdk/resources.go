@@ -211,13 +211,28 @@ type Workload struct {
 	// Requests is what each replica reserves, and Limits the most that it
 	// may use; 0 when none is set. Without a CPU limit there is no cap.
 	// Without a memory limit, the request is the cap.
-	Requests  Resources
-	Limits    Resources
-	Instances []Instance
+	Requests Resources
+	Limits   Resources
+	// PIDs is the most processes that each replica may have; 0 when no
+	// limit is set, and then it is 4096.
+	PIDs int64
+	// ScalingMode is ScalingManual, ScalingHorizontal, or
+	// ScalingVerticalRecommend. A workload that sets none has the one that
+	// Kontiner uses for it. It is "" when the master does not say.
+	ScalingMode string
+	Instances   []Instance
 	// Plugin is the plugin whose agent this is, or "". The master manages an
 	// agent and refuses changes of it.
 	Plugin string
 }
+
+// The values of Workload.ScalingMode. Only horizontal changes the replicas,
+// by the CPU use relative to the CPU request.
+const (
+	ScalingManual            = "manual"
+	ScalingHorizontal        = "horizontal"
+	ScalingVerticalRecommend = "verticalRecommend"
+)
 
 // Instance is one copy of a workload, or one run of a CronJob. A finished
 // CronJob run shows its outcome as its Phase (Succeeded or Failed).
@@ -260,14 +275,37 @@ type boxWire struct {
 				Env       []EnvVar `json:"env"`
 				Resources struct {
 					Requests resourceList `json:"requests"`
-					Limits   resourceList `json:"limits"`
+					Limits   struct {
+						resourceList
+						PIDs int64 `json:"pids"`
+					} `json:"limits"`
 				} `json:"resources"`
+				Scaling *scaling `json:"scaling"`
 				Volumes []struct {
 					Name string `json:"name"`
 				} `json:"volumes"`
 			} `json:"spec"`
 		} `json:"workloads"`
 	} `json:"bundle"`
+}
+
+type scaling struct {
+	Mode                 string  `json:"mode"`
+	MinReplicas          int     `json:"minReplicas"`
+	MaxReplicas          int     `json:"maxReplicas"`
+	TargetCPUUtilization float64 `json:"targetCPUUtilization"`
+}
+
+// mode is the mode in effect, as WorkloadSpec.Autoscale of the master
+// decides it. With nothing set, a workload scales if it can.
+func (s scaling) mode(can bool) string {
+	switch {
+	case s.Mode != "":
+		return s.Mode
+	case s != scaling{} || can:
+		return ScalingHorizontal
+	}
+	return ScalingManual
 }
 
 // GetBox returns a Box. A Box that was never applied is ErrNotFound.
@@ -283,7 +321,10 @@ func (c *Client) GetBox(ctx context.Context, name string) (*Box, error) {
 	}
 	for _, wl := range w.Bundle.Workloads {
 		x := Workload{Box: b.Name, Name: wl.Name, Image: wl.Spec.Image, Replicas: wl.Spec.Replicas, Env: wl.Spec.Env,
-			Requests: wl.Spec.Resources.Requests.resources(), Limits: wl.Spec.Resources.Limits.resources()}
+			Requests: wl.Spec.Resources.Requests.resources(), Limits: wl.Spec.Resources.Limits.resources(), PIDs: wl.Spec.Resources.Limits.PIDs}
+		if s := wl.Spec.Scaling; s != nil {
+			x.ScalingMode = s.mode(len(wl.Spec.Volumes) == 0 && wl.Spec.Resources.Requests.CPU != "" && wl.Spec.Replicas > 0)
+		}
 		for _, v := range wl.Spec.Volumes {
 			x.Volumes = append(x.Volumes, v.Name)
 		}
