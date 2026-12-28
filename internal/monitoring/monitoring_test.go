@@ -2,6 +2,8 @@ package monitoring
 
 import (
 	"bytes"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,6 +118,41 @@ func TestManifestGrafanaIngress(t *testing.T) {
 	} {
 		if _, err := Manifest(o); err == nil {
 			t.Errorf("accepted %+v", o)
+		}
+	}
+}
+
+// Sharing Prometheus changes its Service only: no instance restarts, and
+// nothing else of the Box opens up.
+func TestSharePrometheus(t *testing.T) {
+	bundle := func(client string) *manifest.Bundle {
+		t.Helper()
+		raw, err := Manifest(Options{GrafanaPassword: "pw", PrometheusClient: client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := manifest.Parse(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	private, shared := bundle(""), bundle("portal")
+	if got := PrometheusClients(*private); len(got) != 0 {
+		t.Errorf("shared by default with %v", got)
+	}
+	if got := PrometheusClients(*shared); !slices.Equal(got, []string{"portal"}) {
+		t.Errorf("shared with %v", got)
+	}
+	if !reflect.DeepEqual(private.Workloads, shared.Workloads) {
+		t.Error("sharing changes a workload")
+	}
+	for _, s := range shared.Services {
+		if s.Name == PrometheusService && s.Spec.Type != "" && s.Spec.Type != "ClusterIP" {
+			t.Errorf("Prometheus has type %s", s.Spec.Type)
+		}
+		if s.Name != PrometheusService && len(s.Spec.ShareWith) != 0 {
+			t.Errorf("%s is shared too", s.Name)
 		}
 	}
 }
