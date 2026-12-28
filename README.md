@@ -458,7 +458,7 @@ gh attestation verify kt-linux-amd64 --repo savana-id/kontiner   # build provena
 
 A checksum only proves the download is intact. The artifact's origin is proven by GitHub's build provenance attestation, which you can verify with `gh attestation verify`.
 
-Every merge to `main` that changes code becomes a release once CI passes (`.github/workflows/auto-release.yml`): the patch version goes up (`v0.1.0` → `v0.1.1`). The pull request label `release:minor` bumps the minor version, `release:skip` creates no release, and merges that only change documentation (`docs/`, `*.md`) are not released. A `vX.Y.Z` tag pushed by hand is released too (`.github/workflows/release.yml`). The action's `v1` tag is only moved deliberately (`promote-action.yml`). Artifacts are built with `scripts/dist.sh`, and `scripts/test-install.sh` tests the installer offline.
+Every merge to `main` that changes code is released once CI passes (`.github/workflows/auto-release.yml`): the patch version goes up (`v0.1.0` → `v0.1.1`). Merges shortly after each other can share one release. The pull request label `release:minor` bumps the minor version, `release:skip` creates no release, and merges that only change documentation (`docs/`, `*.md`) are not released. A `vX.Y.Z` tag pushed by hand is released too (`.github/workflows/release.yml`). The action's `v1` tag is only moved deliberately (`promote-action.yml`). Artifacts are built with `scripts/dist.sh`, and `scripts/test-install.sh` tests the installer offline.
 
 ## Deploy from GitHub Actions
 

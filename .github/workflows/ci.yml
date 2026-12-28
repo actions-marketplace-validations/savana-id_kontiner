@@ -36,6 +36,8 @@ jobs:
           go test -c -o "$RUNNER_TEMP/volume.test" ./internal/volume
           sudo KONTINER_QUOTA_DIR="$RUNNER_TEMP/quota" "$RUNNER_TEMP/volume.test" -test.v -test.run TestBtrfsUsageSmoke | tee "$RUNNER_TEMP/quota.log"
           grep -q '^--- PASS: TestBtrfsUsageSmoke' "$RUNNER_TEMP/quota.log" # skipped is not passed
+      - name: Choice of the commit to release
+        run: scripts/test-pick-release.sh
       - name: install.sh (offline against locally built artifacts)
         run: |
           scripts/test-install.sh sh
