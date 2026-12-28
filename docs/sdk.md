@@ -32,6 +32,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `ListServices(ctx)` | `GET /api/v1/services` | operator, deployer (its Boxes) |
 | `ListIngresses(ctx)` | `GET /api/v1/ingresses` | operator, deployer (its Boxes) |
 | `ListVolumes(ctx)` | `GET /api/v1/volumes` | operator, deployer (declared by its Boxes) |
+| `CreateVolume(ctx, name, node)` | `POST /api/v1/volumes` | operator |
 | `Logs(ctx, LogOptions)` | `GET /api/v1/logs` | operator, deployer (its Boxes) |
 | `ListConfigs(ctx)`, `GetConfig(ctx, box, name)` | `GET /api/v1/configs`, `GET /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
 | `SetConfig(ctx, box, name, data)`, `DeleteConfig(ctx, box, name)` | `PUT`, `DELETE /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
@@ -239,6 +240,8 @@ code, err := s.Wait()
 `Node.Usage` has the CPU and memory that the whole host uses, its capacity, and the size of its data disk, as of `LastHeartbeat`. Check `Node.Ready` before showing it as current. It is `nil` from an older worker or master.
 
 `Volume.Usage` has what a volume uses and its own limit, where the worker's Btrfs has quotas on ([Volumes](deploy-box.md#1-volumes)). It is `nil` when that is not known. `Unlimited` says that the volume has no limit of its own; the free space of its node still ends it, which is `Node.FreeDiskBytes`.
+
+`CreateVolume` asks a node to create an empty volume, before a Box uses it. It returns at once: `ListVolumes` shows `Creating` until the node has reported it. The master does not look at whether the node is up or has room, and a volume has no size ([Volumes](deploy-box.md#1-volumes)).
 
 The master's optional public listener serves only `ListBoxes` and `ListNodes` of these.
 
