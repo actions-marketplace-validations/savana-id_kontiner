@@ -34,6 +34,8 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `Logs(ctx, LogOptions)` | `GET /api/v1/logs` | operator, deployer (its Boxes) |
 | `ListConfigs(ctx)`, `GetConfig(ctx, box, name)` | `GET /api/v1/configs`, `GET /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
 | `SetConfig(ctx, box, name, data)`, `DeleteConfig(ctx, box, name)` | `PUT`, `DELETE /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
+| `Exec(ctx, instance, command, ExecOptions)` | `POST /api/v1/exec` | operator |
+| `StartSession(ctx, instance, command, SessionOptions)` | `POST /api/v1/exec/session` | operator |
 | `ListNodes(ctx)` | `GET /api/v1/nodes` | operator |
 
 ## Connecting
@@ -175,6 +177,25 @@ for _, e := range l.Errors { log.Printf("%s on %s: %s", e.Instance, e.Node, e.Me
 - **Which lines:** the newest `Limit` lines of each instance (default 100, at most 1000), and with `Since` only those newer than that.
 - **Check `Errors`.** An instance whose node is down is listed there, and the call still succeeds with the other instances' lines.
 - **Recent logs only.** They come from the workers, for instances the cluster still lists. Older history is in Loki ([Observability](observability.md)). There is no streaming call: to follow a log, call `Logs` again with a short `Since`, and skip the lines you have.
+
+## Running commands
+
+```go
+r, err := c.Exec(ctx, "shop-web-1a2b3c4d", []string{"ls", "/data"}, sdk.ExecOptions{})
+if err == nil { fmt.Printf("exit %d\n%s%s", r.ExitCode, r.Stdout, r.Stderr) }
+
+s, err := c.StartSession(ctx, "shop-web-1a2b3c4d", []string{"sh"}, sdk.SessionOptions{
+	Stdin: true, TTY: true, Cols: 80, Rows: 24, Term: "xterm-256color", Stdout: os.Stdout})
+if err != nil { ... }
+defer s.Close()
+go io.Copy(s, os.Stdin)
+code, err := s.Wait()
+```
+
+- **Operators only**, because a command can read the instance's environment and Secrets. Think twice before you offer it to your own users. The master logs who, where, and the program, but not the arguments.
+- **`Exec`** has no input and returns when the command ends, at most 320 KiB of each output. It stops the command at `Timeout`. It is never sent twice, so after a `TransportError` check whether the command ran. The end of `ctx` does not stop it.
+- **`StartSession`** streams. `Close`, or the end of `ctx`, stops the command. A session without input or output for 30 minutes ends, and a master has at most 64 at once.
+- **An error of `Wait`** means that the command could not run or the connection broke. A command that failed has only an exit code.
 
 `Node.Usage` has the CPU and memory that the whole host uses, its capacity, and the size of its data disk, as of `LastHeartbeat`. Check `Node.Ready` before showing it as current. It is `nil` from an older worker or master.
 

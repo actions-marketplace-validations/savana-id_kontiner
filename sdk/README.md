@@ -1,6 +1,6 @@
 # sdk — Go client
 
-Public Go client for the Kontiner API (v1). Apply Box manifests, read Boxes, workloads, instances, and CronJobs, list Services, Ingresses, volumes, and nodes, read logs, roll back, restart, delete instances and Boxes, and get, wait for, or abort operations. This is the only importable (non-`internal`) package; keep its API stable.
+Public Go client for the Kontiner API (v1). Apply Box manifests, read Boxes, workloads, instances, and CronJobs, list Services, Ingresses, volumes, and nodes, read logs, edit Configs, run commands in instances, roll back, restart, delete instances and Boxes, and get, wait for, or abort operations. This is the only importable (non-`internal`) package; keep its API stable.
 
 ```go
 c, err := sdk.New(sdk.Config{Server: "https://203.0.113.10:6443", CACertPEM: ca, CertPEM: cert, KeyPEM: key})
@@ -20,6 +20,8 @@ Full guide: [`docs/sdk.md`](../docs/sdk.md).
 - `actions.go` — rollback, restart, delete, abort, and the instance and CronJob lists
 - `lists.go` — lists of Boxes, workloads, Services, Ingresses, and volumes
 - `logs.go` — recent logs
+- `configs.go` — Config calls
+- `exec.go` — commands and interactive sessions in an instance
 - `usage.go` — CPU and memory of an instance
 - `quantity.go` — reads CPU and memory quantities
 - `revisions.go` — a Box's revision history
