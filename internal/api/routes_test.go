@@ -62,6 +62,8 @@ var routeRoles = map[string]string{
 	"POST /api/v1/apply":                                     "operator deployer",
 	"GET /api/v1/boxes":                                      "operator deployer",
 	"GET /api/v1/boxes/{name}":                               "operator deployer",
+	"GET /api/v1/boxes/{name}/revisions":                     "operator deployer",
+	"GET /api/v1/boxes/{name}/revisions/{revision}":          "operator deployer",
 	"POST /api/v1/boxes/{name}/rollback":                     "operator deployer",
 	"PATCH /api/v1/boxes/{name}/workloads/{workload}":        "operator deployer",
 	"POST /api/v1/boxes/{name}/workloads/{workload}/restart": "operator deployer",

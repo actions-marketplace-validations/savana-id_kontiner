@@ -18,6 +18,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `GetOperation(ctx, id)` | `GET /api/v1/operations/{id}` | operator, deployer |
 | `GetBox(ctx, name)`, `GetWorkload(ctx, box, workload)` | `GET /api/v1/boxes/{name}` | operator, deployer |
 | `PatchWorkload`, `SetEnv`, `UnsetEnv`, `SetImage`, `Scale` | `PATCH /api/v1/boxes/{name}/workloads/{workload}` | operator, deployer |
+| `ListRevisions(ctx, box, RevisionOptions)`, `GetRevision(ctx, box, revision)` | `GET /api/v1/boxes/{name}/revisions`, `.../revisions/{revision}` | operator, deployer (its Boxes) |
 | `Rollback(ctx, box, toRevision, ActionOptions)` | `POST /api/v1/boxes/{name}/rollback` | operator, deployer |
 | `RestartWorkload(ctx, box, workload, ActionOptions)` | `POST /api/v1/boxes/{name}/workloads/{workload}/restart` | operator, deployer |
 | `DeleteInstance(ctx, id, ActionOptions)` | `DELETE /api/v1/instances/{id}` | operator, deployer |
@@ -113,6 +114,19 @@ for _, r := range cjs[0].Runs {
 - An `Instance` of a finished CronJob run shows the run's outcome as its `Phase`: `Succeeded` or `Failed`.
 - `Instance.Reason` (why an instance failed, from `GetBox` and `GetWorkload`), `Instance.IP`, `Instance.Box`, and `Instance.CreatedAt` (from `ListInstances`) are filled when the API reports them.
 - A deployer only sees the Boxes it may use.
+
+## Revision history
+
+```go
+page, err := c.ListRevisions(ctx, "shop", sdk.RevisionOptions{}) // the newest 50
+for page != nil && page.Next != 0 {
+	page, err = c.ListRevisions(ctx, "shop", sdk.RevisionOptions{Before: page.Next})
+}
+```
+
+- Each `Revision` has its time, who made it (`Caller`), how (`Action`), the result of its rollout (`Phase`, `Reason`), and what differs from the revision before (`Changes`).
+- `Changes` gives names only. Values are left out, because environment variables and files can hold anything; the image and the number of replicas are the exception.
+- `Action` is empty for revisions recorded before Kontiner kept it.
 
 ## Lists
 

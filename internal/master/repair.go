@@ -141,7 +141,7 @@ func (m *Master) repairBox(box string, failed []Assignment) error {
 	b := rec.Bundle
 	// keepScaled false: the stored bundle already holds the replica counts
 	// in effect, so the repair records no new revision.
-	_, err = m.applyBox(&b, key, RepairCaller, false)
+	_, err = m.applyBox(&b, key, RepairCaller, false, origin{action: ActionChange})
 	if errors.Is(err, operation.ErrTargetBusy) {
 		return nil // an operation started meanwhile; it converges the Box
 	}

@@ -16,7 +16,7 @@ import (
 // sets the workload's restartedAt to now, as a new revision.
 func (m *Master) RestartWorkload(box, workload string, now time.Time, idempotencyKey, caller string) (ApplyResult, error) {
 	patch, _ := json.Marshal(map[string]string{"restartedAt": now.UTC().Format(time.RFC3339Nano)})
-	return m.PatchWorkload(box, workload, patch, 0, idempotencyKey, caller)
+	return m.patchWorkload(box, workload, patch, 0, idempotencyKey, caller, origin{action: ActionRestart})
 }
 
 // keepRestarts carries a workload's restartedAt over to an apply that does
@@ -87,7 +87,7 @@ func (m *Master) ReplaceInstance(id, idempotencyKey, caller string) (ApplyResult
 			return ApplyResult{}, err
 		}
 		b := rec.Bundle
-		res, err := m.applyBox(&b, idempotencyKey, caller, false)
+		res, err := m.applyBox(&b, idempotencyKey, caller, false, origin{action: ActionChange})
 		if errors.Is(err, operation.ErrTargetBusy) {
 			// The operation in progress converges the Box, this instance
 			// included.

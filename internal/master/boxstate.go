@@ -265,7 +265,7 @@ func (m *Master) RollbackBox(box string, toRevision int64, idempotencyKey, calle
 		return ApplyResult{}, err
 	}
 	b := target.Bundle
-	return m.ApplyBox(&b, idempotencyKey, caller)
+	return m.applyBox(&b, idempotencyKey, caller, true, origin{action: ActionRollback, from: toRevision})
 }
 
 // opEvents turns one operation into events: created, each progress

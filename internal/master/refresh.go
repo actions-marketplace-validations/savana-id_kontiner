@@ -136,7 +136,7 @@ func (m *Master) RefreshBox(box, caller string) (Refresh, error) {
 	} else if sum == rec.Digest {
 		return Refresh{}, m.clearRefresh(box)
 	}
-	res, err := m.applyBox(&rec.Bundle, "", caller, false)
+	res, err := m.applyBox(&rec.Bundle, "", caller, false, origin{action: ActionChange})
 	if errors.Is(err, operation.ErrTargetBusy) {
 		if _, err := m.KV.Put(refreshPrefix+box, []byte(caller), 0); err != nil && !errors.Is(err, store.ErrConflict) {
 			return Refresh{}, err
