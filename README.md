@@ -345,6 +345,7 @@ also scrape your own metrics endpoints, such as a shared OpenTelemetry Collector
 ```sh
 kt setup monitoring
 kt setup monitoring --scrape otel=metrics.otel:8889   # NAME=HOST:PORT[/PATH]; repeatable
+kt setup monitoring --share-prometheus portal         # lets the instances of one other Box reach Prometheus
 ```
 
 To serve an application by hostname over HTTPS, install Traefik once, then add
