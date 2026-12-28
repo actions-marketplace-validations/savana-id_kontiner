@@ -42,6 +42,9 @@ const DefaultGrafanaTLSRef = "grafana-tls"
 // GrafanaIngress is the name of the Ingress that publishes Grafana.
 const GrafanaIngress = "grafana"
 
+// PrometheusService is the name of the Service of Prometheus.
+const PrometheusService = "prometheus"
+
 // Box is the name of the monitoring Box; the master looks for its Loki.
 const Box = master.MonitoringBox
 
@@ -65,6 +68,9 @@ type Options struct {
 	Key       string
 	// Scrapes are extra Prometheus jobs, such as an OpenTelemetry Collector.
 	Scrapes []Scrape
+	// PrometheusClient is the one other Box that may reach Prometheus, such
+	// as the Box of Kontiner Portal. Empty keeps Prometheus inside this Box.
+	PrometheusClient string
 }
 
 type doc struct {
@@ -99,6 +105,18 @@ func Manifest(o Options) ([]byte, error) {
 			return nil, fmt.Errorf("monitoring: Grafana TLS Secret %q is not a valid name", o.GrafanaTLSRef)
 		}
 	}
+	// Prometheus has no login and knows every Box, so it is never shared with
+	// all of them.
+	var clients []string
+	if o.PrometheusClient != "" {
+		if !manifest.ValidName(o.PrometheusClient) {
+			return nil, fmt.Errorf("monitoring: cannot share Prometheus with %q: give the name of one Box", o.PrometheusClient)
+		}
+		if o.PrometheusClient == Box {
+			return nil, fmt.Errorf("monitoring: the %s Box already reaches its own Prometheus", Box)
+		}
+		clients = []string{o.PrometheusClient}
+	}
 	prom, err := prometheusConfig(o)
 	if err != nil {
 		return nil, err
@@ -110,7 +128,7 @@ func Manifest(o Options) ([]byte, error) {
 	members := []manifest.Member{
 		{Kind: "Volume", Name: "loki-data"}, {Kind: "Volume", Name: "prometheus-data"}, {Kind: "Volume", Name: "grafana-data"},
 		{Kind: "Workload", Name: "loki"}, {Kind: "Workload", Name: "prometheus"}, {Kind: "Workload", Name: "grafana"},
-		{Kind: "Service", Name: master.LokiService}, {Kind: "Service", Name: "prometheus"}, {Kind: "Service", Name: "grafana"},
+		{Kind: "Service", Name: master.LokiService}, {Kind: "Service", Name: PrometheusService}, {Kind: "Service", Name: "grafana"},
 	}
 	res := func(cpu, mem, cpuMax, memMax string) manifest.Resources {
 		return manifest.Resources{Requests: manifest.ResourceList{CPU: cpu, Memory: mem},
@@ -141,7 +159,8 @@ func Manifest(o Options) ([]byte, error) {
 		}),
 		newDoc("Service", master.LokiService, manifest.ServiceSpec{Workload: "loki", Protocol: "http", Port: 3100, TargetPort: 3100,
 			Type: manifest.ServiceTypeNodePort, NodePort: o.LokiPort}),
-		newDoc("Service", "prometheus", manifest.ServiceSpec{Workload: "prometheus", Protocol: "http", Port: 9090, TargetPort: 9090}),
+		newDoc("Service", PrometheusService, manifest.ServiceSpec{Workload: "prometheus", Protocol: "http", Port: 9090, TargetPort: 9090,
+			ShareWith: clients}),
 		newDoc("Service", "grafana", manifest.ServiceSpec{Workload: "grafana", Protocol: "http", Port: 3000, TargetPort: 3000,
 			Type: manifest.ServiceTypeNodePort, NodePort: o.GrafanaPort}),
 	}
@@ -169,6 +188,17 @@ func Manifest(o Options) ([]byte, error) {
 		return nil, fmt.Errorf("monitoring: generated manifest is invalid: %w", err)
 	}
 	return out.Bytes(), nil
+}
+
+// PrometheusClients returns the Boxes that a parsed monitoring Box shares
+// Prometheus with.
+func PrometheusClients(b manifest.Bundle) []string {
+	for _, s := range b.Services {
+		if s.Name == PrometheusService {
+			return s.Spec.ShareWith
+		}
+	}
+	return nil
 }
 
 // FileContent returns the content of the file at path in workload of a

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/savana-id/kontiner/internal/cluster"
 	"net"
 	"net/http/httptest"
@@ -589,6 +590,52 @@ func TestSetupMonitoring(t *testing.T) {
 	}
 	if code, _, stderr := run("setup", "monitoring", "--print", "--scrape", "kontiner=a:1"); code != deploy.ExitInvalid || !strings.Contains(stderr, "built-in") {
 		t.Errorf("reserved name: %d %s", code, stderr)
+	}
+
+	// Prometheus is private until it is shared with one Box, on every run
+	// until that is taken back, and never on a worker's address.
+	clients := func() string {
+		t.Helper()
+		p, err := e.m.NetworkPlan("w1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, np := range p.NodePorts {
+			if np.Service != "loki" && np.Service != "grafana" {
+				t.Errorf("%s is open on every worker at %d", np.Service, np.Port)
+			}
+		}
+		var out []string
+		for _, sh := range p.Shared {
+			out = append(out, fmt.Sprintf("%s:%d %v", sh.Name(), sh.Port, sh.Clients))
+		}
+		return strings.Join(out, ", ")
+	}
+	if got := clients(); got != "" {
+		t.Errorf("shared before anyone asked: %s", got)
+	}
+	const portal = "prometheus.monitoring:9090 [portal]"
+	if out := setup("--share-prometheus", "portal"); !strings.Contains(out, "recorded") || clients() != portal {
+		t.Errorf("--share-prometheus: %s, shared %q", out, clients())
+	}
+	for _, args := range [][]string{nil, {"--share-prometheus", "portal"}} {
+		if out := setup(args...); !strings.Contains(out, "no changes") || clients() != portal {
+			t.Errorf("re-run %v: %s, shared %q", args, out, clients())
+		}
+	}
+	if setup("--share-prometheus", "ops"); clients() != "prometheus.monitoring:9090 [ops]" {
+		t.Errorf("sharing with another Box: %q", clients())
+	}
+	if out := setup("--share-prometheus", ""); !strings.Contains(out, "recorded") || clients() != "" {
+		t.Errorf("--share-prometheus \"\": %s, shared %q", out, clients())
+	}
+	if out := setup(); !strings.Contains(out, "no changes") || clients() != "" {
+		t.Errorf("re-run after it was taken back: %s, shared %q", out, clients())
+	}
+	for _, box := range []string{"*", "monitoring", "portal,shop", "Portal"} {
+		if code, _, stderr := run("setup", "monitoring", "--print", "--share-prometheus", box); code != deploy.ExitInvalid || !strings.Contains(stderr, "Prometheus") {
+			t.Errorf("--share-prometheus %s: %d %s", box, code, stderr)
+		}
 	}
 }
 

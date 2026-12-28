@@ -24,6 +24,7 @@ import (
 	"github.com/savana-id/kontiner/internal/manifest"
 	"github.com/savana-id/kontiner/internal/master"
 	"github.com/savana-id/kontiner/internal/monitoring"
+	"github.com/savana-id/kontiner/internal/podnet"
 )
 
 // renewBefore: a monitoring identity closer to expiry than this is replaced.
@@ -49,20 +50,25 @@ func runSetupMonitoring(args []string, stdout, stderr io.Writer) int {
 	fs.Usage = func() {
 		fmt.Fprint(stderr, `Usage: kt setup monitoring [--master-url https://HOST:PORT] [--grafana-port 30300] [--loki-port 30310]
                           [--grafana-host HOST [--grafana-tls-ref SECRET]]
-                          [--scrape NAME=HOST:PORT[/PATH]]...
+                          [--scrape NAME=HOST:PORT[/PATH]]... [--share-prometheus BOX]
 
 Installs or upgrades the monitoring Box: Grafana Loki, Prometheus, and
 Grafana with the Kontiner datasources and dashboards. Workers then ship every
 instance's logs to Loki on their own. With --grafana-host, an Ingress also
 serves Grafana at https://HOST/ through Traefik (kt setup traefik). Safe to
-re-run: the Grafana password, Prometheus identity, Grafana host, and scrape
-jobs are kept, and an unchanged Box restarts nothing; --grafana-host ""
-removes the Ingress.
+re-run: the Grafana password, Prometheus identity, Grafana host, scrape jobs,
+and the Box that Prometheus is shared with are kept, and an unchanged Box
+restarts nothing; --grafana-host "" removes the Ingress.
 
 --scrape makes Prometheus also scrape a metrics endpoint over HTTP, for example
 --scrape otel=metrics.otel:8889 for a Service shared with the monitoring Box
 (shareWith: [monitoring]). Repeat it for more. The --scrape flags of a run
 replace all earlier ones; --scrape "" removes them.
+
+Only the monitoring Box reaches Prometheus. --share-prometheus BOX also lets the
+instances of one other Box, such as Kontiner Portal's, reach it at
+prometheus.monitoring:9090; --share-prometheus "" ends that. Prometheus has no
+login and holds the metrics of every Box, so name only a Box you trust with them.
 
 `)
 		fs.PrintDefaults()
@@ -84,6 +90,7 @@ replace all earlier ones; --scrape "" removes them.
 		}
 		return err
 	})
+	sharePrometheus := fs.String("share-prometheus", "", "the one other `BOX` whose instances may reach Prometheus (default: keep the current one; \"\" removes it)")
 	timeout := fs.Duration("timeout", 15*time.Minute, "stop waiting after this long (the rollout keeps going)")
 	printOnly := fs.Bool("print", false, "print the generated manifest instead of applying it")
 	o := connFlags(fs)
@@ -113,7 +120,7 @@ replace all earlier ones; --scrape "" removes them.
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	opts := monitoring.Options{GrafanaPort: *grafanaPort, LokiPort: *lokiPort, MasterURL: *masterURL,
-		GrafanaHost: *grafanaHost, GrafanaTLSRef: *grafanaTLSRef, Scrapes: scrapes}
+		GrafanaHost: *grafanaHost, GrafanaTLSRef: *grafanaTLSRef, Scrapes: scrapes, PrometheusClient: *sharePrometheus}
 	if opts.MasterURL == "" {
 		if loopback(r.Server) {
 			fmt.Fprintf(stderr, "note: the API server %s is a loopback address that instances cannot reach; Prometheus will not scrape the master (pass --master-url https://HOST:PORT with an address in the master certificate)\n", r.Server)
@@ -149,6 +156,14 @@ replace all earlier ones; --scrape "" removes them.
 		}
 		if len(other) > 0 {
 			fmt.Fprintf(stderr, "warning: scrape jobs edited into the Prometheus configuration by hand are not kept: %s\n", strings.Join(other, ", "))
+		}
+		if !set["share-prometheus"] {
+			switch clients := monitoring.PrometheusClients(b); {
+			case len(clients) == 1 && clients[0] != podnet.AllBoxes:
+				opts.PrometheusClient = clients[0]
+			case len(clients) > 0:
+				fmt.Fprintf(stderr, "warning: Prometheus was shared by hand with %s; that is not kept (use --share-prometheus BOX)\n", strings.Join(clients, ", "))
+			}
 		}
 		for _, in := range b.Ingresses {
 			if in.Name != monitoring.GrafanaIngress {
@@ -226,6 +241,9 @@ func printMonitoringAccess(ctx context.Context, c *client.Client, opts monitorin
 		fmt.Fprintln(stdout, "  (the password set at first install; a password changed in Grafana itself is not shown here)")
 	}
 	fmt.Fprintln(stdout, "\nWorkers now ship every instance's logs to Loki; dashboards are in the Kontiner folder.")
+	if opts.PrometheusClient != "" {
+		fmt.Fprintf(stdout, "Prometheus for the instances of box %s: http://%s.%s:9090\n", opts.PrometheusClient, monitoring.PrometheusService, monitoring.Box)
+	}
 	fmt.Fprintln(stdout, "Recent logs: kt logs NAME   (Box; also kt logs wk NAME, kt logs ins ID)")
 }
 
