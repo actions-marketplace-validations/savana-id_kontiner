@@ -56,6 +56,64 @@ func (c *Client) ConfigBindings(ctx context.Context, box string) ([]ConfigBindin
 	return reply.Items, err
 }
 
+// ConfigSummary is a Config of a Box, without its values.
+type ConfigSummary struct {
+	Box string `json:"box"`
+	BoxConfigMetadata
+}
+
+// ListConfigs returns the Configs of every Box, with their keys but not
+// their values.
+func (c *Client) ListConfigs(ctx context.Context) ([]ConfigSummary, error) {
+	return listOf[ConfigSummary](ctx, c, "configs")
+}
+
+// GetConfig returns a Config with its values.
+func (c *Client) GetConfig(ctx context.Context, box, name string) (*BoxConfig, error) {
+	var cfg BoxConfig
+	if err := c.do(ctx, http.MethodGet, configURL(box, name), nil, nil, &cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// ConfigChange is what SetConfig did.
+type ConfigChange struct {
+	Config BoxConfigMetadata `json:"config"`
+	// Workloads are those of the Box that use the Config.
+	Workloads []string `json:"workloads,omitempty"`
+	// Rollout is the operation that gives them the new contents; follow it
+	// with WaitOperation. It is nil when no workload uses the Config, and
+	// when Warning says that the rollout comes later.
+	Rollout *Result `json:"rollout,omitempty"`
+	Warning string  `json:"warning,omitempty"`
+}
+
+// SetConfig replaces every key of a Config, or makes it, and rolls out the
+// workloads using it. It is ErrConflict for a Config that a plugin syncs.
+func (c *Client) SetConfig(ctx context.Context, box, name string, data map[string]string) (*ConfigChange, error) {
+	body, err := json.Marshal(BoxConfigUpdate{Data: data})
+	if err != nil {
+		return nil, err
+	}
+	var ch ConfigChange
+	h := http.Header{"Content-Type": {"application/json"}}
+	if err := c.do(ctx, http.MethodPut, configURL(box, name), h, body, &ch); err != nil {
+		return nil, err
+	}
+	return &ch, nil
+}
+
+// DeleteConfig deletes a Config. It is ErrConflict while a workload uses it,
+// and no error when there is none.
+func (c *Client) DeleteConfig(ctx context.Context, box, name string) error {
+	return c.do(ctx, http.MethodDelete, configURL(box, name), nil, nil, nil)
+}
+
+func configURL(box, name string) string {
+	return "/api/v1/boxes/" + url.PathEscape(box) + "/configs/" + url.PathEscape(name)
+}
+
 // PutConfig replaces a Config; the workloads using it are rolled out.
 func (c *Client) PutConfig(ctx context.Context, box, name string, update BoxConfigUpdate) (BoxConfigMetadata, error) {
 	var reply struct {
@@ -66,6 +124,6 @@ func (c *Client) PutConfig(ctx context.Context, box, name string, update BoxConf
 		return reply.Config, err
 	}
 	h := http.Header{"Content-Type": {"application/json"}}
-	err = c.do(ctx, http.MethodPut, "/api/v1/boxes/"+url.PathEscape(box)+"/configs/"+url.PathEscape(name), h, body, &reply)
+	err = c.do(ctx, http.MethodPut, configURL(box, name), h, body, &reply)
 	return reply.Config, err
 }

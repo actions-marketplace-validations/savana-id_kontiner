@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -208,6 +209,7 @@ type Workload struct {
 	Replicas int
 	Env      []EnvVar
 	Volumes  []string // volume names mounted
+	Configs  []string // names of the Configs used, as files or environment
 	// Requests is what each replica reserves, and Limits the most that it
 	// may use; 0 when none is set. Without a CPU limit there is no cap.
 	// Without a memory limit, the request is the cap.
@@ -284,9 +286,15 @@ type boxWire struct {
 				Volumes []struct {
 					Name string `json:"name"`
 				} `json:"volumes"`
+				Configs       []configRef `json:"configs"`
+				ConfigEnvFrom []configRef `json:"configEnvFrom"`
 			} `json:"spec"`
 		} `json:"workloads"`
 	} `json:"bundle"`
+}
+
+type configRef struct {
+	Ref string `json:"ref"`
 }
 
 type scaling struct {
@@ -327,6 +335,11 @@ func (c *Client) GetBox(ctx context.Context, name string) (*Box, error) {
 		}
 		for _, v := range wl.Spec.Volumes {
 			x.Volumes = append(x.Volumes, v.Name)
+		}
+		for _, r := range slices.Concat(wl.Spec.Configs, wl.Spec.ConfigEnvFrom) {
+			if !slices.Contains(x.Configs, r.Ref) {
+				x.Configs = append(x.Configs, r.Ref)
+			}
 		}
 		for _, a := range w.Bundle.Agents {
 			if a.Workload == wl.Name {

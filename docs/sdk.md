@@ -32,6 +32,8 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `ListIngresses(ctx)` | `GET /api/v1/ingresses` | operator, deployer (its Boxes) |
 | `ListVolumes(ctx)` | `GET /api/v1/volumes` | operator, deployer (declared by its Boxes) |
 | `Logs(ctx, LogOptions)` | `GET /api/v1/logs` | operator, deployer (its Boxes) |
+| `ListConfigs(ctx)`, `GetConfig(ctx, box, name)` | `GET /api/v1/configs`, `GET /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
+| `SetConfig(ctx, box, name, data)`, `DeleteConfig(ctx, box, name)` | `PUT`, `DELETE /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
 | `ListNodes(ctx)` | `GET /api/v1/nodes` | operator |
 
 ## Connecting
@@ -119,6 +121,21 @@ for _, r := range cjs[0].Runs {
 - `Workload.Requests` and `Workload.Limits` are per replica, as numbers, and 0 when none is set. Without a CPU limit an instance may use every free core. Without a memory limit, its memory request is the cap.
 - `Workload.PIDs` is the most processes per replica, and 0 when none is set (then 4096). `Workload.ScalingMode` is the mode in effect, also for a workload that sets none, and `""` when the master does not say.
 - A deployer only sees the Boxes it may use.
+
+## Configs
+
+```go
+cfg, err := c.GetConfig(ctx, "shop", "settings")
+cfg.Data["LOG_LEVEL"] = "debug"
+ch, err := c.SetConfig(ctx, "shop", "settings", cfg.Data)
+if ch.Rollout != nil { ... } // follow ch.Rollout.OperationID with WaitOperation
+```
+
+- **`SetConfig` replaces every key.** The last writer wins: it does not notice a change made since `GetConfig`.
+- **It restarts the workloads that use the Config**, by the usual rollout. `Workload.Configs` names the Configs of a workload, so you can tell beforehand. When another operation runs on the Box, the Config is saved, `Rollout` is `nil`, and `Warning` says that the rollout comes later.
+- **`DeleteConfig`** fails with `ErrConflict` while a workload uses the Config.
+- **A Config synced by a plugin** has a `Source`. `SetConfig` refuses it with `ErrConflict`.
+- `ListConfigs` returns names and keys only. Secret values cannot be read at all.
 
 ## Revision history
 
