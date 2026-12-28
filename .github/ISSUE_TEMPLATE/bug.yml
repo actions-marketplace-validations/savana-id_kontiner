@@ -1,0 +1,39 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Do not report security problems here. Use **Report a vulnerability** in the Security tab.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the manifest if there is one. Remove secrets, tokens, and private host names.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `kt version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Linux distribution, kernel, and architecture
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: For example from `journalctl -u kontiner-master` or `journalctl -u kontiner-worker`
+      render: text

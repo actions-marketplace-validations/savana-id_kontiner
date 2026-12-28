@@ -4,13 +4,13 @@
 
 # Kontiner
 
-**Multi-tenant ready container orchestration for Linux.** Kontiner runs OCI
+**Container orchestration for Linux, with network isolation between apps by default.** Kontiner runs OCI
 containers on your own servers, from a single host to a small cluster, with one
 static binary (`kt`).
 
 [**Latest release**](https://github.com/savana-id/kontiner/releases/latest)
 
-- **Isolated tenants.** Each application lives in a *Box*. A Box is a network
+- **Isolated applications.** Each application lives in a *Box*. A Box is a network
   boundary: instances only reach instances of their own Box, and internal DNS
   only answers names inside it.
 - **Scoped access.** Operator, deployer, and monitoring roles with mTLS client
@@ -604,3 +604,10 @@ TEST_FLAGS=-v` to test a single package.
 `make test-install` and `make test-action` run local integration tests.
 `make dist TAG=v0.1.40` builds Linux amd64/arm64 binaries and `SHA256SUMS` in
 `dist/v0.1.40/`. `make clean` removes local binaries from `bin/`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to propose a change, the [roadmap](ROADMAP.md) for what
+comes next, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## License
+
+[Apache License 2.0](LICENSE)
