@@ -144,7 +144,14 @@ func (m *Master) Renew(presentedCertPEM, csrPEM []byte, now time.Time) (EnrollRe
 func (m *Master) ReportStatus(name string, rep cluster.Report) (cluster.Node, error) {
 	skew := version.CheckSkew(m.Version, rep.AgentVersion)
 	rep.Incompatible = skew != nil
-	n, err := m.Nodes.ApplyReport(name, rep)
+	report := func() (cluster.Node, error) { return m.Nodes.ApplyReport(name, rep) }
+	var n cluster.Node
+	var err error
+	if rep.Incompatible {
+		n, err = m.changeNode(report) // it cordons the node
+	} else {
+		n, err = report()
+	}
 	if err != nil {
 		return n, err
 	}
@@ -156,7 +163,7 @@ func (m *Master) ReportAgentVersion(name, agentVersion string) error {
 		return err
 	}
 	if err := version.CheckSkew(m.Version, agentVersion); err != nil {
-		if _, cerr := m.Nodes.Cordon(name); cerr != nil {
+		if _, cerr := m.CordonNode(name); cerr != nil {
 			return errors.Join(err, cerr)
 		}
 		return err

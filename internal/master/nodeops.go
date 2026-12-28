@@ -44,14 +44,28 @@ const BlockedByVolumes = "uses volumes on this node; move them first (volume mov
 // stateless instances on other nodes, then stops them here. Instances with
 // volumes stay (single writer, data is local) and are reported as blocked.
 func (m *Master) DrainNode(name, caller string) (DrainStatus, error) {
-	// A checked drain of another node must not miss this one: see setDrainAt.
-	m.sched.Lock()
-	_, err := m.Nodes.SetDrain(name, true)
-	m.sched.Unlock()
-	if err != nil {
+	if _, err := m.changeNode(func() (cluster.Node, error) { return m.Nodes.SetDrain(name, true) }); err != nil {
 		return DrainStatus{}, err
 	}
 	return m.startDrain(name, caller)
+}
+
+// changeNode makes a change of whether a node takes instances under the
+// placement lock: see setDrainAt.
+func (m *Master) changeNode(change func() (cluster.Node, error)) (cluster.Node, error) {
+	m.sched.Lock()
+	defer m.sched.Unlock()
+	return change()
+}
+
+// CordonNode keeps new instances off a node.
+func (m *Master) CordonNode(name string) (cluster.Node, error) {
+	return m.changeNode(func() (cluster.Node, error) { return m.Nodes.Cordon(name) })
+}
+
+// UncordonNode ends a cordon and a drain.
+func (m *Master) UncordonNode(name string) (cluster.Node, error) {
+	return m.changeNode(func() (cluster.Node, error) { return m.Nodes.Uncordon(name) })
 }
 
 func (m *Master) startDrain(name, caller string) (DrainStatus, error) {
@@ -117,7 +131,7 @@ func (m *Master) FenceNode(name string, now time.Time, caller string) (cluster.N
 	}
 	sort.Strings(instances)
 	sort.Strings(volumes)
-	n, err := m.Nodes.Fence(name, instances, volumes, now)
+	n, err := m.changeNode(func() (cluster.Node, error) { return m.Nodes.Fence(name, instances, volumes, now) })
 	if err != nil {
 		return n, err
 	}
@@ -131,7 +145,7 @@ func (m *Master) FenceNode(name string, now time.Time, caller string) (cluster.N
 // recorded at fencing (cluster.ErrInsufficientEvidence otherwise). The node
 // stays cordoned: uncordon it once it is known good.
 func (m *Master) UnfenceNode(name string, ev cluster.StopEvidence, caller string) (cluster.Node, error) {
-	n, err := m.Nodes.Unfence(name, ev)
+	n, err := m.changeNode(func() (cluster.Node, error) { return m.Nodes.Unfence(name, ev) })
 	if err != nil {
 		return n, err
 	}

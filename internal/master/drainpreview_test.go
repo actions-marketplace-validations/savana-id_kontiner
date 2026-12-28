@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/savana-id/kontiner/internal/cluster"
+	"github.com/savana-id/kontiner/internal/manifest"
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
 	"github.com/savana-id/kontiner/sdk"
@@ -462,4 +463,67 @@ func TestUncordonDuringADrain(t *testing.T) {
 		}
 	}
 	l.drainAndCompare("a", l.preview("a"))
+}
+
+// A change that arrives between the check of a drain and its start waits: the
+// drain that starts is the one that was checked.
+func TestNothingChangesBetweenTheCheckAndTheDrain(t *testing.T) {
+	apply := func(l *lab, doc string) error {
+		b, err := manifest.Parse(strings.NewReader(doc))
+		if err == nil {
+			_, err = l.m.ApplyBox(b, "", "ops/bob")
+		}
+		return err
+	}
+	for name, change := range map[string]func(*lab) error{
+		"new revision": func(l *lab) error { return apply(l, strings.Replace(app("shop", 2, 500, ""), "web:1", "web:2", 1)) },
+		"new Box":      func(l *lab) error { return apply(l, app("blog", 2, 500, "")) },
+		"delete":       func(l *lab) error { _, err := l.m.DeleteBox("shop", "", "ops/bob"); return err },
+		"cordon":       func(l *lab) error { _, err := l.m.CordonNode("b"); return err },
+		"uncordon":     func(l *lab) error { _, err := l.m.UncordonNode("c"); return err },
+		"plain drain":  func(l *lab) error { _, err := l.m.DrainNode("b", "ops/bob"); return err },
+		"fence":        func(l *lab) error { _, err := l.m.FenceNode("b", l.now, "ops/bob"); return err },
+		"an agent that is too old": func(l *lab) error {
+			l.m.Version = "v2.0.0"
+			_, err := l.m.ReportStatus("b", cluster.Report{AgentVersion: "v1.0.0", At: l.now})
+			if err == nil {
+				return errors.New("it is compatible")
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLab(t, node("a", 2000), node("b", 2000), node("c", 2000))
+			l.m.Nodes.Cordon("c")
+			l.run(app("shop", 2, 500, ""))
+			p := l.preview("a")
+			// What the check read: the current revisions and the nodes.
+			state := func() string {
+				boxes, _ := l.m.KV.List("boxes/")
+				nodes, _ := l.m.KV.List("nodes/")
+				return fmt.Sprint(boxes, nodes)
+			}
+			done := make(chan error, 1)
+			drainHook = func() {
+				before := state()
+				go func() { done <- change(l) }()
+				time.Sleep(150 * time.Millisecond)
+				if state() != before {
+					t.Error("it changed between the check and the drain")
+				}
+			}
+			defer func() { drainHook = nil }()
+			if _, err := l.m.DrainNodeAt("a", p.Version, "ops/alice", l.now); err != nil {
+				t.Error(err)
+			}
+			select {
+			case err := <-done:
+				if err != nil && !errors.Is(err, operation.ErrTargetBusy) {
+					t.Error(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("it still waits after the drain has started")
+			}
+		})
+	}
 }

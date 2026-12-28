@@ -320,6 +320,8 @@ func (m *Master) recordRevision(rec BoxRecord, expectedRev int64) error {
 	if _, err := m.KV.Put(boxRevKey(rec.Name, rec.Revision), raw, 0); err != nil {
 		return err
 	}
+	m.sched.Lock() // see setDrainAt
+	defer m.sched.Unlock()
 	_, err = m.KV.Put(boxKey(rec.Name), raw, expectedRev)
 	return err
 }

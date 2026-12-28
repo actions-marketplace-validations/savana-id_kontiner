@@ -54,9 +54,11 @@ func (m *Master) DrainNodeAt(name, version, caller string, now time.Time) (Drain
 	return m.startDrain(name, caller)
 }
 
-// setDrainAt holds the placement lock from the check until the node is marked,
-// so no instance is placed in between, and a drain of another node either
-// counts in the check or sees this one in its own.
+// setDrainAt holds the placement lock from the check until the node is marked.
+// Whatever else decides what a drain does is written under that lock too:
+// placements, the current revision of a Box, and whether a node takes
+// instances. So a change either counts in the check, or comes after the drain
+// has started and meets a draining node, like any later one.
 func (m *Master) setDrainAt(name, version string, now time.Time) error {
 	m.sched.Lock()
 	defer m.sched.Unlock()
@@ -70,9 +72,16 @@ func (m *Master) setDrainAt(name, version string, now time.Time) error {
 	if p.Version != version {
 		return ErrStaleDrain
 	}
+	if drainHook != nil {
+		drainHook() // tests: widen the gap between the check and the mark
+	}
 	_, err = m.Nodes.SetDrain(name, true)
 	return err
 }
+
+// drainHook, when set by a test, runs between the check of a drain and its
+// start.
+var drainHook func()
 
 // simKV keeps the assignments and nodes, and every write, in memory. The rest
 // is read from the real store, which it never writes to.
