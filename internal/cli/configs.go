@@ -85,6 +85,7 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		return deploy.ExitInvalid
 	}
 	var data map[string]string
+	var edit *configEdit
 	if action == "set" {
 		var ok bool
 		if data, ok = configValues(files, literals, stderr); !ok {
@@ -121,17 +122,28 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "edit":
 		var ok bool
-		if data, ok = editConfig(ctx, c, box, name, stderr); !ok {
+		if edit, ok = editConfig(ctx, c, box, name, stderr); !ok {
 			return deploy.ExitInvalid
 		}
-		if data == nil {
+		if edit == nil {
 			fmt.Fprintln(stdout, "no changes")
 			return 0
 		}
+		data = edit.data
+	}
+	update := sdk.BoxConfigUpdate{Data: data}
+	if edit != nil {
+		update.IfVersion = &edit.version
 	}
 	var reply configReply
-	if err := c.JSON(ctx, http.MethodPut, configPath(box, name), sdk.BoxConfigUpdate{Data: data}, &reply); err != nil {
+	if err := c.JSON(ctx, http.MethodPut, configPath(box, name), update, &reply); err != nil {
+		if edit != nil {
+			return edit.failed(err, box, name, stderr)
+		}
 		return apiExit(err, stderr)
+	}
+	if edit != nil {
+		os.RemoveAll(filepath.Dir(edit.file))
 	}
 	fmt.Fprintf(stdout, "config %s/%s saved (%d keys)\n", box, name, len(reply.Config.Keys))
 	switch {
@@ -197,9 +209,36 @@ const editHeader = `# Config %s of box %s. Each key is a file under a workload's
 # Leave it unchanged, or delete every key, to cancel.
 `
 
+// configEdit is a Config as the user edited it. Its file, alone in its
+// directory, stays until the edit is saved.
+type configEdit struct {
+	data    map[string]string
+	version string // what the user started from; "" is no Config
+	file    string
+}
+
+// failed explains why the edit was not saved, and where it still is.
+func (e *configEdit) failed(err error, box, name string, stderr io.Writer) int {
+	code := deploy.ExitConflict
+	var ae *client.APIError
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusPreconditionFailed:
+		fmt.Fprintf(stderr, "config %s/%s was changed or deleted by someone else while you edited it; nothing was saved\n", box, name)
+	case errors.As(err, &ae) && ae.Status == http.StatusBadRequest && strings.Contains(ae.Message, `unknown field "ifVersion"`):
+		code = deploy.ExitFailed
+		fmt.Fprintln(stderr, oldConfigMaster)
+	default:
+		code = apiExit(err, stderr)
+	}
+	fmt.Fprintf(stderr, "your edit is in %s\nto see the difference: kt config get %s %s | diff - %s\n", e.file, box, name, e.file)
+	return code
+}
+
+const oldConfigMaster = "this master cannot tell whether someone else changes the Config while you edit it, so nothing was saved; upgrade the master, or use kt config set, which replaces the whole Config"
+
 // editConfig opens the Config (or a new one) in $KT_EDITOR, $EDITOR, or vi,
-// and returns the edited values; nil when nothing changed.
-func editConfig(ctx context.Context, c *client.Client, box, name string, stderr io.Writer) (map[string]string, bool) {
+// and returns the edit; nil when nothing changed.
+func editConfig(ctx context.Context, c *client.Client, box, name string, stderr io.Writer) (edit *configEdit, ok bool) {
 	var cur sdk.BoxConfig
 	err := c.JSON(ctx, http.MethodGet, configPath(box, name), nil, &cur)
 	var ae *client.APIError
@@ -207,6 +246,9 @@ func editConfig(ctx context.Context, c *client.Client, box, name string, stderr 
 		cur.Data = nil
 	} else if err != nil {
 		apiExit(err, stderr)
+		return nil, false
+	} else if cur.Version == "" {
+		fmt.Fprintln(stderr, oldConfigMaster)
 		return nil, false
 	}
 	body := fmt.Sprintf(editHeader, name, box)
@@ -221,7 +263,11 @@ func editConfig(ctx context.Context, c *client.Client, box, name string, stderr 
 		fmt.Fprintln(stderr, err)
 		return nil, false
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if edit == nil {
+			os.RemoveAll(dir)
+		}
+	}()
 	file := filepath.Join(dir, box+"-"+name+".yaml")
 	for {
 		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
@@ -248,7 +294,7 @@ func editConfig(ctx context.Context, c *client.Client, box, name string, stderr 
 			if maps.Equal(data, cur.Data) {
 				return nil, true
 			}
-			return data, true
+			return &configEdit{data: data, version: cur.Version, file: file}, true
 		}
 		// Reopen with the error on top, like kubectl edit.
 		body = "# ERROR: " + strings.ReplaceAll(err.Error(), "\n", "\n# ") + "\n" + stripErrors(string(edited))

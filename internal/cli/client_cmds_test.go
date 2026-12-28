@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/savana-id/kontiner/internal/cluster"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -48,6 +49,12 @@ type cliEnv struct {
 // startAPI runs a real API server and writes an operator identity to disk.
 func startAPI(t *testing.T) *cliEnv {
 	t.Helper()
+	return startAPIBehind(t, func(h http.Handler) http.Handler { return h })
+}
+
+// startAPIBehind is startAPI with a handler in front of the API.
+func startAPIBehind(t *testing.T, wrap func(http.Handler) http.Handler) *cliEnv {
+	t.Helper()
 	m, err := master.Bootstrap(t.TempDir())
 	t.Cleanup(func() { m.Close() })
 	if err != nil {
@@ -56,7 +63,7 @@ func startAPI(t *testing.T) *cliEnv {
 	cert, key, _ := m.CA.IssueServer("api", []string{"localhost"}, []net.IP{net.ParseIP("127.0.0.1")})
 	cfg, _ := api.TLSConfig(m.CA, cert, key)
 	h, _ := (&api.Server{M: m}).Handler()
-	srv := httptest.NewUnstartedServer(h)
+	srv := httptest.NewUnstartedServer(wrap(h))
 	srv.TLS = cfg
 	srv.StartTLS()
 	t.Cleanup(srv.Close)

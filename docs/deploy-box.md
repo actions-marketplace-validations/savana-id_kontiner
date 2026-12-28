@@ -157,6 +157,7 @@ spec:
 - A Config belongs to one Box (`kt config set BOX NAME`). It can be created before the Box. An apply that references a missing Config is rejected.
 - Keys are file names (letters, digits, `_`, `.`, `-`). A Config used by `configEnvFrom` needs keys that are valid env names. A Config holds at most 64 keys and 128 KiB of text.
 - When the master records a revision, it copies the Config's contents into that revision. So instances always run the contents of their revision. An edit makes a new revision, rolled out under the Workload's usual rules (`maxSurge`, `maxUnavailable`, readiness, restore on failure). An edit that wouldn't fit a Workload that uses the Config (a bad env name, too many files) is rejected before it is saved.
+- `kt config edit` saves only if nobody else changed or deleted the Config since you opened it. Otherwise it saves nothing and tells you where your edit is, so you can merge it. A master too old to check this refuses the edit. `kt config set` always replaces the whole Config.
 - If the Box has another operation in progress, the edit is saved and `kt config` prints a warning. The controller rolls it out once that operation ends.
 - Every apply, restart, and rollback takes the Configs' current contents. A rollback doesn't bring back old Config contents.
 - It is not a secret: operators and deployers of the Box can read it. Workers older than the master ignore Configs, so upgrade workers before using them.
