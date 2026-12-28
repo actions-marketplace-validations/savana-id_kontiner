@@ -211,6 +211,11 @@ func (s *Server) execSession(w http.ResponseWriter, r *http.Request, id Identity
 			writeErr(w, http.StatusNotImplemented, CodeIncompatible, fmt.Sprintf("worker %s does not support interactive exec (its agent is older than the master)", node))
 			return
 		}
+		if errors.Is(err, logrelay.ErrLost) {
+			result = lostOnTheWay
+			writeErr(w, http.StatusBadGateway, CodeInternal, lostMessage(node))
+			return
+		}
 		result = "the client left"
 		return
 	case <-time.After(sessionAttachWait):
