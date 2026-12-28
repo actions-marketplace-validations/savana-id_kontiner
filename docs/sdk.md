@@ -39,6 +39,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `Exec(ctx, instance, command, ExecOptions)` | `POST /api/v1/exec` | operator |
 | `StartSession(ctx, instance, command, SessionOptions)` | `POST /api/v1/exec/session` | operator |
 | `ListNodes(ctx)` | `GET /api/v1/nodes` | operator |
+| `CordonNode(ctx, node)`, `UncordonNode(ctx, node)` | `POST /api/v1/nodes/{node}/cordon`, `…/uncordon` (also ends a drain) | operator |
 
 ## Connecting
 
