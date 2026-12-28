@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 )
@@ -124,6 +125,31 @@ func (c *Client) ListIngresses(ctx context.Context) ([]Ingress, error) {
 // that one of its Boxes declares.
 func (c *Client) ListVolumes(ctx context.Context) ([]Volume, error) {
 	return listOf[Volume](ctx, c, "volumes")
+}
+
+// VolumeRequest is a volume that a node was asked to create.
+type VolumeRequest struct {
+	Name      string    `json:"name"`
+	Node      string    `json:"node"`
+	CreatedBy string    `json:"createdBy,omitempty"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// CreateVolume asks a node to create an empty volume. The node does so when it
+// next reports: until then ListVolumes shows it as VolumeCreating, also when
+// the node is down. Asking again for the same node changes nothing and returns
+// the first request. It is ErrConflict if another node has the volume or was
+// asked for it, and ErrNotFound without such a node. Operators only.
+func (c *Client) CreateVolume(ctx context.Context, name, node string) (*VolumeRequest, error) {
+	body, err := json.Marshal(map[string]string{"name": name, "node": node})
+	if err != nil {
+		return nil, err
+	}
+	var v VolumeRequest
+	if err := c.do(ctx, http.MethodPost, "/api/"+APIVersion+"/volumes", nil, body, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
 }
 
 func listOf[T any](ctx context.Context, c *Client, resource string) ([]T, error) {

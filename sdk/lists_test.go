@@ -133,7 +133,7 @@ func TestListTypesMatchAPI(t *testing.T) {
 	}
 	for _, p := range [][2]any{
 		{sdk.BoxSummary{}, master.BoxSummary{}}, {sdk.WorkloadSummary{}, master.WorkloadSummary{}}, {sdk.Service{}, master.ServiceSummary{}},
-		{sdk.Ingress{}, master.IngressSummary{}}, {sdk.Volume{}, master.VolumeSummary{}},
+		{sdk.Ingress{}, master.IngressSummary{}}, {sdk.Volume{}, master.VolumeSummary{}}, {sdk.VolumeRequest{}, master.VolumeRequest{}},
 		{sdk.Logs{}, api.LogsResponse{}}, {sdk.LogLine{}, api.LogLine{}}, {sdk.LogError{}, api.LogError{}},
 	} {
 		if a, b := tags(p[0]), tags(p[1]); a != b {
