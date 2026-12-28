@@ -158,6 +158,8 @@ for _, e := range l.Errors { log.Printf("%s on %s: %s", e.Instance, e.Node, e.Me
 
 `Node.Usage` has the CPU and memory that the whole host uses, its capacity, and the size of its data disk, as of `LastHeartbeat`. Check `Node.Ready` before showing it as current. It is `nil` from an older worker or master.
 
+`Volume.Usage` has what a volume uses and its own limit, where the worker's Btrfs has quotas on ([Volumes](deploy-box.md#1-volumes)). It is `nil` when that is not known. `Unlimited` says that the volume has no limit of its own; the free space of its node still ends it, which is `Node.FreeDiskBytes`.
+
 The master's optional public listener serves only `ListBoxes` and `ListNodes` of these.
 
 ## Plugin kinds

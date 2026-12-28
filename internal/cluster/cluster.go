@@ -96,6 +96,21 @@ type Node struct {
 	// Usage is of the last report (LastHeartbeat); nil from an agent that
 	// does not measure it.
 	Usage *NodeUsage `json:"usage,omitempty"`
+	// VolumeUsage is of the last report, by volume name. A volume that
+	// nothing measures is missing.
+	VolumeUsage map[string]VolumeUsage `json:"volumeUsage,omitempty"`
+}
+
+// VolumeUsage is what a volume uses and may use, by the quota of its
+// filesystem. It says nothing about the free space of the node, which every
+// volume there shares.
+type VolumeUsage struct {
+	// UsedBytes is nil when it is not measured. An empty volume can have 0.
+	UsedBytes *uint64 `json:"usedBytes,omitempty"`
+	// LimitBytes is the volume's own limit. When it is nil, Unlimited says
+	// that there is none; without that, it is not known.
+	LimitBytes *uint64 `json:"limitBytes,omitempty"`
+	Unlimited  bool    `json:"unlimited,omitempty"`
 }
 
 // NodeUsage is what the whole host uses, with what runs beside Kontiner.

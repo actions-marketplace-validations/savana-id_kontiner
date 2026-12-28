@@ -325,6 +325,7 @@ scraping:
 | `kontiner_worker_host_cpu_used_cores`, `kontiner_worker_host_cpu_cores` | `worker` | CPU cores in use on the whole host, and how many it has |
 | `kontiner_worker_host_memory_used_bytes`, `kontiner_worker_host_memory_bytes` | `worker` | memory in use on the whole host, without what the kernel can free, and how much it has |
 | `kontiner_worker_disk_size_bytes` | `worker` | size of the filesystem of the worker's data directory |
+| `kontiner_volume_used_bytes`, `kontiner_volume_limit_bytes` | `worker`, `volume` | what a volume uses, and its limit if it has one; only where the worker's Btrfs has quotas on |
 
 The instance label is `instance_id` because Prometheus sets `instance` to the
 scrape target. CPU and memory come from the workers' instance reports, the
