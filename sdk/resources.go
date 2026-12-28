@@ -321,6 +321,24 @@ type Node struct {
 	AgentVersion  string            `json:"agentVersion,omitempty"`
 	Address       string            `json:"address,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
+	// Usage is of the last report (LastHeartbeat): do not show it as current
+	// unless the node is Ready. It is nil when it is not known, as from an
+	// older worker or master.
+	Usage *NodeUsage `json:"usage,omitempty"`
+}
+
+// NodeUsage is what the whole host uses, with what runs beside Kontiner.
+type NodeUsage struct {
+	// CPUCores is nil until the worker has measured it twice. A host that
+	// does nothing has 0.
+	CPUCores    *float64 `json:"cpuCores,omitempty"`
+	MemoryBytes *uint64  `json:"memoryBytes,omitempty"`
+	// Capacity is all CPU and memory of the host. Allocatable is the part
+	// that instances may reserve.
+	Capacity Resources `json:"capacity"`
+	// DiskBytes is the size of the filesystem that FreeDiskBytes is of; 0
+	// when it is not known.
+	DiskBytes int64 `json:"diskBytes,omitempty"`
 }
 
 // Resources are CPU (millicores) and memory (bytes).

@@ -133,6 +133,9 @@ func startCluster(t *testing.T) *cluster_ {
 		t.Fatal(err)
 	}
 	syncer := &agent.Syncer{API: api_, Exec: &readyExec{inst: map[string]*agent.ExecStatus{}}, Version: version.Version, CPU: idle{},
+		Host: func() *cluster.NodeUsage {
+			return &cluster.NodeUsage{CPUCores: new(0.0), MemoryBytes: new(uint64(1 << 30)), Capacity: cluster.Resources{CPUMillis: 4000, MemBytes: 8 << 30}, DiskBytes: 100 << 30}
+		},
 		Address: "10.0.0.1", Disk: func() (int64, bool) { return 50 << 30, false }, Log: io.Discard}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -179,13 +182,17 @@ func TestAgainstAPI(t *testing.T) {
 		if nodes, err = op.ListNodes(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if len(nodes) == 1 && nodes[0].Ready(time.Now()) {
+		if len(nodes) == 1 && nodes[0].Ready(time.Now()) && nodes[0].Usage != nil {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if len(nodes) != 1 || nodes[0].Name != "w1" || !nodes[0].Ready(time.Now()) || nodes[0].Allocatable.CPUMillis != 2000 || nodes[0].Address != "10.0.0.1" {
 		t.Fatalf("nodes = %+v", nodes)
+	}
+	if u := nodes[0].Usage; u == nil || u.CPUCores == nil || *u.CPUCores != 0 || u.MemoryBytes == nil || *u.MemoryBytes != 1<<30 ||
+		u.Capacity != (sdk.Resources{CPUMillis: 4000, MemBytes: 8 << 30}) || u.DiskBytes != 100<<30 {
+		t.Errorf("node usage = %+v", u)
 	}
 
 	// An invalid manifest lists its problems.

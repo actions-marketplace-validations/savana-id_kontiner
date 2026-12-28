@@ -156,6 +156,8 @@ for _, e := range l.Errors { log.Printf("%s on %s: %s", e.Instance, e.Node, e.Me
 - **Check `Errors`.** An instance whose node is down is listed there, and the call still succeeds with the other instances' lines.
 - **Recent logs only.** They come from the workers, for instances the cluster still lists. Older history is in Loki ([Observability](observability.md)). There is no streaming call: to follow a log, call `Logs` again with a short `Since`, and skip the lines you have.
 
+`Node.Usage` has the CPU and memory that the whole host uses, its capacity, and the size of its data disk, as of `LastHeartbeat`. Check `Node.Ready` before showing it as current. It is `nil` from an older worker or master.
+
 The master's optional public listener serves only `ListBoxes` and `ListNodes` of these.
 
 ## Plugin kinds
