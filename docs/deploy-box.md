@@ -17,6 +17,15 @@ kt get vol      # STATUS "Creating on worker-a", then "Ready"
 
 The same name on another node is rejected (409).
 
+Kontiner sets no size limit on a volume: it can grow until the node's disk is full. To see what each volume uses, or to limit one, turn on Btrfs quotas on the worker. Kontiner does not do this itself, because quotas make snapshots slower:
+
+```sh
+sudo btrfs quota enable /var/lib/kontiner
+sudo btrfs qgroup limit 20G /var/lib/kontiner/volumes/notes-data/data   # "none" removes it
+```
+
+The worker then reports both to the master (`usage` in `GET /api/v1/volumes`), as of the last Btrfs commit, up to about 30 seconds ago. A write over the limit fails with "Disk quota exceeded". The limit belongs to this copy: after a move, set it again on the new node.
+
 ## Run an image without a manifest
 
 `kt run IMAGE BOX` creates a Box with one workload and waits until it is ready:

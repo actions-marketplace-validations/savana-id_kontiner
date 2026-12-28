@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/store"
@@ -87,5 +88,40 @@ func TestCreateVolumeRules(t *testing.T) {
 	l.m.ReportStatus("a", cluster.Report{AgentVersion: l.m.Version, FenceEpoch: n.FenceEpoch, At: now, Volumes: []string{}})
 	if n, _ := l.m.Nodes.Get("a"); n.HasVolume("data") {
 		t.Error("an empty report kept the volume")
+	}
+}
+
+func TestVolumeUsage(t *testing.T) {
+	now := time.Now()
+	n := func(v uint64) *uint64 { return &v }
+	node := func(name string, seen time.Time, u map[string]cluster.VolumeUsage) cluster.Node {
+		return cluster.Node{Name: name, LastHeartbeat: seen, VolumeUsage: u}
+	}
+	fenced := node("fenced", now, map[string]cluster.VolumeUsage{"v": {UsedBytes: n(1)}})
+	fenced.Fenced = true
+	nodes := map[string]cluster.Node{
+		"a":      node("a", now, map[string]cluster.VolumeUsage{"v": {UsedBytes: n(5), LimitBytes: n(9)}, "empty": {UsedBytes: n(0), Unlimited: true}}),
+		"b":      node("b", now, map[string]cluster.VolumeUsage{"v": {UsedBytes: n(7), Unlimited: true}}),
+		"silent": node("silent", now.Add(-HeartbeatGrace-time.Second), map[string]cluster.VolumeUsage{"v": {UsedBytes: n(1)}}),
+		"older":  node("older", now, nil),
+		"fenced": fenced,
+	}
+	for name, c := range map[string]struct {
+		v    VolumeSummary
+		want string
+	}{
+		"limited":              {VolumeSummary{Name: "v", Nodes: []string{"a"}}, `{"usedBytes":5,"limitBytes":9}`},
+		"empty, no limit":      {VolumeSummary{Name: "empty", Nodes: []string{"a"}}, `{"usedBytes":0,"unlimited":true}`},
+		"the owner's copy":     {VolumeSummary{Name: "v", Nodes: []string{"a", "b"}, Owner: "b"}, `{"usedBytes":7,"unlimited":true}`},
+		"two copies, no owner": {VolumeSummary{Name: "v", Nodes: []string{"a", "b"}}, `null`},
+		"owner without a copy": {VolumeSummary{Name: "v", Nodes: []string{"a"}, Owner: "older"}, `null`},
+		"silent worker":        {VolumeSummary{Name: "v", Nodes: []string{"silent"}}, `null`},
+		"older worker":         {VolumeSummary{Name: "v", Nodes: []string{"older"}}, `null`},
+		"fenced":               {VolumeSummary{Name: "v", Nodes: []string{"fenced"}}, `null`},
+		"nowhere":              {VolumeSummary{Name: "v"}, `null`},
+	} {
+		if got, _ := json.Marshal(volumeUsage(c.v, nodes, now)); string(got) != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
 	}
 }

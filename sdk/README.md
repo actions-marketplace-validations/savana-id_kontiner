@@ -20,6 +20,8 @@ Full guide: [`docs/sdk.md`](../docs/sdk.md).
 - `actions.go` — rollback, restart, delete, abort, and the instance and CronJob lists
 - `lists.go` — lists of Boxes, workloads, Services, Ingresses, and volumes
 - `logs.go` — recent logs
+- `usage.go` — CPU and memory of an instance
+- `quantity.go` — reads CPU and memory quantities
 - `revisions.go` — a Box's revision history
 - `incluster.go` — config for code running inside a Kontiner instance
 - `example_test.go` — runnable examples shown in godoc

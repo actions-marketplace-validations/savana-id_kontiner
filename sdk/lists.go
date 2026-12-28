@@ -32,6 +32,10 @@ type WorkloadSummary struct {
 	Instances int    `json:"instances"` // placed
 	Ready     int    `json:"ready"`
 	Revision  int64  `json:"revision"`
+	// Requests and Limits are per replica, as in Workload. A master too old
+	// to send them leaves both 0; a workload always has requests.
+	Requests Resources `json:"requests"`
+	Limits   Resources `json:"limits"`
 }
 
 // Service is a Service of a Box's desired revision.
@@ -79,6 +83,21 @@ type Volume struct {
 	Owner      string `json:"owner,omitempty"`
 	Generation uint64 `json:"generation,omitempty"`
 	UsedBy     string `json:"usedBy,omitempty"` // the running instance that mounts it
+	// Usage is nil when it is not known: the worker's filesystem has no
+	// quotas, the worker is silent, or it or the master is older.
+	Usage *VolumeUsage `json:"usage,omitempty"`
+}
+
+// VolumeUsage is what a volume uses and may use, by the quota of its
+// filesystem. A volume can also run out of space because its node does: see
+// Node.FreeDiskBytes.
+type VolumeUsage struct {
+	// UsedBytes is nil when it is not known. 0 means that it is empty.
+	UsedBytes *uint64 `json:"usedBytes,omitempty"`
+	// LimitBytes is the volume's own limit. When it is nil, Unlimited says
+	// that there is none; without that, it is not known.
+	LimitBytes *uint64 `json:"limitBytes,omitempty"`
+	Unlimited  bool    `json:"unlimited,omitempty"`
 }
 
 // ListBoxes returns every Box the identity may use, sorted by name.

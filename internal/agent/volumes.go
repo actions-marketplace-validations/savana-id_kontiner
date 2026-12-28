@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 
+	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/volume"
 )
 
@@ -15,6 +16,8 @@ import (
 type LocalVolumes struct {
 	Store volume.Store
 	Node  string
+	// Measure replaces Store.Usage in tests.
+	Measure func(name string) (cluster.VolumeUsage, error)
 }
 
 // Names lists the volumes on this node. A copy received by a move whose
@@ -32,6 +35,22 @@ func (l *LocalVolumes) Names() ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// Usage measures the named volumes. One that cannot be measured is left out:
+// it is not known, which is not the same as empty.
+func (l *LocalVolumes) Usage(names []string) map[string]cluster.VolumeUsage {
+	measure := l.Measure
+	if measure == nil {
+		measure = l.Store.Usage
+	}
+	out := map[string]cluster.VolumeUsage{}
+	for _, name := range names {
+		if u, err := measure(name); err == nil {
+			out[name] = u
+		}
+	}
+	return out
 }
 
 // Ensure creates each requested volume this node lacks. It reports whether

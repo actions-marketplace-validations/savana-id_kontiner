@@ -113,6 +113,8 @@ for _, r := range cjs[0].Runs {
 
 - An `Instance` of a finished CronJob run shows the run's outcome as its `Phase`: `Succeeded` or `Failed`.
 - `Instance.Reason` (why an instance failed, from `GetBox` and `GetWorkload`), `Instance.IP`, `Instance.Box`, and `Instance.CreatedAt` (from `ListInstances`) are filled when the API reports them.
+- `Instance.Usage` has the CPU cores and memory at the worker's last report, and when that was. A value is `nil` when it is not known: not measured yet, not running, or reported more than 30 seconds ago. Do not show it as 0, which means that the instance uses nothing. `Usage` itself is `nil` before the first report, and from an older master.
+- `Workload.Requests` and `Workload.Limits` are per replica, as numbers, and 0 when none is set. Without a CPU limit an instance may use every free core. Without a memory limit, its memory request is the cap.
 - A deployer only sees the Boxes it may use.
 
 ## Revision history
@@ -153,6 +155,10 @@ for _, e := range l.Errors { log.Printf("%s on %s: %s", e.Instance, e.Node, e.Me
 - **Which lines:** the newest `Limit` lines of each instance (default 100, at most 1000), and with `Since` only those newer than that.
 - **Check `Errors`.** An instance whose node is down is listed there, and the call still succeeds with the other instances' lines.
 - **Recent logs only.** They come from the workers, for instances the cluster still lists. Older history is in Loki ([Observability](observability.md)). There is no streaming call: to follow a log, call `Logs` again with a short `Since`, and skip the lines you have.
+
+`Node.Usage` has the CPU and memory that the whole host uses, its capacity, and the size of its data disk, as of `LastHeartbeat`. Check `Node.Ready` before showing it as current. It is `nil` from an older worker or master.
+
+`Volume.Usage` has what a volume uses and its own limit, where the worker's Btrfs has quotas on ([Volumes](deploy-box.md#1-volumes)). It is `nil` when that is not known. `Unlimited` says that the volume has no limit of its own; the free space of its node still ends it, which is `Node.FreeDiskBytes`.
 
 The master's optional public listener serves only `ListBoxes` and `ListNodes` of these.
 

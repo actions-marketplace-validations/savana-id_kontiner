@@ -9,8 +9,6 @@ var Planned = map[string]string{
 	// Node capacity (labels: worker, resource=cpu|memory).
 	"kontiner_node_allocatable": "KON-4.4",
 	"kontiner_node_allocated":   "KON-4.4",
-	// Volumes (labels: worker, volume).
-	"kontiner_volume_used_bytes": "KON-4.4",
 	// Service and ingress (labels: service; worker, state=desired|applied; status).
 	"kontiner_service_ready_backends":    "KON-4.4",
 	"kontiner_ingress_config_generation": "KON-4.4",
@@ -156,8 +154,14 @@ func All() []Dashboard {
 					Target{Expr: `count(kontiner_scheduler_node_schedulable == 0) or vector(0)`}),
 				prom("Target scrape turun", "stat", "", 6, 4, "Target Prometheus dari discovery Kontiner yang gagal di-scrape.",
 					Target{Expr: `count(up{job="kontiner"} == 0) or vector(0)`}),
-				prom("Umur heartbeat", "timeseries", "s", 12, 8, "Detik sejak heartbeat terakhir per worker.",
+				prom("Umur heartbeat", "timeseries", "s", 24, 6, "Detik sejak heartbeat terakhir per worker.",
 					Target{Expr: `time() - kontiner_worker_last_heartbeat_timestamp_seconds`, Legend: "{{worker}}"}),
+				prom("CPU host", "timeseries", "percentunit", 12, 8, "Core CPU terpakai di seluruh host dibanding jumlah core, termasuk proses di luar Kontiner. Kosong bila worker diam atau belum mengukur.",
+					Target{Expr: `kontiner_worker_host_cpu_used_cores / kontiner_worker_host_cpu_cores`, Legend: "{{worker}}"}),
+				prom("RAM host", "timeseries", "percentunit", 12, 8, "RAM terpakai di seluruh host dibanding RAM terpasang, termasuk proses di luar Kontiner. Kosong bila worker diam atau belum mengukur.",
+					Target{Expr: `kontiner_worker_host_memory_used_bytes / kontiner_worker_host_memory_bytes`, Legend: "{{worker}}"}),
+				prom("Disk terpakai", "timeseries", "percentunit", 12, 8, "Bagian yang terpakai dari filesystem direktori data worker.",
+					Target{Expr: `1 - kontiner_worker_reported_disk_free_bytes / kontiner_worker_disk_size_bytes`, Legend: "{{worker}}"}),
 				prom("Disk bebas", "timeseries", "bytes", 12, 8, "Disk bebas yang terakhir dilaporkan worker.",
 					Target{Expr: `kontiner_worker_reported_disk_free_bytes`, Legend: "{{worker}}"}),
 				prom("Worker tekanan disk", "stat", "", 24, 4, "Worker yang melaporkan tekanan disk: tidak menerima placement atau staging move baru.",
@@ -184,8 +188,9 @@ func All() []Dashboard {
 					Target{Expr: `kontiner_volume_moves`, Legend: "{{phase}}"}),
 				prom("Generasi volume", "timeseries", "short", 12, 8, "Generasi kepemilikan volume lokal per worker; naik setiap move ter-commit.",
 					Target{Expr: `kontiner_volume_generation`, Legend: "{{worker}} {{volume}}"}),
-				prom("Pemakaian volume", "timeseries", "bytes", 24, 8, "Ruang yang dipakai tiap volume bernama.",
-					Target{Expr: `kontiner_volume_used_bytes`, Legend: "{{worker}} {{volume}}"}),
+				prom("Pemakaian volume", "timeseries", "bytes", 24, 8, "Ruang yang dipakai tiap volume bernama, dan batasnya bila ada. Kosong bila kuota Btrfs di worker tidak aktif.",
+					Target{Expr: `kontiner_volume_used_bytes`, Legend: "{{worker}} {{volume}}"},
+					Target{Expr: `kontiner_volume_limit_bytes`, Legend: "{{worker}} {{volume}} batas"}),
 			},
 		},
 		{

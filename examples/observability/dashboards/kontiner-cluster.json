@@ -151,8 +151,8 @@
         "uid": "kontiner-prometheus"
       },
       "gridPos": {
-        "h": 8,
-        "w": 12,
+        "h": 6,
+        "w": 24,
         "x": 0,
         "y": 4
       },
@@ -178,6 +178,108 @@
     {
       "id": 6,
       "type": "timeseries",
+      "title": "CPU host",
+      "description": "Core CPU terpakai di seluruh host dibanding jumlah core, termasuk proses di luar Kontiner. Kosong bila worker diam atau belum mengukur.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_worker_host_cpu_used_cores / kontiner_worker_host_cpu_cores",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "RAM host",
+      "description": "RAM terpakai di seluruh host dibanding RAM terpasang, termasuk proses di luar Kontiner. Kosong bila worker diam atau belum mengukur.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_worker_host_memory_used_bytes / kontiner_worker_host_memory_bytes",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Disk terpakai",
+      "description": "Bagian yang terpakai dari filesystem direktori data worker.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kontiner-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "1 - kontiner_worker_reported_disk_free_bytes / kontiner_worker_disk_size_bytes",
+          "legendFormat": "{{worker}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
       "title": "Disk bebas",
       "description": "Disk bebas yang terakhir dilaporkan worker.",
       "datasource": {
@@ -188,7 +290,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 4
+        "y": 18
       },
       "fieldConfig": {
         "defaults": {
@@ -210,7 +312,7 @@
       ]
     },
     {
-      "id": 7,
+      "id": 10,
       "type": "stat",
       "title": "Worker tekanan disk",
       "description": "Worker yang melaporkan tekanan disk: tidak menerima placement atau staging move baru.",
@@ -222,7 +324,7 @@
         "h": 4,
         "w": 24,
         "x": 0,
-        "y": 12
+        "y": 26
       },
       "fieldConfig": {
         "defaults": {},
@@ -241,7 +343,7 @@
       ]
     },
     {
-      "id": 8,
+      "id": 11,
       "type": "timeseries",
       "title": "Sisa masa sertifikat worker",
       "description": "Hari sampai sertifikat client worker kedaluwarsa. Perpanjangan otomatis berjalan setelah dua pertiga masa berlaku; di bawah 60 hari berarti perpanjangan gagal berulang.",
@@ -253,7 +355,7 @@
         "h": 6,
         "w": 24,
         "x": 0,
-        "y": 16
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {
@@ -275,7 +377,7 @@
       ]
     },
     {
-      "id": 9,
+      "id": 12,
       "type": "timeseries",
       "title": "CPU logis agent",
       "description": "CPU logis yang tersedia untuk proses agent.",
@@ -287,7 +389,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 22
+        "y": 36
       },
       "fieldConfig": {
         "defaults": {
@@ -309,7 +411,7 @@
       ]
     },
     {
-      "id": 10,
+      "id": 13,
       "type": "timeseries",
       "title": "Kapasitas teralokasi",
       "description": "Rasio resource teralokasi terhadap allocatable per worker.\n\nBelum ada data: menunggu metrik `kontiner_node_allocatable` (KON-4.4), `kontiner_node_allocated` (KON-4.4).",
@@ -321,7 +423,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 22
+        "y": 36
       },
       "fieldConfig": {
         "defaults": {

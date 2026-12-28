@@ -93,6 +93,37 @@ type Node struct {
 	// Features are the protocol features the agent reported last (see
 	// FeatureRestoreHold).
 	Features []string `json:"features,omitempty"`
+	// Usage is of the last report (LastHeartbeat); nil from an agent that
+	// does not measure it.
+	Usage *NodeUsage `json:"usage,omitempty"`
+	// VolumeUsage is of the last report, by volume name. A volume that
+	// nothing measures is missing.
+	VolumeUsage map[string]VolumeUsage `json:"volumeUsage,omitempty"`
+}
+
+// VolumeUsage is what a volume uses and may use, by the quota of its
+// filesystem. It says nothing about the free space of the node, which every
+// volume there shares.
+type VolumeUsage struct {
+	// UsedBytes is nil when it is not measured. An empty volume can have 0.
+	UsedBytes *uint64 `json:"usedBytes,omitempty"`
+	// LimitBytes is the volume's own limit. When it is nil, Unlimited says
+	// that there is none; without that, it is not known.
+	LimitBytes *uint64 `json:"limitBytes,omitempty"`
+	Unlimited  bool    `json:"unlimited,omitempty"`
+}
+
+// NodeUsage is what the whole host uses, with what runs beside Kontiner.
+type NodeUsage struct {
+	// CPUCores is over the agent's last interval; nil until it has a rate.
+	// A host that does nothing has 0.
+	CPUCores    *float64 `json:"cpuCores,omitempty"`
+	MemoryBytes *uint64  `json:"memoryBytes,omitempty"`
+	// Capacity is all CPU and memory of the host. Allocatable is the part
+	// that instances may reserve.
+	Capacity Resources `json:"capacity"`
+	// DiskBytes is the size of the filesystem that FreeDiskBytes is of.
+	DiskBytes int64 `json:"diskBytes,omitempty"`
 }
 
 // FeatureRestoreHold is reported by an agent that honours the hold after a

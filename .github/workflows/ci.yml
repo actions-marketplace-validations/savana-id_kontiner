@@ -26,6 +26,16 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: go build ./...
+      - name: Volume usage on a real Btrfs with quotas
+        run: |
+          command -v mkfs.btrfs || { sudo apt-get update -q && sudo apt-get install -qy btrfs-progs; }
+          truncate -s 1G "$RUNNER_TEMP/quota.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/quota.img"
+          mkdir "$RUNNER_TEMP/quota"
+          sudo mount -o loop "$RUNNER_TEMP/quota.img" "$RUNNER_TEMP/quota"
+          go test -c -o "$RUNNER_TEMP/volume.test" ./internal/volume
+          sudo KONTINER_QUOTA_DIR="$RUNNER_TEMP/quota" "$RUNNER_TEMP/volume.test" -test.v -test.run TestBtrfsUsageSmoke | tee "$RUNNER_TEMP/quota.log"
+          grep -q '^--- PASS: TestBtrfsUsageSmoke' "$RUNNER_TEMP/quota.log" # skipped is not passed
       - name: install.sh (offline against locally built artifacts)
         run: |
           scripts/test-install.sh sh

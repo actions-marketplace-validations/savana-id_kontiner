@@ -202,12 +202,17 @@ type BoxMember struct {
 
 // Workload is one workload of a Box: its desired spec and its instances.
 type Workload struct {
-	Box       string
-	Name      string
-	Image     string
-	Replicas  int
-	Env       []EnvVar
-	Volumes   []string // volume names mounted
+	Box      string
+	Name     string
+	Image    string
+	Replicas int
+	Env      []EnvVar
+	Volumes  []string // volume names mounted
+	// Requests is what each replica reserves, and Limits the most that it
+	// may use; 0 when none is set. Without a CPU limit there is no cap.
+	// Without a memory limit, the request is the cap.
+	Requests  Resources
+	Limits    Resources
 	Instances []Instance
 }
 
@@ -229,6 +234,9 @@ type Instance struct {
 	IP string `json:"ip,omitempty"`
 	// CreatedAt is when the instance was placed (ListInstances only).
 	CreatedAt time.Time `json:"createdAt,omitempty"`
+	// Usage is nil before the worker's first report, and from a master too
+	// old to say.
+	Usage *InstanceUsage `json:"usage,omitempty"`
 }
 
 // boxWire is the API's Box status; the bundle is decoded only as far as
@@ -240,10 +248,14 @@ type boxWire struct {
 		Workloads []struct {
 			Name string `json:"name"`
 			Spec struct {
-				Image    string   `json:"image"`
-				Replicas int      `json:"replicas"`
-				Env      []EnvVar `json:"env"`
-				Volumes  []struct {
+				Image     string   `json:"image"`
+				Replicas  int      `json:"replicas"`
+				Env       []EnvVar `json:"env"`
+				Resources struct {
+					Requests resourceList `json:"requests"`
+					Limits   resourceList `json:"limits"`
+				} `json:"resources"`
+				Volumes []struct {
 					Name string `json:"name"`
 				} `json:"volumes"`
 			} `json:"spec"`
@@ -263,7 +275,8 @@ func (c *Client) GetBox(ctx context.Context, name string) (*Box, error) {
 		b.Instances[i].Box = b.Name
 	}
 	for _, wl := range w.Bundle.Workloads {
-		x := Workload{Box: b.Name, Name: wl.Name, Image: wl.Spec.Image, Replicas: wl.Spec.Replicas, Env: wl.Spec.Env}
+		x := Workload{Box: b.Name, Name: wl.Name, Image: wl.Spec.Image, Replicas: wl.Spec.Replicas, Env: wl.Spec.Env,
+			Requests: wl.Spec.Resources.Requests.resources(), Limits: wl.Spec.Resources.Limits.resources()}
 		for _, v := range wl.Spec.Volumes {
 			x.Volumes = append(x.Volumes, v.Name)
 		}
@@ -308,6 +321,24 @@ type Node struct {
 	AgentVersion  string            `json:"agentVersion,omitempty"`
 	Address       string            `json:"address,omitempty"`
 	Volumes       []string          `json:"volumes,omitempty"`
+	// Usage is of the last report (LastHeartbeat): do not show it as current
+	// unless the node is Ready. It is nil when it is not known, as from an
+	// older worker or master.
+	Usage *NodeUsage `json:"usage,omitempty"`
+}
+
+// NodeUsage is what the whole host uses, with what runs beside Kontiner.
+type NodeUsage struct {
+	// CPUCores is nil until the worker has measured it twice. A host that
+	// does nothing has 0.
+	CPUCores    *float64 `json:"cpuCores,omitempty"`
+	MemoryBytes *uint64  `json:"memoryBytes,omitempty"`
+	// Capacity is all CPU and memory of the host. Allocatable is the part
+	// that instances may reserve.
+	Capacity Resources `json:"capacity"`
+	// DiskBytes is the size of the filesystem that FreeDiskBytes is of; 0
+	// when it is not known.
+	DiskBytes int64 `json:"diskBytes,omitempty"`
 }
 
 // Resources are CPU (millicores) and memory (bytes).

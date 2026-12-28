@@ -182,7 +182,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Pemakaian volume",
-      "description": "Ruang yang dipakai tiap volume bernama.\n\nBelum ada data: menunggu metrik `kontiner_volume_used_bytes` (KON-4.4).",
+      "description": "Ruang yang dipakai tiap volume bernama, dan batasnya bila ada. Kosong bila kuota Btrfs di worker tidak aktif.",
       "datasource": {
         "type": "prometheus",
         "uid": "kontiner-prometheus"
@@ -209,6 +209,15 @@
           },
           "expr": "kontiner_volume_used_bytes",
           "legendFormat": "{{worker}} {{volume}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kontiner-prometheus"
+          },
+          "expr": "kontiner_volume_limit_bytes",
+          "legendFormat": "{{worker}} {{volume}} batas"
         }
       ]
     }

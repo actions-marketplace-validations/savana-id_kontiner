@@ -36,7 +36,7 @@ metadata: {name: web}
 spec:
   image: registry.lab.example/web:TAG
   replicas: 2
-  resources: {requests: {cpu: 100m, memory: 64Mi}}
+  resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {memory: 128Mi}}
 `
 
 // readyExec makes every instance Ready at once.
@@ -86,6 +86,13 @@ type cluster_ struct {
 
 // startCluster runs a master with its API and one worker whose agent and
 // the master's controller loop until the test ends.
+// idle says that every instance uses no CPU and 5 MiB.
+type idle struct{}
+
+func (idle) CPUCores(string) (float64, bool)   { return 0, true }
+func (idle) MemoryBytes(string) (uint64, bool) { return 5 << 20, true }
+func (idle) Retain(map[string]bool)            {}
+
 func startCluster(t *testing.T) *cluster_ {
 	t.Helper()
 	m, err := master.Bootstrap(t.TempDir())
@@ -125,7 +132,10 @@ func startCluster(t *testing.T) *cluster_ {
 	if err != nil {
 		t.Fatal(err)
 	}
-	syncer := &agent.Syncer{API: api_, Exec: &readyExec{inst: map[string]*agent.ExecStatus{}}, Version: version.Version,
+	syncer := &agent.Syncer{API: api_, Exec: &readyExec{inst: map[string]*agent.ExecStatus{}}, Version: version.Version, CPU: idle{},
+		Host: func() *cluster.NodeUsage {
+			return &cluster.NodeUsage{CPUCores: new(0.0), MemoryBytes: new(uint64(1 << 30)), Capacity: cluster.Resources{CPUMillis: 4000, MemBytes: 8 << 30}, DiskBytes: 100 << 30}
+		},
 		Address: "10.0.0.1", Disk: func() (int64, bool) { return 50 << 30, false }, Log: io.Discard}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
@@ -172,13 +182,17 @@ func TestAgainstAPI(t *testing.T) {
 		if nodes, err = op.ListNodes(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if len(nodes) == 1 && nodes[0].Ready(time.Now()) {
+		if len(nodes) == 1 && nodes[0].Ready(time.Now()) && nodes[0].Usage != nil {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if len(nodes) != 1 || nodes[0].Name != "w1" || !nodes[0].Ready(time.Now()) || nodes[0].Allocatable.CPUMillis != 2000 || nodes[0].Address != "10.0.0.1" {
 		t.Fatalf("nodes = %+v", nodes)
+	}
+	if u := nodes[0].Usage; u == nil || u.CPUCores == nil || *u.CPUCores != 0 || u.MemoryBytes == nil || *u.MemoryBytes != 1<<30 ||
+		u.Capacity != (sdk.Resources{CPUMillis: 4000, MemBytes: 8 << 30}) || u.DiskBytes != 100<<30 {
+		t.Errorf("node usage = %+v", u)
 	}
 
 	// An invalid manifest lists its problems.
@@ -243,6 +257,21 @@ func TestAgainstAPI(t *testing.T) {
 	}
 	if wl.Image != "registry.lab.example/web:1.0" || wl.Replicas != 2 || ready != 2 {
 		t.Errorf("workload = %+v", wl)
+	}
+	if wl.Requests != (sdk.Resources{CPUMillis: 100, MemBytes: 64 << 20}) || wl.Limits != (sdk.Resources{MemBytes: 128 << 20}) {
+		t.Errorf("requests %+v, limits %+v", wl.Requests, wl.Limits)
+	}
+	if wls, err := op.ListWorkloads(ctx); err != nil || len(wls) != 1 || wls[0].Requests != wl.Requests || wls[0].Limits != wl.Limits {
+		t.Errorf("workloads = %+v %v", wls, err)
+	}
+	listed, err := op.ListInstances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range append(listed, wl.Instances...) {
+		if u := in.Usage; u == nil || u.CPUCores == nil || *u.CPUCores != 0 || u.MemoryBytes == nil || *u.MemoryBytes != 5<<20 || time.Since(u.ReportedAt) > time.Minute {
+			t.Errorf("usage of %s = %+v", in.ID, u)
+		}
 	}
 
 	// Typed errors.
