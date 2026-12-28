@@ -25,7 +25,7 @@ jobs:
       contents: write # push the tag
       actions: read # read action-e2e runs
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Check the release and its e2e run

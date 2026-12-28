@@ -22,12 +22,12 @@ jobs:
       # The mirror below is built in this job: a trusted file:// mirror.
       KONTINER_TRUSTED_FILE_MIRROR: 'true'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Check root and subdirectory action metadata match
         run: |
           sed 's|"$GITHUB_ACTION_PATH/setup.sh"|"$GITHUB_ACTION_PATH/actions/kontiner-deploy/setup.sh"|' \
             actions/kontiner-deploy/action.yml | diff -u action.yml -
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
