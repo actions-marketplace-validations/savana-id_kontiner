@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -152,7 +153,9 @@ func TestSession(t *testing.T) {
 			io.WriteString(sio.Stderr, "warn")
 			return execstream.Result{ExitCode: 7}
 		}
-		return agent.RunSession(ctx, exec.CommandContext(ctx, "sh", "-c", `stty size; echo "TERM=$TERM"; read x; stty size; echo "got:$x"; exit 4`), s, sio)
+		cmd := exec.CommandContext(ctx, "sh", "-c", `stty size; echo "TERM=$TERM"; read x; stty size; echo "got:$x"; exit 4`)
+		cmd.Env = append(os.Environ(), "TERM="+s.Term)
+		return agent.RunSession(ctx, cmd, s, sio)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
