@@ -322,6 +322,9 @@ scraping:
 | `kontiner_instance_info` | `box`, `workload`, `instance_id`, `worker`, `revision`, `phase` | One series per instance (value 1) |
 | `kontiner_instance_cpu_cores` | `box`, `workload`, `instance_id` | CPU cores used over the worker's last report interval |
 | `kontiner_instance_memory_bytes` | `box`, `workload`, `instance_id` | Memory used (`memory.current`) at the worker's last report |
+| `kontiner_worker_host_cpu_used_cores`, `kontiner_worker_host_cpu_cores` | `worker` | CPU cores in use on the whole host, and how many it has |
+| `kontiner_worker_host_memory_used_bytes`, `kontiner_worker_host_memory_bytes` | `worker` | memory in use on the whole host, without what the kernel can free, and how much it has |
+| `kontiner_worker_disk_size_bytes` | `worker` | size of the filesystem of the worker's data directory |
 
 The instance label is `instance_id` because Prometheus sets `instance` to the
 scrape target. CPU and memory come from the workers' instance reports, the

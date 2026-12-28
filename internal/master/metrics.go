@@ -3,7 +3,9 @@ package master
 import (
 	"context"
 	"net/http"
+	"time"
 
+	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/metrics"
 	"github.com/savana-id/kontiner/internal/operation"
 )
@@ -72,6 +74,7 @@ func (m *Master) collectMetrics(_ context.Context) ([]metrics.Gauge, error) {
 		return nil, err
 	}
 	out := []metrics.Gauge{schedulable, disk, pressure, heartbeats, operations, volumeMoves}
+	out = append(out, hostGauges(nodes, time.Now())...)
 	out = append(out, m.hpaGauges()...)
 	out = append(out, m.verticalGauges()...)
 	return append(out, workloads...), nil
@@ -134,4 +137,36 @@ func (m *Master) verticalGauges() []metrics.Gauge {
 		change.Samples = append(change.Samples, metrics.Sample{Labels: map[string]string{"workload": s.Workload}, Value: v})
 	}
 	return []metrics.Gauge{cpu, mem, change}
+}
+
+// hostGauges are what each worker's whole host uses and has. A worker that
+// is silent, or does not measure, has no sample: its last values would look
+// current.
+func hostGauges(nodes []cluster.Node, now time.Time) []metrics.Gauge {
+	cpu := metrics.Gauge{Name: "kontiner_worker_host_cpu_used_cores", Help: "CPU cores in use on the worker's whole host."}
+	memory := metrics.Gauge{Name: "kontiner_worker_host_memory_used_bytes", Help: "Memory in use on the worker's whole host, without what the kernel can free."}
+	cpus := metrics.Gauge{Name: "kontiner_worker_host_cpu_cores", Help: "CPU cores of the worker's host."}
+	memoryTotal := metrics.Gauge{Name: "kontiner_worker_host_memory_bytes", Help: "Memory of the worker's host."}
+	disk := metrics.Gauge{Name: "kontiner_worker_disk_size_bytes", Help: "Size of the filesystem that kontiner_worker_reported_disk_free_bytes is of."}
+	for _, n := range nodes {
+		u := n.Usage
+		if u == nil || now.Sub(n.LastHeartbeat) > HeartbeatGrace {
+			continue
+		}
+		add := func(g *metrics.Gauge, v float64) {
+			g.Samples = append(g.Samples, metrics.Sample{Labels: map[string]string{"worker": n.Name}, Value: v})
+		}
+		if u.CPUCores != nil {
+			add(&cpu, *u.CPUCores)
+		}
+		if u.MemoryBytes != nil {
+			add(&memory, float64(*u.MemoryBytes))
+		}
+		add(&cpus, float64(u.Capacity.CPUMillis)/1000)
+		add(&memoryTotal, float64(u.Capacity.MemBytes))
+		if u.DiskBytes > 0 {
+			add(&disk, float64(u.DiskBytes))
+		}
+	}
+	return []metrics.Gauge{cpu, memory, cpus, memoryTotal, disk}
 }
