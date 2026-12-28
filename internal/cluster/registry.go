@@ -129,6 +129,8 @@ type Report struct {
 	Volumes []string
 	// Features are the protocol features the agent supports.
 	Features []string
+	// Usage is the host's use; nil (not measured) clears what was recorded.
+	Usage *NodeUsage
 }
 
 // ErrFenced means the node is fenced or presented a stale fence epoch.
@@ -146,7 +148,7 @@ func (r *NodeRegistry) ApplyReport(name string, rep Report) (Node, error) {
 		if rep.Address != "" {
 			n.Address = rep.Address
 		}
-		n.FreeDiskBytes, n.DiskPressure = rep.FreeDiskBytes, rep.DiskPressure
+		n.FreeDiskBytes, n.DiskPressure, n.Usage = rep.FreeDiskBytes, rep.DiskPressure, rep.Usage
 		n.LastHeartbeat = rep.At.UTC()
 		if rep.Volumes != nil {
 			n.Volumes = append([]string{}, rep.Volumes...)

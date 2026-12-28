@@ -18,6 +18,7 @@ import (
 
 	"github.com/savana-id/kontiner/internal/agent"
 	"github.com/savana-id/kontiner/internal/cluster"
+	"github.com/savana-id/kontiner/internal/hoststat"
 	"github.com/savana-id/kontiner/internal/podnet"
 	"github.com/savana-id/kontiner/internal/quantity"
 	"github.com/savana-id/kontiner/internal/version"
@@ -157,6 +158,16 @@ func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise strin
 	fmt.Fprintf(stdout, "worker connected mode: node %s, master %s, address %s\n", m.Node, m.Server, advertise)
 	s := &agent.Syncer{API: m, Exec: ex, Version: version.Version, Address: advertise, Log: stdout, Interval: interval,
 		Disk: func() (int64, bool) { return freeDisk(dataDir), false }}
+	host := hoststat.NewSampler(interval * 9 / 10)
+	s.Host = func() *cluster.NodeUsage {
+		u := host.Sample()
+		if u == nil {
+			return nil
+		}
+		x := *u
+		x.DiskBytes = diskSize(dataDir)
+		return &x
+	}
 	if cpu, ok := ex.(agent.CPUSource); ok {
 		s.CPU = cpu
 	}
@@ -201,6 +212,14 @@ func outboundIP(server string) string {
 	}
 	defer c.Close()
 	return c.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
+func diskSize(dir string) int64 {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return 0
+	}
+	return int64(st.Blocks) * st.Bsize
 }
 
 func freeDisk(dir string) int64 {

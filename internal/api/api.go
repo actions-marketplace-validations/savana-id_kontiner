@@ -427,6 +427,9 @@ type StatusReport struct {
 	// Features are the protocol features the agent supports (see
 	// cluster.FeatureRestoreHold).
 	Features []string `json:"features,omitempty"`
+	// Usage is only sent to a master that asks for it
+	// (AssignmentList.NodeUsage): an older one refuses unknown fields.
+	Usage *cluster.NodeUsage `json:"usage,omitempty"`
 }
 
 func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, id Identity) {
@@ -443,7 +446,7 @@ func (s *Server) nodeStatus(w http.ResponseWriter, r *http.Request, id Identity)
 		return
 	}
 	n, err := s.M.ReportStatus(name, cluster.Report{FenceEpoch: rep.FenceEpoch, AgentVersion: rep.AgentVersion, Address: rep.Address,
-		FreeDiskBytes: rep.FreeDiskBytes, DiskPressure: rep.DiskPressure, At: s.now(), Volumes: rep.Volumes, Features: rep.Features})
+		FreeDiskBytes: rep.FreeDiskBytes, DiskPressure: rep.DiskPressure, At: s.now(), Volumes: rep.Volumes, Features: rep.Features, Usage: rep.Usage})
 	if err != nil {
 		fromError(w, err)
 		return

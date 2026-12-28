@@ -112,6 +112,9 @@ type Syncer struct {
 	Ingress *IngressAcker
 	// CPU, when set, adds each running instance's CPU use to its report.
 	CPU CPUSource
+	// Host, when set, measures the whole host for the status report; nil
+	// when it cannot.
+	Host func() *cluster.NodeUsage
 
 	// cpuAt and cpuLast keep CPU samples at least Interval apart: the use
 	// over the short time between two triggered syncs is mostly noise.
@@ -123,6 +126,8 @@ type Syncer struct {
 	cpEpoch int64
 	listed  bool // an assignment list was received
 	fenced  bool
+	// nodeUsage: the master said that it takes the host's usage.
+	nodeUsage bool
 }
 
 // Run syncs every Interval, and soon after a change on the master or in a
@@ -222,7 +227,15 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		}
 		rep.Volumes = names
 	}
+	if s.Host != nil && s.nodeUsage {
+		rep.Usage = s.Host()
+	}
 	err := s.API.ReportStatus(ctx, rep)
+	if err != nil {
+		// It may be an older master now, which refuses a report with usage.
+		// The next report goes without, until a list asks for it again.
+		s.nodeUsage = false
+	}
 	// A stale control-plane epoch (the master's state was restored): the
 	// assignment list below carries the new one; resync from it.
 	if err != nil && !Fenced(err) && !StaleEpoch(err) {
@@ -240,6 +253,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		fmt.Fprintf(s.Log, "worker: control plane restored (epoch %d -> %d): reconciling to its assignments\n", s.cpEpoch, list.ControlPlaneEpoch)
 	}
 	s.epoch, s.cpEpoch, s.listed = list.FenceEpoch, list.ControlPlaneEpoch, true
+	s.nodeUsage = list.NodeUsage
 	if s.Ship != nil {
 		s.Ship.Update(list)
 	}

@@ -38,6 +38,8 @@ type AssignmentList struct {
 	// this node's agent as it last reported (for kt upgrade).
 	MasterVersion string `json:"masterVersion,omitempty"`
 	AgentVersion  string `json:"agentVersion,omitempty"`
+	// NodeUsage says that the master takes StatusReport.Usage.
+	NodeUsage bool `json:"nodeUsage,omitempty"`
 }
 
 // LogSink is the Loki the workers ship logs to: the monitoring Box's Loki
@@ -115,7 +117,7 @@ func (s *Server) nodeAssignments(w http.ResponseWriter, r *http.Request, id Iden
 		return
 	}
 	list := AssignmentList{FenceEpoch: epoch, ControlPlaneEpoch: s.controlPlaneEpoch(), Items: items, Volumes: vols, Network: &plan, RestoreHold: held,
-		MasterVersion: s.M.Version, AgentVersion: node.AgentVersion}
+		MasterVersion: s.M.Version, AgentVersion: node.AgentVersion, NodeUsage: true}
 	if port, err := s.M.LokiNodePort(); err != nil {
 		fromError(w, err)
 		return
