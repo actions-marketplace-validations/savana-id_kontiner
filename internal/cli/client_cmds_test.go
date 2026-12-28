@@ -440,10 +440,10 @@ func TestLogsFromWorker(t *testing.T) {
 	}
 }
 
-// kt exec runs a command in an instance on its worker, through the master,
-// and exits with the command's exit code.
-func TestExecOnWorker(t *testing.T) {
-	e := startAPI(t)
+// execEnv is a cluster with one worker and one instance on it.
+func execEnv(t *testing.T) (e *cliEnv, w *agent.Master, dir, id string) {
+	t.Helper()
+	e = startAPI(t)
 	if code, _, stderr := run("context", "add", "lab", "--server", e.url, "--credentials", e.creds); code != 0 {
 		t.Fatal(stderr)
 	}
@@ -456,40 +456,57 @@ func TestExecOnWorker(t *testing.T) {
 	if len(ins) != 1 {
 		t.Fatalf("instances: %+v", ins)
 	}
-	id := ins[0].ID
+	return e, w, filepath.Join(data, "instances"), ins[0].ID
+}
 
-	// Without an exec hook the worker answers with an error.
-	ctx1, cancel1 := context.WithCancel(context.Background())
-	go (&agent.LogServer{API: w, Dir: filepath.Join(data, "instances")}).Run(ctx1)
+// Without an exec hook the worker answers with an error. This is a test of
+// its own, because a worker has only one LogServer: a command given to one
+// that was just stopped fails.
+func TestExecWithoutHook(t *testing.T) {
+	_, w, dir, id := execEnv(t)
+	go (&agent.LogServer{API: w, Dir: dir}).Run(t.Context())
 	if code, _, stderr := run("exec", id, "--", "true"); code == 0 || !strings.Contains(stderr, "does not run commands") {
 		t.Errorf("no exec hook: %d %q", code, stderr)
 	}
-	cancel1()
+}
 
+// kt exec runs a command in an instance on its worker, through the master,
+// and exits with the command's exit code.
+func TestExecOnWorker(t *testing.T) {
+	e, w, dir, id := execEnv(t)
 	got := make(chan logrelay.ExecRequest, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go (&agent.LogServer{API: w, Dir: filepath.Join(data, "instances"), Exec: func(_ context.Context, r logrelay.ExecRequest) logrelay.ExecResult {
+	go (&agent.LogServer{API: w, Dir: dir, Exec: func(_ context.Context, r logrelay.ExecRequest) logrelay.ExecResult {
 		got <- r
 		return logrelay.ExecResult{ExitCode: 3, Stdout: []byte("out\x00\n"), Stderr: []byte("err\n")}
 	}}).Run(ctx)
+	// asked is what the worker was given for a command that has ended. It
+	// does not wait: run has a time limit of its own, and without a request
+	// by now, none comes.
+	asked := func(code int, stderr string) logrelay.ExecRequest {
+		t.Helper()
+		select {
+		case r := <-got:
+			return r
+		default:
+			nodes, err := e.m.Nodes.List()
+			t.Fatalf("the worker was not asked: exit %d, %q; nodes %+v %v, now %s", code, stderr, nodes, err, time.Now().UTC().Format(time.RFC3339Nano))
+			return logrelay.ExecRequest{}
+		}
+	}
 	code, out, stderr := run("exec", "--timeout", "5s", id, "--", "wget", "-qO-", "http://bar:8080/")
 	if code != 3 || out != "out\x00\n" || stderr != "err\n" {
 		t.Errorf("exec: %d %q %q", code, out, stderr)
 	}
-	select {
-	case r := <-got:
-		if r.Instance != id || strings.Join(r.Command, " ") != "wget -qO- http://bar:8080/" || r.TimeoutSeconds != 5 {
-			t.Errorf("worker got %+v", r)
-		}
-	default:
-		t.Error("the worker was not asked")
+	if r := asked(code, stderr); r.Instance != id || strings.Join(r.Command, " ") != "wget -qO- http://bar:8080/" || r.TimeoutSeconds != 5 {
+		t.Errorf("worker got %+v", r)
 	}
 	// Without "--" the command starts after the instance.
-	if code, _, _ := run("exec", id, "ls", "-l"); code != 3 {
-		t.Errorf("without --: %d", code)
+	if code, _, stderr = run("exec", id, "ls", "-l"); code != 3 {
+		t.Errorf("without --: %d %q", code, stderr)
 	}
-	if r := <-got; strings.Join(r.Command, " ") != "ls -l" {
+	if r := asked(code, stderr); strings.Join(r.Command, " ") != "ls -l" {
 		t.Errorf("without --: %+v", r)
 	}
 
