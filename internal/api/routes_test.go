@@ -51,6 +51,7 @@ var routeRoles = map[string]string{
 	"POST /api/v1/ingress/credentials":    "operator",
 	"POST /api/v1/volumes":                "operator",
 	"DELETE /api/v1/boxes/{name}":         "operator",
+	"POST /api/v1/boxes/{name}/delete":    "operator",
 	"POST /api/v1/exec":                   "operator",
 	"POST /api/v1/exec/session":           "operator",
 	"GET /api/v1/port-forward":            "operator",

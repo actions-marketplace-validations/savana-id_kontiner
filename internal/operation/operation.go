@@ -136,6 +136,12 @@ func (s *Store) Create(opType, target, idempotencyKey string) (Operation, error)
 	return s.CreateRequest(Request{Type: opType, Target: target, IdempotencyKey: idempotencyKey})
 }
 
+// Requested returns the operation that caller started with this idempotency
+// key, or store.ErrNotFound.
+func (s *Store) Requested(caller, idempotencyKey string) (Operation, error) {
+	return s.byIdempotency(caller + "\x00" + idempotencyKey)
+}
+
 // CreateRequest is Create with a payload fingerprint and caller identity.
 func (s *Store) CreateRequest(r Request) (Operation, error) {
 	opType, target := r.Type, r.Target

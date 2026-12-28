@@ -18,10 +18,10 @@ type ActionOptions struct {
 	// Empty: a random key, reused for the retries of this call. Reusing a
 	// key for a different request fails with ErrConflict.
 	IdempotencyKey string
-	// IfRevision, when not 0, makes a Rollback only if the Box's desired
-	// revision is still this one; otherwise it fails with ErrPrecondition
-	// and changes nothing. A master too old for it refuses the rollback, and
-	// the error is ErrIncompatible. The other actions do not have it: they
+	// IfRevision, when not 0, makes a Rollback or DeleteBox only if the
+	// Box's desired revision is still this one; otherwise it fails with
+	// ErrPrecondition and changes nothing. A master too old for it refuses
+	// the call, and the error is ErrIncompatible. The other actions do not have it: they
 	// fail when it is set.
 	IfRevision int64
 }
@@ -67,15 +67,31 @@ func (c *Client) DeleteInstance(ctx context.Context, id string, o ActionOptions)
 
 // DeleteBox removes a Box (operator identity only): its Workloads,
 // Services, and Ingresses go, its Volumes stay. Follow the operation with
-// WaitOperation.
+// WaitOperation. With IfRevision it deletes only what the caller saw: a Box
+// that was deleted and applied again has other revisions.
 func (c *Client) DeleteBox(ctx context.Context, box string, o ActionOptions) (*Result, error) {
+	if o.IfRevision != 0 {
+		body, err := json.Marshal(struct {
+			IfRevision int64 `json:"ifRevision"`
+		}{o.IfRevision})
+		if err != nil {
+			return nil, err
+		}
+		o.IfRevision = 0 // it is in the body
+		r, err := c.action(ctx, http.MethodPost, "/boxes/"+url.PathEscape(box)+"/delete", body, o)
+		var e *APIError
+		if errors.As(err, &e) && e.Code == "unknown" && (e.Status == http.StatusNotFound || e.Status == http.StatusMethodNotAllowed) { // the route
+			return nil, fmt.Errorf("%w: this master cannot delete a Box only if the revision is still the same; upgrade it", ErrIncompatible)
+		}
+		return r, err
+	}
 	return c.action(ctx, http.MethodDelete, "/boxes/"+url.PathEscape(box), nil, o)
 }
 
 // action sends a mutation that answers with an operation's result.
 func (c *Client) action(ctx context.Context, method, path string, body []byte, o ActionOptions) (*Result, error) {
 	if o.IfRevision != 0 {
-		return nil, errors.New("sdk: IfRevision is only for Rollback")
+		return nil, errors.New("sdk: IfRevision is only for Rollback and DeleteBox")
 	}
 	key := o.IdempotencyKey
 	if key == "" {

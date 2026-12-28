@@ -35,7 +35,21 @@ func TestDeleteBoxAPI(t *testing.T) {
 	if code, out := e.do(op, "DELETE", "/api/v1/boxes/nope", nil); code != http.StatusNotFound {
 		t.Errorf("unknown box: %d %v", code, out)
 	}
-	code, out := e.do(op, "DELETE", "/api/v1/boxes/web", nil)
+	const at = "/api/v1/boxes/web/delete"
+	if code, _ := e.do(ci, "POST", at, DeleteBoxRequest{IfRevision: 1}); code != http.StatusForbidden {
+		t.Errorf("deployer deleted at a revision: %d", code)
+	}
+	for body, want := range map[any]int{DeleteBoxRequest{}: 400, DeleteBoxRequest{IfRevision: -1}: 400, struct {
+		Revision int64 `json:"revision"`
+	}{1}: 400, DeleteBoxRequest{IfRevision: 2}: 412} {
+		if code, out := e.do(op, "POST", at, body); code != want {
+			t.Errorf("delete with %+v: %d %v", body, code, out)
+		}
+	}
+	if code, out := e.do(op, "GET", "/api/v1/boxes/web", nil); code != http.StatusOK {
+		t.Fatalf("deleted: %d %v", code, out)
+	}
+	code, out := e.do(op, "POST", at, DeleteBoxRequest{IfRevision: 1})
 	if code != http.StatusAccepted || out["box"] != "web" || out["operationId"] == nil {
 		t.Fatalf("delete: %d %v", code, out)
 	}
