@@ -6,15 +6,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/savana-id/kontiner/internal/cluster"
 	"github.com/savana-id/kontiner/internal/version"
+	"github.com/savana-id/kontiner/internal/volume"
 )
 
-// The worker reports the host's usage only to a master that takes it. An
+// The worker reports the usage of the host and its volumes only to a master that takes it. An
 // older master refuses a report with a field that it does not know, so a
 // worker that kept sending it would look dead to a master that was rolled
 // back.
@@ -28,7 +30,7 @@ func TestNodeUsageOnlyWhenTheMasterTakesIt(t *testing.T) {
 			}
 			if strings.HasSuffix(r.URL.Path, "/status") {
 				body, _ := io.ReadAll(r.Body)
-				if bytes.Contains(body, []byte(`"usage"`)) {
+				if bytes.Contains(body, []byte(`sage"`)) {
 					w.WriteHeader(http.StatusBadRequest)
 					io.WriteString(w, `{"error":{"code":"invalid","message":"invalid JSON body: json: unknown field \"usage\""}}`)
 					return
@@ -38,7 +40,7 @@ func TestNodeUsageOnlyWhenTheMasterTakesIt(t *testing.T) {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, r)
 			w.WriteHeader(rec.Code)
-			w.Write(bytes.ReplaceAll(rec.Body.Bytes(), []byte(`"nodeUsage":true`), []byte(`"nodeUsage":false`)))
+			w.Write(bytes.ReplaceAll(rec.Body.Bytes(), []byte(`Usage":true`), []byte(`Usage":false`)))
 		})
 	})
 	dir := t.TempDir()
@@ -50,7 +52,19 @@ func TestNodeUsageOnlyWhenTheMasterTakesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	cores, measured := 0.0, true
-	s := &Syncer{API: m, Exec: newFakeExec(), Version: version.Version, Log: io.Discard, Host: func() *cluster.NodeUsage {
+	store := volume.NewStore(filepath.Join(dir, "volumes"), volume.DirSubvolumer{})
+	for _, name := range []string{"data", "plain"} {
+		if _, err := store.Create(t.Context(), name, "w1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vols := &LocalVolumes{Store: store, Node: "w1", Measure: func(name string) (cluster.VolumeUsage, error) {
+		if !measured || name == "plain" {
+			return cluster.VolumeUsage{}, volume.ErrNoUsage
+		}
+		return cluster.VolumeUsage{UsedBytes: new(uint64), Unlimited: true}, nil
+	}}
+	s := &Syncer{API: m, Exec: newFakeExec(), Version: version.Version, Log: io.Discard, Volumes: vols, Host: func() *cluster.NodeUsage {
 		if !measured {
 			return nil
 		}
@@ -67,6 +81,13 @@ func TestNodeUsageOnlyWhenTheMasterTakesIt(t *testing.T) {
 		}
 		if u := n.Usage; (u != nil) != usage || usage && (u.CPUCores == nil || *u.CPUCores != 0 || u.Capacity.CPUMillis != 4000 || u.DiskBytes != 5) {
 			t.Errorf("%s: %+v", when, u)
+		}
+		v, ok := n.VolumeUsage["data"]
+		if _, plain := n.VolumeUsage["plain"]; plain || ok != usage || usage && (v.UsedBytes == nil || *v.UsedBytes != 0 || !v.Unlimited) {
+			t.Errorf("%s: volumes %+v", when, n.VolumeUsage)
+		}
+		if len(n.Volumes) != 2 {
+			t.Errorf("%s: volumes %v", when, n.Volumes)
 		}
 	}
 	step("before the master asked", false, false)

@@ -126,8 +126,9 @@ type Syncer struct {
 	cpEpoch int64
 	listed  bool // an assignment list was received
 	fenced  bool
-	// nodeUsage: the master said that it takes the host's usage.
-	nodeUsage bool
+	// nodeUsage and volumeUsage: the master said that it takes the usage of
+	// the host and of the volumes.
+	nodeUsage, volumeUsage bool
 }
 
 // Run syncs every Interval, and soon after a change on the master or in a
@@ -226,6 +227,9 @@ func (s *Syncer) Sync(ctx context.Context) error {
 			return fmt.Errorf("list volumes: %w", err)
 		}
 		rep.Volumes = names
+		if s.volumeUsage {
+			rep.VolumeUsage = s.Volumes.Usage(names)
+		}
 	}
 	if s.Host != nil && s.nodeUsage {
 		rep.Usage = s.Host()
@@ -234,7 +238,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if err != nil {
 		// It may be an older master now, which refuses a report with usage.
 		// The next report goes without, until a list asks for it again.
-		s.nodeUsage = false
+		s.nodeUsage, s.volumeUsage = false, false
 	}
 	// A stale control-plane epoch (the master's state was restored): the
 	// assignment list below carries the new one; resync from it.
@@ -253,7 +257,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		fmt.Fprintf(s.Log, "worker: control plane restored (epoch %d -> %d): reconciling to its assignments\n", s.cpEpoch, list.ControlPlaneEpoch)
 	}
 	s.epoch, s.cpEpoch, s.listed = list.FenceEpoch, list.ControlPlaneEpoch, true
-	s.nodeUsage = list.NodeUsage
+	s.nodeUsage, s.volumeUsage = list.NodeUsage, list.VolumeUsage
 	if s.Ship != nil {
 		s.Ship.Update(list)
 	}
