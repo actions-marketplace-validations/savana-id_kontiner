@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -67,6 +68,7 @@ func (s *Server) logRoutes(mux *router) {
 
 // logRequests long-polls for the log requests addressed to the caller's
 // node: it answers as soon as there is one, or with none after ?wait.
+// ?received=ID,ID names the requests of the last answer that arrived.
 func (s *Server) logRequests(w http.ResponseWriter, r *http.Request, id Identity) {
 	if r.PathValue("name") != id.Name {
 		writeErr(w, http.StatusForbidden, CodeForbidden, "a worker may only act on its own node")
@@ -83,7 +85,12 @@ func (s *Server) logRequests(w http.ResponseWriter, r *http.Request, id Identity
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
-	items := s.logs.Take(ctx, id.Name)
+	var items []logrelay.Request
+	if q := r.URL.Query(); q.Has("received") {
+		items = s.logs.TakeAfter(ctx, id.Name, strings.Split(q.Get("received"), ","))
+	} else {
+		items = s.logs.Take(ctx, id.Name)
+	}
 	if items == nil {
 		items = []logrelay.Request{}
 	}
@@ -203,9 +210,12 @@ func (s *Server) getLogs(w http.ResponseWriter, r *http.Request, id Identity) {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				msg := fmt.Sprintf("worker %s did not answer within %s (its agent may be older than the master)", node, logWait)
+				if errors.Is(err, logrelay.ErrLost) {
+					msg = fmt.Sprintf("the connection of worker %s broke; try again", node)
+				}
 				for _, id := range ids {
-					resp.Errors = append(resp.Errors, LogError{Instance: id, Node: node,
-						Message: fmt.Sprintf("worker %s did not answer within %s (its agent may be older than the master)", node, logWait)})
+					resp.Errors = append(resp.Errors, LogError{Instance: id, Node: node, Message: msg})
 				}
 				return
 			}

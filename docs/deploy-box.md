@@ -415,6 +415,9 @@ interactive. Input and output stream both ways until the command exits, and
 - **Without `-i`/`-t`** there is no terminal and no stdin. The command
   runs to completion, for at most `--timeout` (default 30s, at most 10m).
   Output is limited to 320 KiB per stream.
+- **Lost connections:** if the worker's connection breaks while it is given the
+  command, `kt exec` fails as soon as the worker is back. The command is never
+  sent twice. It has probably not run, but check before you repeat it.
 - **Options go before the instance ID.** Everything after `--` is the command.
 - **Access:** only operator identities may use it. The master logs when
   each command starts and ends (`audit: exec in ...`, `audit: exec session

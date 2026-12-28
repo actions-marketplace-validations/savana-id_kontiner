@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -197,7 +198,7 @@ func TestExecSessionUnsupported(t *testing.T) {
 	defer ocancel()
 	go func() {
 		for octx.Err() == nil {
-			reqs, err := w.LogRequests(octx)
+			reqs, err := w.LogRequests(octx, nil)
 			if err != nil {
 				continue
 			}
@@ -270,4 +271,35 @@ func openTestPTY() (*os.File, *os.File, error) {
 		return nil, nil, err
 	}
 	return ptm, pts, nil
+}
+
+// losing is a worker's connection that breaks as it is given its first
+// request.
+type losing struct {
+	agent.LogAPI
+	lost bool
+}
+
+func (l *losing) LogRequests(ctx context.Context, received []string) ([]logrelay.Request, error) {
+	reqs, err := l.LogAPI.LogRequests(ctx, received)
+	if len(reqs) > 0 && !l.lost {
+		l.lost = true
+		return nil, errors.New("connection broken by the test")
+	}
+	return reqs, err
+}
+
+// A session whose announcement is lost ends with an error, not a long wait.
+func TestExecSessionLost(t *testing.T) {
+	_, w, data, id := sessionEnv(t)
+	go (&agent.LogServer{API: &losing{LogAPI: w}, Dir: filepath.Join(data, "instances")}).Run(t.Context())
+	withStdin(t, strings.NewReader(""))
+	began := time.Now()
+	code, _, stderr := run("exec", "-i", id, "--", "sh")
+	if code == 0 || !strings.Contains(stderr, "not sent again") {
+		t.Errorf("lost session: %d %q", code, stderr)
+	}
+	if d := time.Since(began); d > 5*time.Second {
+		t.Errorf("the caller waited %s", d)
+	}
 }

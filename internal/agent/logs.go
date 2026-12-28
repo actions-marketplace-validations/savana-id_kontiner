@@ -18,7 +18,8 @@ import (
 // LogAPI is the part of the master API the log server uses.
 type LogAPI interface {
 	// LogRequests long-polls for log requests addressed to this node.
-	LogRequests(ctx context.Context) ([]logrelay.Request, error)
+	// received are the IDs of those that the last answered poll brought.
+	LogRequests(ctx context.Context, received []string) ([]logrelay.Request, error)
 	LogReply(ctx context.Context, r logrelay.Reply) error
 }
 
@@ -46,8 +47,9 @@ type LogServer struct {
 func (l *LogServer) Run(ctx context.Context) {
 	delay := time.Second
 	reported := ""
+	received := []string{} // kept until a poll is answered: the master must learn of them
 	for ctx.Err() == nil {
-		reqs, err := l.API.LogRequests(ctx)
+		reqs, err := l.API.LogRequests(ctx, received)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -68,7 +70,10 @@ func (l *LogServer) Run(ctx context.Context) {
 			delay = min(2*delay, time.Minute)
 			continue
 		}
-		delay, reported = time.Second, ""
+		delay, reported, received = time.Second, "", received[:0]
+		for _, req := range reqs {
+			received = append(received, req.ID)
+		}
 		for _, req := range reqs {
 			if req.Session != nil {
 				go l.runSession(ctx, req)

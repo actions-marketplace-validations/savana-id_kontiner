@@ -417,11 +417,11 @@ func (m *Master) ReportInstances(ctx context.Context, r api.InstanceReport) (api
 }
 
 // LogRequests long-polls the master for log requests for this node.
-func (m *Master) LogRequests(ctx context.Context) ([]logrelay.Request, error) {
+func (m *Master) LogRequests(ctx context.Context, received []string) ([]logrelay.Request, error) {
 	var l struct {
 		Items []logrelay.Request `json:"items"`
 	}
-	err := call(ctx, m.HTTP, http.MethodGet, m.nodeURL("/log-requests?wait=20s"), nil, &l)
+	err := call(ctx, m.HTTP, http.MethodGet, m.nodeURL("/log-requests?wait=20s&received="+url.QueryEscape(strings.Join(received, ","))), nil, &l)
 	return l.Items, err
 }
 

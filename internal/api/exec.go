@@ -44,6 +44,13 @@ type ExecResponse struct {
 // couldNotRun is the result in the audit log of a command that did not start.
 const couldNotRun = "could not run"
 
+// lostOnTheWay is the result of a command that the worker did not confirm.
+const lostOnTheWay = "lost on the way to the worker"
+
+func lostMessage(node string) string {
+	return fmt.Sprintf("the connection of worker %s broke while it was given the command, which was not sent again. It has probably not run: check before you repeat it", node)
+}
+
 func (s *Server) execRoutes(mux *router) {
 	// Operators only: a deployer may change its Box's spec, not run
 	// arbitrary commands inside instances.
@@ -82,6 +89,11 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request, id Identity) {
 	rep, err := s.logs.Ask(ctx, node, logrelay.Request{Instances: []string{req.Instance},
 		Exec: &logrelay.ExecRequest{Instance: req.Instance, Command: req.Command, TimeoutSeconds: int(timeout / time.Second)}})
 	if err != nil {
+		if errors.Is(err, logrelay.ErrLost) {
+			result = lostOnTheWay
+			writeErr(w, http.StatusBadGateway, CodeInternal, lostMessage(node))
+			return
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			writeErr(w, http.StatusGatewayTimeout, CodeInternal, fmt.Sprintf("worker %s did not answer within %s", node, timeout+execAnswerSlack))
 			return

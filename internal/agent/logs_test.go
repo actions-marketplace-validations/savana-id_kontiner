@@ -131,7 +131,7 @@ func TestLogsThroughMaster(t *testing.T) {
 	// A worker cannot pick up another node's requests.
 	w1, _ := ConnectMaster(dirs["w1"])
 	w1.Node = "w2"
-	if _, err := w1.LogRequests(ctx); err == nil || !strings.Contains(err.Error(), "own node") {
+	if _, err := w1.LogRequests(ctx, nil); err == nil || !strings.Contains(err.Error(), "own node") {
 		t.Errorf("w1 polled w2's requests: %v", err)
 	}
 }
