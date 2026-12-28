@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -41,7 +43,8 @@ type Network struct {
 	modeLogged  bool
 	ipForward   func() bool
 	readFile    func(string) ([]byte, error)
-	local       map[string]member // instance ID -> its address and Box, on this worker
+	local       map[string]member     // instance ID -> its address and Box, on this worker
+	detached    map[netip.Addr]string // detached IP -> its previous Box, until the plan drops it
 	gateway     netip.Addr
 	stopDNS     context.CancelFunc
 	listenDNS   func(addr string) (net.PacketConn, error)
@@ -91,7 +94,8 @@ func New(ctx context.Context, o Options) (*Network, error) {
 		o.ListenDNS = func(addr string) (net.PacketConn, error) { return net.ListenPacket("udp4", addr) }
 	}
 	n := &Network{runner: o.Runner, hook: o.HookBinary, ipam: ipam, dns: &DNS{Upstreams: o.Upstreams},
-		proxy: &Proxy{Dial: o.Dial, Log: o.Log}, log: o.Log, ctx: ctx, listenDNS: o.ListenDNS, local: map[string]member{},
+		proxy: &Proxy{Dial: o.Dial, Log: o.Log}, log: o.Log, ctx: ctx, listenDNS: o.ListenDNS,
+		local: map[string]member{}, detached: map[netip.Addr]string{},
 		portMode: o.NodePortMode, ipForward: ipForward, readFile: readHostFile}
 	go func() {
 		<-ctx.Done()
@@ -127,6 +131,11 @@ func (n *Network) Apply(ctx context.Context, p Plan) error {
 		}
 	}
 	n.plan = p
+	for ip, oldBox := range n.detached {
+		if !slices.Contains(p.Boxes[oldBox], ip.String()) {
+			delete(n.detached, ip)
+		}
+	}
 	ports := append(append([]NodePort(nil), p.NodePorts...), p.HostPorts...)
 	n.syncTrackingLocked(ctx, p, ports)
 	if err := n.syncFirewallLocked(ctx); err != nil {
@@ -155,18 +164,102 @@ func (n *Network) Apply(ctx context.Context, p Plan) error {
 	return errors.Join(hostErr, proxyErr, n.syncForwardLocked(ctx))
 }
 
-// boxes is the Box membership the firewall and DNS enforce: the master's
-// view, plus this worker's own instances, which join their Box's set as
-// soon as they get an address, before the master hears of them.
-func (n *Network) boxesLocked() map[string][]string {
-	out := map[string][]string{}
+// effectiveViewLocked builds the Box membership, Ingress, Shared, and Names
+// views that the firewall and DNS enforce: the master's plan overridden by
+// this worker's own Attach and Detach decisions. An instance joins its Box
+// immediately on Attach, and an address detached from a Box loses that Box's
+// membership (plus its Ingress and Shared entries) immediately, even while
+// this or other workers still hold a stale master plan.
+func (n *Network) effectiveViewLocked() (boxes map[string][]string, ingress *IngressAccess, shared []SharedService, names map[string][]string) {
+	owner := make(map[string]string, len(n.local))
+	for _, m := range n.local {
+		owner[m.ip.String()] = m.box
+	}
+	dropIP := func(ip, box string) bool {
+		if b, ok := owner[ip]; ok {
+			return b != box
+		}
+		if a, err := netip.ParseAddr(ip); err == nil {
+			if _, ok := n.detached[a]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	dropIngressIP := func(ip string) bool {
+		if a, err := netip.ParseAddr(ip); err == nil {
+			if _, ok := n.detached[a]; ok {
+				return true
+			}
+		}
+		if b, ok := owner[ip]; ok {
+			for pb, ips := range n.plan.Boxes {
+				if pb != b && slices.Contains(ips, ip) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	boxes = make(map[string][]string, len(n.plan.Boxes))
 	for b, ips := range n.plan.Boxes {
-		out[b] = append(out[b], ips...)
+		for _, ip := range ips {
+			if !dropIP(ip, b) {
+				boxes[b] = append(boxes[b], ip)
+			}
+		}
 	}
 	for _, m := range n.local {
-		out[m.box] = append(out[m.box], m.ip.String())
+		boxes[m.box] = append(boxes[m.box], m.ip.String())
 	}
-	return out
+	if in := n.plan.Ingress; in != nil {
+		cp := &IngressAccess{}
+		for _, s := range in.Sources {
+			if !dropIngressIP(s) {
+				cp.Sources = append(cp.Sources, s)
+			}
+		}
+		for _, ep := range in.Backends {
+			if ap, err := netip.ParseAddrPort(ep); err == nil && dropIngressIP(ap.Addr().String()) {
+				continue
+			}
+			cp.Backends = append(cp.Backends, ep)
+		}
+		if len(cp.Sources) > 0 && len(cp.Backends) > 0 {
+			ingress = cp
+		}
+	}
+	if len(n.plan.Shared) > 0 {
+		shared = make([]SharedService, len(n.plan.Shared))
+		for i, sh := range n.plan.Shared {
+			cp := sh
+			cp.Addresses = nil
+			cp.Ready = nil
+			for _, ip := range sh.Addresses {
+				if !dropIP(ip, sh.Box) {
+					cp.Addresses = append(cp.Addresses, ip)
+				}
+			}
+			for _, ip := range sh.Ready {
+				if !dropIP(ip, sh.Box) {
+					cp.Ready = append(cp.Ready, ip)
+				}
+			}
+			shared[i] = cp
+		}
+	}
+	if len(n.plan.Names) > 0 {
+		names = make(map[string][]string, len(n.plan.Names))
+		for name, ips := range n.plan.Names {
+			_, box, _ := strings.Cut(name, ".")
+			for _, ip := range ips {
+				if !dropIP(ip, box) {
+					names[name] = append(names[name], ip)
+				}
+			}
+		}
+	}
+	return boxes, ingress, shared, names
 }
 
 // syncFirewallLocked reloads the firewall if membership changed and gives
@@ -175,8 +268,8 @@ func (n *Network) syncFirewallLocked(ctx context.Context) error {
 	if n.plan.Subnet == "" {
 		return nil
 	}
-	boxes := n.boxesLocked()
-	f := Firewall{ClusterCIDR: n.plan.ClusterCIDR, Subnet: n.plan.Subnet, Boxes: boxes, Ingress: n.plan.Ingress, Shared: n.plan.Shared, KernelPorts: n.portMode != NodePortProxy}
+	boxes, ingress, shared, names := n.effectiveViewLocked()
+	f := Firewall{ClusterCIDR: n.plan.ClusterCIDR, Subnet: n.plan.Subnet, Boxes: boxes, Ingress: ingress, Shared: shared, KernelPorts: n.portMode != NodePortProxy}
 	for _, peer := range n.plan.Peers {
 		f.Peers = append(f.Peers, peer.Address)
 	}
@@ -194,7 +287,7 @@ func (n *Network) syncFirewallLocked(ctx context.Context) error {
 			}
 		}
 	}
-	n.dns.SetView(n.plan.Names, boxOf, n.plan.Shared)
+	n.dns.SetView(names, boxOf, shared)
 	return nil
 }
 
@@ -225,10 +318,17 @@ func (n *Network) Attach(id, box, dir string) (Attachment, error) {
 		return Attachment{}, err
 	}
 	n.mu.Lock()
+	prev, hadDetached := n.detached[ip]
+	if hadDetached && prev == box {
+		delete(n.detached, ip)
+	}
 	n.local[id] = member{ip: ip, box: box}
 	err = n.syncFirewallLocked(context.Background())
 	if err != nil {
 		delete(n.local, id)
+		if hadDetached {
+			n.detached[ip] = prev
+		}
 	}
 	n.mu.Unlock()
 	if err != nil {
@@ -260,6 +360,7 @@ func (n *Network) Detach(ctx context.Context, id string) error {
 	delete(n.local, id)
 	var err error
 	if had {
+		n.detached[gone.ip] = gone.box
 		err = errors.Join(n.dropEndpointLocked(ctx, gone.ip), n.syncFirewallLocked(ctx))
 	}
 	n.mu.Unlock()

@@ -76,9 +76,11 @@ func (f Firewall) key() string { return Ruleset(f) }
 //     (the bridge table filters frames between bridge ports) and on others
 //     (the inet table filters routed packets);
 //   - the ingress controller's instances reach the Ingress backends, on
-//     their ports only (and the backends answer them);
+//     their ports only (and the backends send only replies to those
+//     connections);
 //   - instances of the Boxes a Service is shared with reach its instances,
-//     on its target port only (and those instances answer them);
+//     on its target port only (and those instances send only replies to
+//     those connections);
 //   - other workers reach this worker's instances (NodePort proxy hops),
 //     directly or through the IP-in-IP tunnel, which accepts packets only
 //     from them;
@@ -119,17 +121,17 @@ func Ruleset(f Firewall) string {
 			fmt.Fprintf(&sets, "\tset ingress_src {\n\t\ttype ipv4_addr\n\t\tcomment \"ingress controller\"\n\t\telements = { %s }\n\t}\n", strings.Join(src, ", "))
 			fmt.Fprintf(&sets, "\tset ingress_dst {\n\t\ttype ipv4_addr . inet_service\n\t\tcomment \"ingress backends\"\n\t\telements = { %s }\n\t}\n", strings.Join(dst, ", "))
 			sameBox.WriteString("\t\tip saddr @ingress_src ip daddr . tcp dport @ingress_dst accept\n")
-			sameBox.WriteString("\t\tip saddr . tcp sport @ingress_dst ip daddr @ingress_src accept\n")
+			sameBox.WriteString("\t\tip saddr . tcp sport @ingress_dst ip daddr @ingress_src ct state established,related ct direction reply accept\n")
 		}
 	}
 	open, pairs := sharedAccess(f)
 	if len(open) > 0 {
 		fmt.Fprintf(&sets, "\tset shared_open {\n\t\ttype ipv4_addr . inet_service\n\t\tcomment \"services shared with every box\"\n\t\telements = { %s }\n\t}\n", strings.Join(open, ", "))
-		fmt.Fprintf(&sameBox, "\t\tip saddr %[1]s ip daddr . tcp dport @shared_open accept\n\t\tip saddr . tcp sport @shared_open ip daddr %[1]s accept\n", f.ClusterCIDR)
+		fmt.Fprintf(&sameBox, "\t\tip saddr %[1]s ip daddr . tcp dport @shared_open accept\n\t\tip saddr . tcp sport @shared_open ip daddr %[1]s ct state established,related ct direction reply accept\n", f.ClusterCIDR)
 	}
 	if len(pairs) > 0 {
 		fmt.Fprintf(&sets, "\tset shared_pairs {\n\t\ttype ipv4_addr . ipv4_addr . inet_service\n\t\tcomment \"client . shared service\"\n\t\telements = { %s }\n\t}\n", strings.Join(pairs, ", "))
-		sameBox.WriteString("\t\tip saddr . ip daddr . tcp dport @shared_pairs accept\n\t\tip daddr . ip saddr . tcp sport @shared_pairs accept\n")
+		sameBox.WriteString("\t\tip saddr . ip daddr . tcp dport @shared_pairs accept\n\t\tip daddr . ip saddr . tcp sport @shared_pairs ct state established,related ct direction reply accept\n")
 	}
 	elements := ""
 	if len(peers) > 0 {
@@ -154,7 +156,7 @@ table inet kontiner {
 		type filter hook forward priority filter; policy accept;
 		oifname "%[7]s" tcp flags syn tcp option maxseg size set rt mtu
 		iifname "%[7]s" ip saddr != %[1]s drop
-		ip daddr %[1]s ct state established,related accept
+		ip saddr != %[1]s ip daddr %[1]s ct state established,related accept
 		ip saddr @peers ip daddr %[2]s accept
 %[6]s%[8]s		ip daddr %[1]s drop
 	}
