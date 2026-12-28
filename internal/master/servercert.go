@@ -17,8 +17,8 @@ import (
 // APIServerCert returns the API server certificate and key for the given
 // hostnames and IPs, issuing a new one when none exists, when it does not
 // cover every requested name, or when it is past ca.RenewAfter of its
-// lifetime. Starting the server is therefore also how the API certificate is
-// rotated.
+// lifetime. A running server calls it again now and then to renew its
+// certificate (api.RenewingTLSConfig).
 func (m *Master) APIServerCert(hosts []string, now time.Time) (certPEM, keyPEM []byte, issued bool, err error) {
 	return m.serverCert("api", hosts, now)
 }
@@ -53,7 +53,7 @@ func (m *Master) serverCert(base string, hosts []string, now time.Time) (certPEM
 			dns = append(dns, h)
 		}
 	}
-	certPEM, keyPEM, err = m.CA.IssueServer(hosts[0], dns, ips)
+	certPEM, keyPEM, err = m.CA.IssueServerAt(hosts[0], dns, ips, now)
 	if err != nil {
 		return nil, nil, false, err
 	}

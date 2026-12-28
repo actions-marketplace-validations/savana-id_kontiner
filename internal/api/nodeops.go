@@ -30,7 +30,7 @@ type ReleaseRequest struct {
 	Force bool `json:"force,omitempty"`
 }
 
-func (s *Server) nodeOpRoutes(mux *http.ServeMux) {
+func (s *Server) nodeOpRoutes(mux *router) {
 	mux.HandleFunc("POST /api/v1/nodes/{name}/drain", s.requireID(s.drainNode, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/nodes/{name}/drain", s.require(s.drainStatus, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/fence", s.requireID(s.fenceNode, ca.RoleOperator))

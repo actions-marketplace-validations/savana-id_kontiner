@@ -22,7 +22,7 @@ type ConfigResponse struct {
 	Warning string `json:"warning,omitempty"`
 }
 
-func (s *Server) configRoutes(mux *http.ServeMux) {
+func (s *Server) configRoutes(mux *router) {
 	roles := []string{ca.RoleOperator, ca.RoleDeployer}
 	mux.HandleFunc("GET /api/v1/configs", s.requireID(list(s.M.ListAllConfigs, func(x master.ConfigSummary) string { return x.Box }), roles...))
 	mux.HandleFunc("GET /api/v1/boxes/{name}/configs/{config}", s.requireID(s.getConfig, roles...))

@@ -14,7 +14,7 @@ import (
 	"github.com/savana-id/kontiner/sdk"
 )
 
-func (s *Server) secretRoutes(mux *http.ServeMux) {
+func (s *Server) secretRoutes(mux *router) {
 	mux.HandleFunc("GET /api/v1/external-secrets", s.requireID(list(s.M.ListExternalSecrets, func(x master.ExternalSecretSummary) string { return x.Box }), ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/secrets", s.requireID(list(s.M.ListAllSecrets, func(x master.SecretSummary) string { return x.Box }), ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/boxes/{name}/secrets", s.requireID(s.listSecrets, ca.RoleOperator, ca.RoleDeployer))
@@ -314,6 +314,7 @@ func (s *Server) instanceMaterial(w http.ResponseWriter, r *http.Request, id Ide
 			writeErr(w, http.StatusBadRequest, CodeInvalid, "invalid instance CSR")
 			return
 		}
+		s.audit(id, "issue API identity for box "+a.Box+" instance "+a.InstanceID)
 		reply.Certificate = string(cert)
 		reply.CACertificate = string(s.M.CA.CertPEM())
 	}

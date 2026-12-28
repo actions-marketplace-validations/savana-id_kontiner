@@ -41,7 +41,10 @@ type ExecResponse struct {
 	logrelay.ExecResult
 }
 
-func (s *Server) execRoutes(mux *http.ServeMux) {
+// couldNotRun is the result in the audit log of a command that did not start.
+const couldNotRun = "could not run"
+
+func (s *Server) execRoutes(mux *router) {
 	// Operators only: a deployer may change its Box's spec, not run
 	// arbitrary commands inside instances.
 	mux.HandleFunc("POST /api/v1/exec", s.requireID(s.exec, ca.RoleOperator))
@@ -65,7 +68,12 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 
-	s.audit(id, fmt.Sprintf("exec in %s on %s: %s", req.Instance, node, auditCommand(req.Command)))
+	what := fmt.Sprintf("exec in %s on %s: %s", req.Instance, node, logrelay.ProgramName(req.Command))
+	s.audit(id, what)
+	began, result := s.now(), "no answer from the worker"
+	defer func() {
+		s.audit(id, fmt.Sprintf("%s ended after %s: %s", what, s.now().Sub(began).Round(time.Second), result))
+	}()
 	// The server's write timeout is sized for quick calls; this one may wait
 	// for the whole command.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + execAnswerSlack + 10*time.Second))
@@ -86,8 +94,12 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	if rep.Exec.Error != "" {
+		result = couldNotRun // the message goes to the caller only: it can quote the command
 		writeErr(w, http.StatusConflict, CodeConflict, rep.Exec.Error)
 		return
+	}
+	if result = fmt.Sprintf("exit %d", rep.Exec.ExitCode); rep.Exec.TimedOut {
+		result += " (timed out)"
 	}
 	writeJSON(w, http.StatusOK, ExecResponse{Instance: req.Instance, Node: node, ExecResult: *rep.Exec})
 }
@@ -149,19 +161,4 @@ func (s *Server) sessionNode(w http.ResponseWriter, instance string) (node strin
 		return "", false
 	}
 	return node, true
-}
-
-// auditCommand quotes a command for the audit log, cut to a readable size.
-func auditCommand(cmd []string) string {
-	var b strings.Builder
-	for i, a := range cmd {
-		if i > 0 {
-			b.WriteByte(' ')
-		}
-		fmt.Fprintf(&b, "%q", a)
-		if b.Len() > 300 {
-			return b.String()[:300] + "…"
-		}
-	}
-	return b.String()
 }

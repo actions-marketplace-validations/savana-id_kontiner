@@ -180,6 +180,16 @@ every rejection on the public listener is logged in the master journal
 (`audit: public …`, with the identity, certificate serial, source IP, method,
 path, and status; no headers, bodies, or credentials).
 
+The private listener logs every change in the same way (`audit: private …`),
+including Secrets, Configs, enrollment tokens, and issued credentials. It
+leaves out reads and the reports that workers and plugins send all the time.
+Changes made with `kt master …` on the master host do not pass through the API
+and are not in this log. To read it:
+
+```sh
+journalctl -u kontiner-master | grep 'audit:'
+```
+
 ### 1. Firewall and NAT
 
 Open the public port only to an allowlist of operators/CI. An example with

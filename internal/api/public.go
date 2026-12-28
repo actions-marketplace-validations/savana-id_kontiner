@@ -3,8 +3,6 @@ package api
 import (
 	"crypto/tls"
 	"fmt"
-	"log"
-	"net"
 	"net/http"
 	"time"
 
@@ -47,8 +45,12 @@ func PublicTLSConfig(authority *ca.CA, serverCertPEM, serverKeyPEM []byte) (*tls
 	if err != nil {
 		return nil, err
 	}
+	return requireClientCert(cfg), nil
+}
+
+func requireClientCert(cfg *tls.Config) *tls.Config {
 	cfg.ClientAuth = tls.RequireAndVerifyClientCert
-	return cfg, nil
+	return cfg
 }
 
 // PublicHandler wraps the API handler (from Handler) for the public
@@ -80,52 +82,9 @@ func (s *Server) PublicHandler(api http.Handler, maxLifetime time.Duration) http
 		}
 		mux.ServeHTTP(w, r)
 	})
-	return s.publicAudit(gate)
-}
-
-// publicAudit logs mutations and refusals on the public listener.
-func (s *Server) publicAudit(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
-		if r.Method == http.MethodGet && rec.status < 400 {
-			return
-		}
-		who := "unauthenticated"
-		if id, ok := identity(r); ok {
-			who = fmt.Sprintf("%s (%s, serial %s)", id.Name, id.Role, id.Cert.SerialNumber.Text(16))
-		}
-		src, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			src = r.RemoteAddr
-		}
-		log.Printf("audit: public %s %s -> %d by %s from %s", r.Method, r.URL.Path, rec.status, who, src)
+	return audited("public", gate, func(r *http.Request, status int) bool {
+		return r.Method != http.MethodGet || status >= 400
 	})
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	status int
-	wrote  bool
-}
-
-func (r *statusRecorder) WriteHeader(code int) {
-	if !r.wrote {
-		r.status, r.wrote = code, true
-	}
-	r.ResponseWriter.WriteHeader(code)
-}
-
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	r.wrote = true
-	return r.ResponseWriter.Write(b)
-}
-
-// Flush keeps streaming responses working through the recorder.
-func (r *statusRecorder) Flush() {
-	if f, ok := r.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
 }
 
 // notRevoked refuses a revoked identity. An unreadable revocation list

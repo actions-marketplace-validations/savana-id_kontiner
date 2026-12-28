@@ -59,7 +59,7 @@ type LogsResponse struct {
 	Truncated bool `json:"truncated,omitempty"`
 }
 
-func (s *Server) logRoutes(mux *http.ServeMux) {
+func (s *Server) logRoutes(mux *router) {
 	mux.HandleFunc("GET /api/v1/logs", s.requireID(s.getLogs, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("GET /api/v1/nodes/{name}/log-requests", s.requireID(s.logRequests, ca.RoleWorker))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/log-replies", s.requireID(s.logReply, ca.RoleWorker))

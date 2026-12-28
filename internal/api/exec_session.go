@@ -115,7 +115,7 @@ func (ss *sessions) claim(id, node string, a *attachment) bool {
 	return true
 }
 
-func (s *Server) sessionRoutes(mux *http.ServeMux) {
+func (s *Server) sessionRoutes(mux *router) {
 	mux.HandleFunc("GET /api/v1/port-forward", s.requireID(func(w http.ResponseWriter, r *http.Request, _ Identity) {
 		q := r.URL.Query()
 		port, _ := strconv.Atoi(q.Get("port"))
@@ -187,8 +187,11 @@ func (s *Server) execSession(w http.ResponseWriter, r *http.Request, id Identity
 	case !start.Stdin:
 		mode = "no stdin"
 	}
-	s.audit(id, fmt.Sprintf("exec session %.8s in %s on %s (%s): %s", sid, start.Instance, node, mode, auditCommand(start.Command)))
-	began := s.now()
+	s.audit(id, fmt.Sprintf("exec session %.8s in %s on %s (%s): %s", sid, start.Instance, node, mode, logrelay.ProgramName(start.Command)))
+	began, result := s.now(), "no answer from the worker"
+	defer func() { // however it ends
+		s.audit(id, fmt.Sprintf("exec session %.8s in %s on %s ended after %s: %s", sid, start.Instance, node, s.now().Sub(began).Round(time.Second), result))
+	}()
 
 	// Announce the session. A worker that knows sessions takes the request
 	// and attaches; an older one answers it with logs.
@@ -208,11 +211,13 @@ func (s *Server) execSession(w http.ResponseWriter, r *http.Request, id Identity
 			writeErr(w, http.StatusNotImplemented, CodeIncompatible, fmt.Sprintf("worker %s does not support interactive exec (its agent is older than the master)", node))
 			return
 		}
-		return // the client left
+		result = "the client left"
+		return
 	case <-time.After(sessionAttachWait):
 		writeErr(w, http.StatusGatewayTimeout, CodeInternal, fmt.Sprintf("worker %s did not join the session within %s", node, sessionAttachWait))
 		return
 	case <-r.Context().Done():
+		result = "the client left"
 		return
 	}
 	stopAsk()
@@ -293,7 +298,7 @@ func (s *Server) execSession(w http.ResponseWriter, r *http.Request, id Identity
 	}()
 	idle := time.NewTimer(sessionIdle)
 	defer idle.Stop()
-	result := "the worker left"
+	result = "the worker left"
 	for done := false; !done; {
 		select {
 		case f, ok := <-frames:
@@ -331,7 +336,6 @@ func (s *Server) execSession(w http.ResponseWriter, r *http.Request, id Identity
 			result, done = "the client left", true
 		}
 	}
-	s.audit(id, fmt.Sprintf("exec session %.8s in %s ended after %s: %s", sid, start.Instance, s.now().Sub(began).Round(time.Second), result))
 }
 
 type workerFrame struct {
@@ -345,7 +349,7 @@ func exitOf(p []byte) string {
 		return "unknown"
 	}
 	if res.Error != "" {
-		return fmt.Sprintf("%d (%s)", res.ExitCode, res.Error)
+		return fmt.Sprintf("%d (%s)", res.ExitCode, couldNotRun) // the message can quote the command
 	}
 	return fmt.Sprint(res.ExitCode)
 }

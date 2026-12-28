@@ -259,7 +259,7 @@ func (l *LogServer) runSession(ctx context.Context, req logrelay.Request) {
 		return
 	}
 	if l.Log != nil {
-		fmt.Fprintf(l.Log, "worker: exec session in %s: %q (tty=%t)\n", start.Instance, start.Command, start.TTY)
+		fmt.Fprintf(l.Log, "worker: exec session in %s: %s (tty=%t)\n", start.Instance, logrelay.ProgramName(start.Command), start.TTY)
 	}
 
 	var stdin io.Reader

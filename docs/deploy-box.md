@@ -416,9 +416,12 @@ interactive. Input and output stream both ways until the command exits, and
   runs to completion, for at most `--timeout` (default 30s, at most 10m).
   Output is limited to 320 KiB per stream.
 - **Options go before the instance ID.** Everything after `--` is the command.
-- **Access:** only operator identities may use it. The master logs every
-  exec (`audit: exec in ...`), and logs each interactive session when it
-  starts and when it ends (`audit: exec session ...`).
+- **Access:** only operator identities may use it. The master logs when
+  each command starts and ends (`audit: exec in ...`, `audit: exec session
+  ...`): who, which instance and worker, the program, and the result. Arguments
+  are not logged, on the master or the worker, because they can hold passwords.
+  Inside the container, other processes can still see them while the command
+  runs.
 - **The command must exist in the image.** Minimal images (distroless,
   `scratch`) often have no shell or tools.
 

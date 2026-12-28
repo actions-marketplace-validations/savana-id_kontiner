@@ -54,6 +54,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"slices"
 	"time"
@@ -107,30 +108,59 @@ func (s *Server) now() time.Time {
 // CA (optional at the TLS layer only so that enrollment works; every other
 // route requires one).
 func TLSConfig(authority *ca.CA, serverCertPEM, serverKeyPEM []byte) (*tls.Config, error) {
-	cert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
+	cert, err := serverPair(authority, serverCertPEM, serverKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(authority.Cert)
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{*cert},
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		ClientCAs:    pool,
+	}, nil
+}
+
+func serverPair(authority *ca.CA, certPEM, keyPEM []byte) (*tls.Certificate, error) {
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		return nil, err
 	}
 	// Send the CA after the leaf so a joining worker can check it against the
 	// pinned fingerprint before it holds the CA certificate.
 	cert.Certificate = append(cert.Certificate, authority.Cert.Raw)
-	pool := x509.NewCertPool()
-	pool.AddCert(authority.Cert)
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.VerifyClientCertIfGiven,
-		ClientCAs:    pool,
-	}, nil
+	return &cert, nil
+}
+
+// router is a ServeMux that keeps its patterns, so that a test can check
+// the roles of every route.
+type router struct {
+	*http.ServeMux
+	patterns []string
+}
+
+// HandleFunc registers a route.
+func (m *router) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	m.patterns = append(m.patterns, pattern)
+	m.ServeMux.HandleFunc(pattern, h)
 }
 
 // Handler returns the API routes.
 func (s *Server) Handler() (http.Handler, error) {
+	mux, err := s.routes()
+	if err != nil {
+		return nil, err
+	}
+	return audited("private", mux, auditPrivate), nil
+}
+
+func (s *Server) routes() (*router, error) {
 	metricsHandler, err := s.M.MetricsHandler(s.Targets)
 	if err != nil {
 		return nil, err
 	}
-	mux := http.NewServeMux()
+	mux := &router{ServeMux: http.NewServeMux()}
 	mux.HandleFunc("POST /api/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /api/v1/renew", s.requireID(s.renew, ca.RoleWorker))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/status", s.requireID(s.nodeStatus, ca.RoleWorker))
@@ -338,6 +368,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.enrollError(w, err)
 		return
 	}
+	log.Printf("audit: node %s enrolled", req.Name)
 	writeJSON(w, http.StatusCreated, CertificateResponse{string(res.ClientCertPEM), string(res.CACertPEM)})
 }
 

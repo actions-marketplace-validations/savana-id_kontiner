@@ -36,7 +36,7 @@ func list[T any](load func() ([]T, error), box func(T) string) func(http.Respons
 	}
 }
 
-func (s *Server) resourceRoutes(mux *http.ServeMux) {
+func (s *Server) resourceRoutes(mux *router) {
 	roles := []string{ca.RoleOperator, ca.RoleDeployer}
 	mux.HandleFunc("GET /api/v1/workloads", s.requireID(list(s.M.ListWorkloads, func(x master.WorkloadSummary) string { return x.Box }), roles...))
 	mux.HandleFunc("GET /api/v1/services", s.requireID(list(s.M.ListServices, func(x master.ServiceSummary) string { return x.Box }), roles...))
