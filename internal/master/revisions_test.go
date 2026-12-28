@@ -42,7 +42,7 @@ func TestBoxRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(r.Operation)
-	if r, err = l.m.RollbackBox("shop", 1, "", "operator/alice"); err != nil {
+	if r, err = l.m.RollbackBox("shop", 1, 0, "", "operator/alice"); err != nil {
 		t.Fatal(err)
 	}
 	run(r.Operation)

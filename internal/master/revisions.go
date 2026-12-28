@@ -26,6 +26,9 @@ const (
 type origin struct {
 	action string
 	from   int64 // the revision rolled back to
+	// ifRevision, when not 0, is the only revision of the Box that may be
+	// replaced. It is not recorded.
+	ifRevision int64
 }
 
 // Revision is one entry of a Box's history. It says what changed by name

@@ -248,9 +248,13 @@ var ErrNoRollbackTarget = errors.New("master: no revision to roll back to")
 // RollbackBox applies an earlier revision of a Box again as a new apply
 // operation (recorded as a new revision with the old content). toRevision 0
 // means the last successful revision other than the current desired one.
-func (m *Master) RollbackBox(box string, toRevision int64, idempotencyKey, caller string) (ApplyResult, error) {
+// ifRevision, when not 0, must be the Box's current desired revision.
+func (m *Master) RollbackBox(box string, toRevision, ifRevision int64, idempotencyKey, caller string) (ApplyResult, error) {
 	cur, err := m.GetBox(box)
 	if err != nil {
+		return ApplyResult{}, err
+	}
+	if err := m.checkRevision(cur, ifRevision, idempotencyKey, caller); err != nil {
 		return ApplyResult{}, err
 	}
 	if toRevision == 0 {
@@ -268,7 +272,7 @@ func (m *Master) RollbackBox(box string, toRevision int64, idempotencyKey, calle
 		return ApplyResult{}, err
 	}
 	b := target.Bundle
-	return m.applyBox(&b, idempotencyKey, caller, true, origin{action: ActionRollback, from: toRevision})
+	return m.applyBox(&b, idempotencyKey, caller, true, origin{action: ActionRollback, from: toRevision, ifRevision: ifRevision})
 }
 
 // opEvents turns one operation into events: created, each progress

@@ -305,7 +305,7 @@ func TestRolloutFailureAfterOldStoppedRestoresCapacity(t *testing.T) {
 		t.Errorf("box status = rev %d last %d op %s instances %d", st.Revision, st.LastSucceededRevision, st.LastOperationPhase, len(st.Instances))
 	}
 	// Explicit rollback re-applies revision 1 as revision 3.
-	rb, err := l.m.RollbackBox("shop", 0, "", "ops/ci")
+	rb, err := l.m.RollbackBox("shop", 0, 0, "", "ops/ci")
 	if err != nil || rb.Box.Revision != 3 || rb.Box.Bundle.Workloads[0].Spec.Image != "registry.lab.example/web:1" {
 		t.Fatalf("rollback: %+v %v", rb.Box.Revision, err)
 	}
@@ -332,7 +332,7 @@ func TestFirstApplyFailureStopsEverything(t *testing.T) {
 	if _, _, total := l.count(); total != 0 {
 		t.Errorf("%d instances left", total)
 	}
-	if _, err := l.m.RollbackBox("shop", 0, "", "ops/ci"); !errors.Is(err, ErrNoRollbackTarget) {
+	if _, err := l.m.RollbackBox("shop", 0, 0, "", "ops/ci"); !errors.Is(err, ErrNoRollbackTarget) {
 		t.Errorf("rollback without target: %v", err)
 	}
 }
