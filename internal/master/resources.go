@@ -111,6 +111,9 @@ type VolumeSummary struct {
 	Owner      string   `json:"owner,omitempty"`       // ownership record (moved volumes)
 	Generation uint64   `json:"generation,omitempty"`  // of the ownership record
 	UsedBy     string   `json:"usedBy,omitempty"`      // running instance that mounts it
+	// Usage is nil when it is not known: nothing measures the volume, or
+	// the node that holds it has not reported for HeartbeatGrace.
+	Usage *cluster.VolumeUsage `json:"usage,omitempty"`
 }
 
 // InstanceSummary is one assigned instance.
@@ -303,8 +306,10 @@ func (m *Master) ListVolumes() ([]VolumeSummary, error) {
 		}
 	}
 	out := make([]VolumeSummary, 0, len(vols))
+	now := time.Now()
 	for _, v := range vols {
 		sort.Strings(v.Nodes)
+		v.Usage = volumeUsage(*v, s.nodes, now)
 		switch {
 		case len(v.Nodes) > 0:
 			v.Status = "Ready"
@@ -317,6 +322,22 @@ func (m *Master) ListVolumes() ([]VolumeSummary, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// volumeUsage is of the copy that is the volume: the owner's, or the only one.
+func volumeUsage(v VolumeSummary, nodes map[string]cluster.Node, now time.Time) *cluster.VolumeUsage {
+	holder := v.Owner
+	if holder == "" && len(v.Nodes) == 1 {
+		holder = v.Nodes[0]
+	}
+	n, ok := nodes[holder]
+	if !ok || n.Fenced || now.Sub(n.LastHeartbeat) > HeartbeatGrace {
+		return nil
+	}
+	if u, ok := n.VolumeUsage[v.Name]; ok {
+		return &u
+	}
+	return nil
 }
 
 // ListInstances lists every assigned instance, by Box then ID.

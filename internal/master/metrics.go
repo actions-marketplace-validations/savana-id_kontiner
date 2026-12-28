@@ -2,7 +2,9 @@ package master
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/savana-id/kontiner/internal/cluster"
@@ -139,7 +141,7 @@ func (m *Master) verticalGauges() []metrics.Gauge {
 	return []metrics.Gauge{cpu, mem, change}
 }
 
-// hostGauges are what each worker's whole host uses and has. A worker that
+// hostGauges are what each worker's whole host and its volumes use and have. A worker that
 // is silent, or does not measure, has no sample: its last values would look
 // current.
 func hostGauges(nodes []cluster.Node, now time.Time) []metrics.Gauge {
@@ -148,9 +150,23 @@ func hostGauges(nodes []cluster.Node, now time.Time) []metrics.Gauge {
 	cpus := metrics.Gauge{Name: "kontiner_worker_host_cpu_cores", Help: "CPU cores of the worker's host."}
 	memoryTotal := metrics.Gauge{Name: "kontiner_worker_host_memory_bytes", Help: "Memory of the worker's host."}
 	disk := metrics.Gauge{Name: "kontiner_worker_disk_size_bytes", Help: "Size of the filesystem that kontiner_worker_reported_disk_free_bytes is of."}
+	volumeUsed := metrics.Gauge{Name: "kontiner_volume_used_bytes", Help: "What each volume uses, where the worker's filesystem has quotas on."}
+	volumeLimit := metrics.Gauge{Name: "kontiner_volume_limit_bytes", Help: "The quota limit of each volume that has one."}
 	for _, n := range nodes {
+		if now.Sub(n.LastHeartbeat) > HeartbeatGrace {
+			continue
+		}
+		for _, name := range slices.Sorted(maps.Keys(n.VolumeUsage)) {
+			labels := map[string]string{"worker": n.Name, "volume": name}
+			if b := n.VolumeUsage[name].UsedBytes; b != nil {
+				volumeUsed.Samples = append(volumeUsed.Samples, metrics.Sample{Labels: labels, Value: float64(*b)})
+			}
+			if b := n.VolumeUsage[name].LimitBytes; b != nil {
+				volumeLimit.Samples = append(volumeLimit.Samples, metrics.Sample{Labels: labels, Value: float64(*b)})
+			}
+		}
 		u := n.Usage
-		if u == nil || now.Sub(n.LastHeartbeat) > HeartbeatGrace {
+		if u == nil {
 			continue
 		}
 		add := func(g *metrics.Gauge, v float64) {
@@ -168,5 +184,5 @@ func hostGauges(nodes []cluster.Node, now time.Time) []metrics.Gauge {
 			add(&disk, float64(u.DiskBytes))
 		}
 	}
-	return []metrics.Gauge{cpu, memory, cpus, memoryTotal, disk}
+	return []metrics.Gauge{cpu, memory, cpus, memoryTotal, disk, volumeUsed, volumeLimit}
 }

@@ -9,8 +9,6 @@ var Planned = map[string]string{
 	// Node capacity (labels: worker, resource=cpu|memory).
 	"kontiner_node_allocatable": "KON-4.4",
 	"kontiner_node_allocated":   "KON-4.4",
-	// Volumes (labels: worker, volume).
-	"kontiner_volume_used_bytes": "KON-4.4",
 	// Service and ingress (labels: service; worker, state=desired|applied; status).
 	"kontiner_service_ready_backends":    "KON-4.4",
 	"kontiner_ingress_config_generation": "KON-4.4",
@@ -190,8 +188,9 @@ func All() []Dashboard {
 					Target{Expr: `kontiner_volume_moves`, Legend: "{{phase}}"}),
 				prom("Generasi volume", "timeseries", "short", 12, 8, "Generasi kepemilikan volume lokal per worker; naik setiap move ter-commit.",
 					Target{Expr: `kontiner_volume_generation`, Legend: "{{worker}} {{volume}}"}),
-				prom("Pemakaian volume", "timeseries", "bytes", 24, 8, "Ruang yang dipakai tiap volume bernama.",
-					Target{Expr: `kontiner_volume_used_bytes`, Legend: "{{worker}} {{volume}}"}),
+				prom("Pemakaian volume", "timeseries", "bytes", 24, 8, "Ruang yang dipakai tiap volume bernama, dan batasnya bila ada. Kosong bila kuota Btrfs di worker tidak aktif.",
+					Target{Expr: `kontiner_volume_used_bytes`, Legend: "{{worker}} {{volume}}"},
+					Target{Expr: `kontiner_volume_limit_bytes`, Legend: "{{worker}} {{volume}} batas"}),
 			},
 		},
 		{
