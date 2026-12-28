@@ -22,7 +22,7 @@
 //	POST /api/v1/nodes/{name}/instances    worker (own node, unfenced) instance statuses
 //	GET  /api/v1/operations/{id}/result    operator                   CI view (deploy.Result)
 //	POST /api/v1/operations/{id}/abort     operator
-//	POST /api/v1/apply[?dryRun=true]       operator                   YAML Box manifest; Idempotency-Key header
+//	POST /api/v1/apply[?dryRun=true[&preview=true]] operator          YAML Box manifest; Idempotency-Key, If-Match (revision), If-None-Match (*) headers
 //	GET  /api/v1/boxes/{name}              operator, deployer         desired, last successful, actual
 //	GET  /api/v1/boxes/{name}/revisions[/{revision}] operator, deployer  history: who, how, result, and what changed (names only)
 //	POST /api/v1/boxes/{name}/rollback     operator, deployer         re-apply an earlier revision

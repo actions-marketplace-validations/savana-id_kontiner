@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 )
 
@@ -32,6 +33,43 @@ type ApplyOptions struct {
 	IdempotencyKey string
 	// DryRun validates the manifest without recording anything.
 	DryRun bool
+	// IfRevision, when not 0, applies only if the Box is still at this
+	// revision, and IfNew only if there is no such Box yet. Else Apply fails
+	// with ErrPrecondition, and nothing changes. Take them from PreviewApply.
+	IfRevision int64
+	IfNew      bool
+}
+
+// ApplyPreview is what an apply would change.
+type ApplyPreview struct {
+	Box string `json:"-"`
+	// Revision is the Box's now, or 0 when there is no such Box yet.
+	Revision int64 `json:"revision"`
+	// Changed is false when the manifest matches what the Box has.
+	Changed bool `json:"changed"`
+	// Changes names what differs, as in a Revision: without values, but for
+	// the image and the number of replicas.
+	Changes []RevisionChange `json:"changes"`
+}
+
+// PreviewApply validates a manifest like a dry run and returns what applying
+// it would change, without recording anything. Unlike a dry run it also fails
+// for a Config that a workload uses and that does not exist. A master too old
+// for it is ErrIncompatible.
+func (c *Client) PreviewApply(ctx context.Context, manifest []byte) (*ApplyPreview, error) {
+	var reply struct {
+		Box     string        `json:"box"`
+		Preview *ApplyPreview `json:"preview"`
+	}
+	h := http.Header{"Content-Type": {"application/yaml"}}
+	if err := c.do(ctx, http.MethodPost, "/api/"+APIVersion+"/apply?dryRun=true&preview=true", h, manifest, &reply); err != nil {
+		return nil, err
+	}
+	if reply.Preview == nil {
+		return nil, &APIError{Status: http.StatusConflict, Code: "incompatible_version", Message: "this master is too old to preview an apply: upgrade it"}
+	}
+	reply.Preview.Box = reply.Box
+	return reply.Preview, nil
 }
 
 // Result is an apply operation's progress: what Apply, OperationResult
@@ -81,6 +119,20 @@ func (c *Client) Apply(ctx context.Context, manifest []byte, o ApplyOptions) (*R
 			return nil, err
 		}
 		return &Result{Box: dry.Box, IdempotencyKey: key}, nil
+	}
+	if o.IfRevision != 0 || o.IfNew {
+		if o.IfRevision < 0 || o.IfRevision != 0 && o.IfNew {
+			return nil, fmt.Errorf("%w: ApplyOptions needs a Box revision or IfNew, not both", ErrInvalid)
+		}
+		// A master too old for a condition would ignore it.
+		if _, err := c.PreviewApply(ctx, manifest); err != nil {
+			return nil, err
+		}
+		if o.IfNew {
+			h.Set("If-None-Match", "*")
+		} else {
+			h.Set("If-Match", strconv.FormatInt(o.IfRevision, 10))
+		}
 	}
 	var r Result
 	if err := c.do(ctx, http.MethodPost, path, h, manifest, &r); err != nil {

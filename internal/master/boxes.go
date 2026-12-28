@@ -102,6 +102,86 @@ func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (Ap
 	return m.applyBox(b, idempotencyKey, caller, true, origin{action: ActionApply})
 }
 
+// ApplyBoxAt is ApplyBox if the Box is still at revision (0: if there is no
+// such Box yet), as PreviewApply showed it; else it is ErrStaleRevision.
+func (m *Master) ApplyBoxAt(b *manifest.Bundle, revision int64, idempotencyKey, caller string) (ApplyResult, error) {
+	rec, _, err := m.getBox(b.Box)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return ApplyResult{}, err
+	}
+	from := origin{action: ActionApply, ifRevision: revision, ifNew: revision == 0}
+	if from.stale(rec) {
+		if err := m.checkRetry(rec, revision, idempotencyKey, caller); err != nil {
+			return ApplyResult{}, err
+		}
+	}
+	return m.applyBox(b, idempotencyKey, caller, true, from)
+}
+
+// ApplyPreview is what an apply would change now.
+type ApplyPreview struct {
+	// Revision is the Box's, or 0 when there is no such Box yet.
+	Revision int64            `json:"revision"`
+	Changed  bool             `json:"changed"` // it would record a revision
+	Changes  []RevisionChange `json:"changes"`
+}
+
+// PreviewApply returns what ApplyBox(b) would change, without recording
+// anything. ApplyBoxAt with its Revision then makes just these changes.
+func (m *Master) PreviewApply(b *manifest.Bundle) (ApplyPreview, error) {
+	b, err := m.resolveRefs(b, nil)
+	if err != nil {
+		return ApplyPreview{}, err
+	}
+	if err := m.CheckObjects(b); err != nil {
+		return ApplyPreview{}, err
+	}
+	rec, _, err := m.getBox(b.Box)
+	if errors.Is(err, store.ErrNotFound) {
+		rec = BoxRecord{Name: b.Box}
+	} else if err != nil {
+		return ApplyPreview{}, err
+	}
+	next, err := m.nextState(rec, b, true)
+	if err != nil {
+		return ApplyPreview{}, err
+	}
+	return ApplyPreview{Revision: rec.Revision, Changed: next.changed, Changes: bundleChanges(&rec.Bundle, next.bundle)}, nil
+}
+
+// nextState is what applying b to rec records.
+type nextState struct {
+	bundle   *manifest.Bundle
+	declared map[string]int
+	digest   string
+	changed  bool
+}
+
+func (m *Master) nextState(rec BoxRecord, b *manifest.Bundle, keepScaled bool) (nextState, error) {
+	n := nextState{declared: rec.DeclaredReplicas}
+	if keepScaled {
+		n.declared = declaredReplicas(b.WithoutAgents())
+		if kept := keepScaledReplicas(rec, b); kept != nil {
+			b = kept
+		}
+		if kept := keepRestarts(rec, b); kept != nil {
+			b = kept
+		}
+	}
+	// The agents of the plugins whose kinds the Box uses, as registered now.
+	var err error
+	if n.bundle, err = m.withAgents(b); err != nil {
+		return n, err
+	}
+	if n.digest, _, err = digest(n.bundle); err != nil {
+		return n, err
+	}
+	// A new declared count is recorded too, so the next apply compares
+	// with it.
+	n.changed = rec.Digest != n.digest || !maps.Equal(rec.DeclaredReplicas, n.declared)
+	return n, nil
+}
+
 // applyBox is ApplyBox; keepScaled false records b's replica counts as
 // given (PatchWorkload: the patch says what it changes).
 func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, keepScaled bool, from origin) (ApplyResult, error) {
@@ -129,7 +209,7 @@ func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, kee
 		return ApplyResult{Operation: op, Box: rec}, err
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := m.recordApply(op, b, sum, keepScaled, from)
+		res, err := m.recordApply(op, b, keepScaled, from)
 		if errors.Is(err, store.ErrConflict) && attempt < 3 {
 			continue // a concurrent retry of this same request moved first
 		}
@@ -141,9 +221,9 @@ func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, kee
 	}
 }
 
-// sum, the digest of b as requested, fingerprints the operation; the
-// revision records the digest of what is stored.
-func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum string, keepScaled bool, from origin) (ApplyResult, error) {
+// The digest of b as requested fingerprints the operation; the revision
+// records the digest of what is stored.
+func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, keepScaled bool, from origin) (ApplyResult, error) {
 	rec, rev, err := m.getBox(b.Box)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -154,29 +234,14 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 	// The operation's target lock and the CAS on rev keep this true until the
 	// new revision is recorded. When this operation recorded rec itself, a
 	// concurrent retry of the same request was faster.
-	if from.ifRevision != 0 && rec.Revision != from.ifRevision && rec.Operation != op.ID {
+	if from.stale(rec) && rec.Operation != op.ID {
 		return ApplyResult{}, staleRevision(rec, from.ifRevision)
 	}
-	declared := rec.DeclaredReplicas
-	if keepScaled {
-		declared = declaredReplicas(b.WithoutAgents())
-		if kept := keepScaledReplicas(rec, b); kept != nil {
-			b = kept
-		}
-		if kept := keepRestarts(rec, b); kept != nil {
-			b = kept
-		}
-	}
-	// The agents of the plugins whose kinds the Box uses, as registered now.
-	if b, err = m.withAgents(b); err != nil {
+	next, err := m.nextState(rec, b, keepScaled)
+	if err != nil {
 		return ApplyResult{}, err
 	}
-	if sum, _, err = digest(b); err != nil {
-		return ApplyResult{}, err
-	}
-	// A new declared count is recorded too, so the next apply compares
-	// with it.
-	changed := rec.Digest != sum || !maps.Equal(rec.DeclaredReplicas, declared)
+	b, changed := next.bundle, next.changed
 	msg := fmt.Sprintf("no changes; converging to revision %d", rec.Revision)
 	if changed {
 		top, err := m.highestRevision(b.Box)
@@ -185,7 +250,7 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 		}
 		old := rec.Bundle
 		rec.Revision = max(rec.Revision, top) + 1
-		rec.Digest, rec.Bundle, rec.UpdatedAt, rec.DeclaredReplicas = sum, *b, time.Now().UTC(), declared
+		rec.Digest, rec.Bundle, rec.UpdatedAt, rec.DeclaredReplicas = next.digest, *b, time.Now().UTC(), next.declared
 		rec.Operation, rec.Action, rec.RolledBackTo = op.ID, from.action, from.from
 		if err := m.recordRevision(rec, rev); err != nil {
 			return ApplyResult{}, err

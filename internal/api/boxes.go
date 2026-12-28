@@ -80,7 +80,16 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 		return
 	}
 	if r.URL.Query().Get("dryRun") == "true" {
-		writeJSON(w, http.StatusOK, map[string]any{"box": b.Box, "members": b.Members, "valid": true})
+		reply := map[string]any{"box": b.Box, "members": b.Members, "valid": true}
+		if r.URL.Query().Get("preview") == "true" {
+			p, err := s.M.PreviewApply(b)
+			if err != nil {
+				invalidManifest(w, err)
+				return
+			}
+			reply["preview"] = p
+		}
+		writeJSON(w, http.StatusOK, reply)
 		return
 	}
 	key := r.Header.Get("Idempotency-Key")
@@ -88,10 +97,28 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, id Identity) {
 		writeErr(w, http.StatusBadRequest, CodeInvalid, "Idempotency-Key is longer than 128 characters")
 		return
 	}
-	res, err := s.M.ApplyBox(b, key, id.Caller())
+	// If-Match: REVISION applies only to that revision of the Box, and
+	// If-None-Match: * only when there is no such Box yet.
+	var res master.ApplyResult
+	match, none := strings.Trim(r.Header.Get("If-Match"), `" `), r.Header.Get("If-None-Match")
+	n, perr := strconv.ParseInt(match, 10, 64)
+	switch {
+	case match == "" && none == "":
+		res, err = s.M.ApplyBox(b, key, id.Caller())
+	case match == "" && none == "*":
+		res, err = s.M.ApplyBoxAt(b, 0, key, id.Caller())
+	case none == "" && perr == nil && n > 0:
+		res, err = s.M.ApplyBoxAt(b, n, key, id.Caller())
+	default:
+		writeErr(w, http.StatusBadRequest, CodeInvalid, "give either If-Match with a Box revision number, or If-None-Match: *")
+		return
+	}
 	switch {
 	case errors.Is(err, manifest.ErrInvalid):
 		invalidManifest(w, err)
+		return
+	case errors.Is(err, master.ErrStaleRevision):
+		writeErr(w, http.StatusPreconditionFailed, CodeConflict, err.Error())
 		return
 	case errors.Is(err, operation.ErrTargetBusy):
 		writeErr(w, http.StatusConflict, CodeConflict, "another operation is in progress for box "+b.Box+"; wait for it or abort it")

@@ -13,6 +13,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | Method | API | Identity |
 | --- | --- | --- |
 | `Apply(ctx, manifest, ApplyOptions)` | `POST /api/v1/apply` | operator, deployer |
+| `PreviewApply(ctx, manifest)` | `POST /api/v1/apply?dryRun=true&preview=true` | operator, deployer |
 | `WaitOperation(ctx, id, WaitOptions)` | `GET /api/v1/operations/{id}/result` (polling) | operator, deployer |
 | `OperationResult(ctx, id)` | `GET /api/v1/operations/{id}/result` | operator, deployer |
 | `GetOperation(ctx, id)` | `GET /api/v1/operations/{id}` | operator, deployer |
@@ -66,6 +67,19 @@ A complete, compiled example is in `sdk/example_test.go`.
 
 - **`Apply`** returns at once with the rollout operation (`Pending`/`Running`). `Changed=false` means the manifest equals the current revision and no new revision was made.
 - **`WaitOperation`** polls until `Succeeded`, `Failed`, or `Aborted`. A failed operation is not a Go error; check `Phase`. When the context ends, the last known result is returned together with the context error, and the operation keeps running on the master. Transport failures while polling are ignored and polling continues.
+
+### Preview, then apply
+
+```go
+p, err := c.PreviewApply(ctx, manifest)
+for _, x := range p.Changes { fmt.Println(x.Change, x.Kind, x.Name) }
+res, err := c.Apply(ctx, manifest, sdk.ApplyOptions{IfRevision: p.Revision, IfNew: p.Revision == 0})
+if errors.Is(err, sdk.ErrPrecondition) { ... } // the Box changed: preview again
+```
+
+- **`PreviewApply`** records nothing. `Changes` names what differs from the Box's current revision, without values but for the image and the number of replicas.
+- **`IfRevision` and `IfNew`** apply the manifest only to what the preview compared it with. A master too old for them is `ErrIncompatible`: it never applies without the condition.
+- In the API they are the headers `If-Match: REVISION` and `If-None-Match: *`.
 
 ## Changing one workload
 
@@ -231,7 +245,7 @@ API errors have the type `*sdk.APIError` (`Status`, `Code`, `Message`, `Problems
 | `ErrForbidden` | `forbidden` (403) | a deployer calls `ListNodes`, or a Box outside its permissions |
 | `ErrNotFound` | `not_found` (404) | the Box, workload, or operation does not exist |
 | `ErrConflict` | `conflict` (409) | another operation is running on the Box, or a key was reused for a different request |
-| `ErrPrecondition` | `conflict` (412) | the Box changed since `IfRevision` of `PatchOptions`, or of `ActionOptions` for a rollback; also matches `ErrConflict` |
+| `ErrPrecondition` | `conflict` (412) | the Box changed since `IfRevision` of `PatchOptions` or `ApplyOptions`, or of `ActionOptions` for a rollback; also matches `ErrConflict` |
 | `ErrIncompatible` | `incompatible_version` (409) | incompatible version |
 
 Failures to reach the API have the type `*sdk.TransportError`, returned once the retries run out.
