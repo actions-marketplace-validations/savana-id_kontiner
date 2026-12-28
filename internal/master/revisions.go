@@ -29,6 +29,8 @@ type origin struct {
 	// ifRevision, when not 0, is the only revision of the Box that may be
 	// replaced. It is not recorded.
 	ifRevision int64
+	// ifNew: the Box must not exist yet.
+	ifNew bool
 }
 
 // Revision is one entry of a Box's history. It says what changed by name

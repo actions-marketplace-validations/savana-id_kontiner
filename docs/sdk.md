@@ -13,6 +13,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | Method | API | Identity |
 | --- | --- | --- |
 | `Apply(ctx, manifest, ApplyOptions)` | `POST /api/v1/apply` | operator, deployer |
+| `PreviewApply(ctx, manifest)` | `POST /api/v1/apply?dryRun=true&preview=true` | operator, deployer |
 | `WaitOperation(ctx, id, WaitOptions)` | `GET /api/v1/operations/{id}/result` (polling) | operator, deployer |
 | `OperationResult(ctx, id)` | `GET /api/v1/operations/{id}/result` | operator, deployer |
 | `GetOperation(ctx, id)` | `GET /api/v1/operations/{id}` | operator, deployer |
@@ -32,6 +33,10 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `ListIngresses(ctx)` | `GET /api/v1/ingresses` | operator, deployer (its Boxes) |
 | `ListVolumes(ctx)` | `GET /api/v1/volumes` | operator, deployer (declared by its Boxes) |
 | `Logs(ctx, LogOptions)` | `GET /api/v1/logs` | operator, deployer (its Boxes) |
+| `ListConfigs(ctx)`, `GetConfig(ctx, box, name)` | `GET /api/v1/configs`, `GET /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
+| `SetConfig(ctx, box, name, data)`, `DeleteConfig(ctx, box, name)` | `PUT`, `DELETE /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
+| `Exec(ctx, instance, command, ExecOptions)` | `POST /api/v1/exec` | operator |
+| `StartSession(ctx, instance, command, SessionOptions)` | `POST /api/v1/exec/session` | operator |
 | `ListNodes(ctx)` | `GET /api/v1/nodes` | operator |
 
 ## Connecting
@@ -62,6 +67,19 @@ A complete, compiled example is in `sdk/example_test.go`.
 
 - **`Apply`** returns at once with the rollout operation (`Pending`/`Running`). `Changed=false` means the manifest equals the current revision and no new revision was made.
 - **`WaitOperation`** polls until `Succeeded`, `Failed`, or `Aborted`. A failed operation is not a Go error; check `Phase`. When the context ends, the last known result is returned together with the context error, and the operation keeps running on the master. Transport failures while polling are ignored and polling continues.
+
+### Preview, then apply
+
+```go
+p, err := c.PreviewApply(ctx, manifest)
+for _, x := range p.Changes { fmt.Println(x.Change, x.Kind, x.Name) }
+res, err := c.Apply(ctx, manifest, sdk.ApplyOptions{IfRevision: p.Revision, IfNew: p.Revision == 0})
+if errors.Is(err, sdk.ErrPrecondition) { ... } // the Box changed: preview again
+```
+
+- **`PreviewApply`** records nothing. `Changes` names what differs from the Box's current revision, without values but for the image and the number of replicas.
+- **`IfRevision` and `IfNew`** apply the manifest only to what the preview compared it with. A master too old for them is `ErrIncompatible`: it never applies without the condition.
+- In the API they are the headers `If-Match: REVISION` and `If-None-Match: *`.
 
 ## Changing one workload
 
@@ -120,6 +138,21 @@ for _, r := range cjs[0].Runs {
 - `Workload.PIDs` is the most processes per replica, and 0 when none is set (then 4096). `Workload.ScalingMode` is the mode in effect, also for a workload that sets none, and `""` when the master does not say.
 - A deployer only sees the Boxes it may use.
 
+## Configs
+
+```go
+cfg, err := c.GetConfig(ctx, "shop", "settings")
+cfg.Data["LOG_LEVEL"] = "debug"
+ch, err := c.SetConfig(ctx, "shop", "settings", cfg.Data)
+if ch.Rollout != nil { ... } // follow ch.Rollout.OperationID with WaitOperation
+```
+
+- **`SetConfig` replaces every key.** The last writer wins: it does not notice a change made since `GetConfig`.
+- **It restarts the workloads that use the Config**, by the usual rollout. `Workload.Configs` names the Configs of a workload, so you can tell beforehand. When another operation runs on the Box, the Config is saved, `Rollout` is `nil`, and `Warning` says that the rollout comes later.
+- **`DeleteConfig`** fails with `ErrConflict` while a workload uses the Config.
+- **A Config synced by a plugin** has a `Source`. `SetConfig` refuses it with `ErrConflict`.
+- `ListConfigs` returns names and keys only. Secret values cannot be read at all.
+
 ## Revision history
 
 ```go
@@ -159,6 +192,25 @@ for _, e := range l.Errors { log.Printf("%s on %s: %s", e.Instance, e.Node, e.Me
 - **Check `Errors`.** An instance whose node is down is listed there, and the call still succeeds with the other instances' lines.
 - **Recent logs only.** They come from the workers, for instances the cluster still lists. Older history is in Loki ([Observability](observability.md)). There is no streaming call: to follow a log, call `Logs` again with a short `Since`, and skip the lines you have.
 
+## Running commands
+
+```go
+r, err := c.Exec(ctx, "shop-web-1a2b3c4d", []string{"ls", "/data"}, sdk.ExecOptions{})
+if err == nil { fmt.Printf("exit %d\n%s%s", r.ExitCode, r.Stdout, r.Stderr) }
+
+s, err := c.StartSession(ctx, "shop-web-1a2b3c4d", []string{"sh"}, sdk.SessionOptions{
+	Stdin: true, TTY: true, Cols: 80, Rows: 24, Term: "xterm-256color", Stdout: os.Stdout})
+if err != nil { ... }
+defer s.Close()
+go io.Copy(s, os.Stdin)
+code, err := s.Wait()
+```
+
+- **Operators only**, because a command can read the instance's environment and Secrets. Think twice before you offer it to your own users. The master logs who, where, and the program, but not the arguments.
+- **`Exec`** has no input and returns when the command ends, at most 320 KiB of each output. It stops the command at `Timeout`. It is never sent twice, so after a `TransportError` check whether the command ran. The end of `ctx` does not stop it.
+- **`StartSession`** streams. `Close`, or the end of `ctx`, stops the command. A session without input or output for 30 minutes ends, and a master has at most 64 at once.
+- **An error of `Wait`** means that the command could not run or the connection broke. A command that failed has only an exit code.
+
 `Node.Usage` has the CPU and memory that the whole host uses, its capacity, and the size of its data disk, as of `LastHeartbeat`. Check `Node.Ready` before showing it as current. It is `nil` from an older worker or master.
 
 `Volume.Usage` has what a volume uses and its own limit, where the worker's Btrfs has quotas on ([Volumes](deploy-box.md#1-volumes)). It is `nil` when that is not known. `Unlimited` says that the volume has no limit of its own; the free space of its node still ends it, which is `Node.FreeDiskBytes`.
@@ -193,7 +245,7 @@ API errors have the type `*sdk.APIError` (`Status`, `Code`, `Message`, `Problems
 | `ErrForbidden` | `forbidden` (403) | a deployer calls `ListNodes`, or a Box outside its permissions |
 | `ErrNotFound` | `not_found` (404) | the Box, workload, or operation does not exist |
 | `ErrConflict` | `conflict` (409) | another operation is running on the Box, or a key was reused for a different request |
-| `ErrPrecondition` | `conflict` (412) | the Box changed since `IfRevision` of `PatchOptions`, or of `ActionOptions` for a rollback; also matches `ErrConflict` |
+| `ErrPrecondition` | `conflict` (412) | the Box changed since `IfRevision` of `PatchOptions` or `ApplyOptions`, or of `ActionOptions` for a rollback; also matches `ErrConflict` |
 | `ErrIncompatible` | `incompatible_version` (409) | incompatible version |
 
 Failures to reach the API have the type `*sdk.TransportError`, returned once the retries run out.

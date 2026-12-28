@@ -48,6 +48,13 @@ Prometheus metrics. The working sample is in
   plugin change (a new version, or the plugin is removed), the master
   records a new revision of each affected Box. A Box with an operation in
   progress is updated once that operation ends.
+- **A stuck agent:** replace its instance with `kt delete instance ID`
+  (`kt get instances` lists the IDs). The new instance is ready before the old
+  one stops, and the agent's configuration and the Box's other instances stay
+  as they are. This needs an operator, or a deployer that may use the Box.
+  Nobody can change or restart the agent workload itself. The plugin's own Box,
+  `plugin-NAME`, is a system Box: there, only an operator may replace an
+  instance.
 - **API access:** only the agent workload of the Box gets an API identity,
   not the Box's other workloads. With it, the agent can watch and report
   status for its plugin's kinds in its own Box, and nothing else.

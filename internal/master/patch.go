@@ -15,7 +15,15 @@ import (
 var ErrStaleRevision = errors.New("the Box has changed since that revision")
 
 func staleRevision(rec BoxRecord, ifRevision int64) error {
+	if ifRevision == 0 {
+		return fmt.Errorf("%w: it exists now, at revision %d", ErrStaleRevision, rec.Revision)
+	}
 	return fmt.Errorf("%w: it is at revision %d, not %d", ErrStaleRevision, rec.Revision, ifRevision)
+}
+
+// stale reports whether rec is not what the caller decided on.
+func (o origin) stale(rec BoxRecord) bool {
+	return o.ifNew && rec.Revision != 0 || o.ifRevision != 0 && rec.Revision != o.ifRevision
 }
 
 // checkRevision refuses a change of rec that is only for ifRevision (0: any),
@@ -26,6 +34,11 @@ func (m *Master) checkRevision(rec BoxRecord, ifRevision int64, idempotencyKey, 
 	if ifRevision == 0 || rec.Revision == ifRevision {
 		return nil
 	}
+	return m.checkRetry(rec, ifRevision, idempotencyKey, caller)
+}
+
+// checkRetry passes only the retry of the request that recorded rec.
+func (m *Master) checkRetry(rec BoxRecord, ifRevision int64, idempotencyKey, caller string) error {
 	if idempotencyKey != "" && rec.Operation != "" {
 		if op, err := m.Operations.Get(rec.Operation); err == nil && op.IdempotencyKey == idempotencyKey && op.Caller == caller {
 			return nil

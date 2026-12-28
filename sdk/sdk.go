@@ -224,14 +224,7 @@ func (c *Client) once(ctx context.Context, method, path string, header http.Head
 		return &TransportError{err}
 	}
 	if res.StatusCode/100 != 2 {
-		var wrap struct {
-			Error APIError `json:"error"`
-		}
-		if json.Unmarshal(raw, &wrap) != nil || wrap.Error.Code == "" {
-			wrap.Error = APIError{Code: "unknown", Message: http.StatusText(res.StatusCode)}
-		}
-		wrap.Error.Status = res.StatusCode
-		return &wrap.Error
+		return apiError(res.StatusCode, raw)
 	}
 	if out == nil {
 		return nil
@@ -240,6 +233,17 @@ func (c *Client) once(ctx context.Context, method, path string, header http.Head
 		return fmt.Errorf("kontiner API: unexpected reply to %s %s: %w", method, path, err)
 	}
 	return nil
+}
+
+func apiError(status int, body []byte) *APIError {
+	var wrap struct {
+		Error APIError `json:"error"`
+	}
+	if json.Unmarshal(body, &wrap) != nil || wrap.Error.Code == "" {
+		wrap.Error = APIError{Code: "unknown", Message: http.StatusText(status)}
+	}
+	wrap.Error.Status = status
+	return &wrap.Error
 }
 
 // NewIdempotencyKey returns a random key for a mutation.
