@@ -35,6 +35,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `Logs(ctx, LogOptions)` | `GET /api/v1/logs` | operator, deployer (its Boxes) |
 | `ListConfigs(ctx)`, `GetConfig(ctx, box, name)` | `GET /api/v1/configs`, `GET /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
 | `SetConfig(ctx, box, name, data)`, `DeleteConfig(ctx, box, name)` | `PUT`, `DELETE /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
+| `SetConfigAt(ctx, box, name, version, data)`, `DeleteConfigAt(ctx, box, name, version)` | `PUT` with `ifVersion`, `DELETE …/configs/{config}/versions/{version}` | operator, deployer (its Boxes) |
 | `Exec(ctx, instance, command, ExecOptions)` | `POST /api/v1/exec` | operator |
 | `StartSession(ctx, instance, command, SessionOptions)` | `POST /api/v1/exec/session` | operator |
 | `ListNodes(ctx)` | `GET /api/v1/nodes` | operator |
@@ -147,7 +148,8 @@ ch, err := c.SetConfig(ctx, "shop", "settings", cfg.Data)
 if ch.Rollout != nil { ... } // follow ch.Rollout.OperationID with WaitOperation
 ```
 
-- **`SetConfig` replaces every key.** The last writer wins: it does not notice a change made since `GetConfig`.
+- **`SetConfig` replaces every key.** The last writer wins: it does not notice a change made since `GetConfig`. To notice it, use `SetConfigAt(ctx, box, name, cfg.Version, data)` and `DeleteConfigAt(ctx, box, name, cfg.Version)`. They fail with `ErrPrecondition` and change nothing when the Config has changed: read it again. With version `""`, `SetConfigAt` only makes a new Config.
+- **An older master** gives no `Version`, and both calls fail with `ErrIncompatible` without changing anything.
 - **It restarts the workloads that use the Config**, by the usual rollout. `Workload.Configs` names the Configs of a workload, so you can tell beforehand. When another operation runs on the Box, the Config is saved, `Rollout` is `nil`, and `Warning` says that the rollout comes later.
 - **`DeleteConfig`** fails with `ErrConflict` while a workload uses the Config.
 - **A Config synced by a plugin** has a `Source`. `SetConfig` refuses it with `ErrConflict`.

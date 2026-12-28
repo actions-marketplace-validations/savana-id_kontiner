@@ -29,6 +29,9 @@ func (s *Server) configRoutes(mux *router) {
 	mux.HandleFunc("PUT /api/v1/boxes/{name}/configs/{config}", s.requireID(s.putConfig, ca.RoleOperator, ca.RoleDeployer, ca.RoleBox))
 	mux.HandleFunc("GET /api/v1/boxes/{name}/config-bindings", s.requireID(s.configBindings, ca.RoleOperator, ca.RoleBox))
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}/configs/{config}", s.requireID(s.deleteConfig, roles...))
+	// A route of its own: a master too old for it refuses instead of
+	// deleting whatever is there.
+	mux.HandleFunc("DELETE /api/v1/boxes/{name}/configs/{config}/versions/{version}", s.requireID(s.deleteConfig, roles...))
 }
 
 // configTarget checks the Box and Config names and the caller's access.
@@ -138,6 +141,10 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request, id Identity) 
 		invalidManifest(w, err)
 		return
 	}
+	if errors.Is(err, master.ErrStaleConfig) {
+		writeErr(w, http.StatusPreconditionFailed, CodeConflict, err.Error())
+		return
+	}
 	if errors.Is(err, master.ErrConfigManaged) {
 		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
 		return
@@ -161,8 +168,15 @@ func (s *Server) deleteConfig(w http.ResponseWriter, r *http.Request, id Identit
 	if !ok {
 		return
 	}
-	err := s.M.DeleteConfig(box, name)
+	var err error
+	if v := r.PathValue("version"); v != "" {
+		err = s.M.DeleteConfigAt(box, name, v)
+	} else {
+		err = s.M.DeleteConfig(box, name)
+	}
 	switch {
+	case errors.Is(err, master.ErrStaleConfig):
+		writeErr(w, http.StatusPreconditionFailed, CodeConflict, err.Error())
 	case errors.Is(err, master.ErrConfigInUse):
 		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
 	case err != nil && !errors.Is(err, store.ErrNotFound):

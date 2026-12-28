@@ -34,6 +34,15 @@ const (
 // ErrConfigInUse means a Config to delete is still used by a workload.
 var ErrConfigInUse = errors.New("Config is in use")
 
+// ErrStaleConfig means a Config is not at the version that a change was for.
+var ErrStaleConfig = errors.New("the Config has changed since it was read")
+
+// configVersion names one stored state of a Config. The time is in it
+// because restoring a snapshot also takes the store's revision back.
+func configVersion(c sdk.BoxConfig, rev int64) string {
+	return fmt.Sprintf("%d-%x", rev, c.UpdatedAt.UnixNano())
+}
+
 func configKey(box, name string) string { return configsPrefix + box + "/" + name }
 
 // ValidateConfig checks one Config's keys (file names and, for
@@ -79,10 +88,11 @@ func (m *Master) getStoredConfig(box, name string) (storedConfig, int64, error) 
 
 // GetConfig returns one Config with its values.
 func (m *Master) GetConfig(box, name string) (sdk.BoxConfig, error) {
-	c, _, err := m.getConfig(box, name)
+	c, rev, err := m.getConfig(box, name)
 	if errors.Is(err, store.ErrNotFound) {
 		return c, fmt.Errorf("Config %s in box %s: %w", name, box, err)
 	}
+	c.Version = configVersion(c, rev)
 	return c, err
 }
 
@@ -94,7 +104,7 @@ type ConfigSummary struct {
 
 // ConfigMeta describes c without its values.
 func ConfigMeta(c sdk.BoxConfig) sdk.BoxConfigMetadata {
-	return sdk.BoxConfigMetadata{Name: c.Name, Keys: slices.Sorted(maps.Keys(c.Data)), Source: c.Source, SourceVersion: c.SourceVersion, UpdatedAt: c.UpdatedAt}
+	return sdk.BoxConfigMetadata{Name: c.Name, Keys: slices.Sorted(maps.Keys(c.Data)), Source: c.Source, SourceVersion: c.SourceVersion, UpdatedAt: c.UpdatedAt, Version: c.Version}
 }
 
 // ListAllConfigs lists every Config of every Box.
@@ -113,6 +123,7 @@ func (m *Master) ListAllConfigs() ([]ConfigSummary, error) {
 		if err = json.Unmarshal(item.Value, &c); err != nil {
 			return nil, err
 		}
+		c.Version = configVersion(c, item.Revision)
 		out = append(out, ConfigSummary{Box: box, BoxConfigMetadata: ConfigMeta(c)})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -235,7 +246,9 @@ var ErrConfigManaged = errors.New("Config is synced from Vault: change it there"
 // settings apply). A change that does not fit a workload using the Config
 // is rejected before it is stored. writer is the Box identity of a plugin
 // syncing an ExternalConfig (u carries its source version), "" for kt
-// config; neither may overwrite a Config the other manages.
+// config; neither may overwrite a Config the other manages. With
+// u.IfVersion it fails with ErrStaleConfig, and nothing changes, unless the
+// Config is at that version ("": there is none) or has these contents already.
 func (m *Master) PutConfig(box, name, writer, caller string, u sdk.BoxConfigUpdate) (ConfigApplied, error) {
 	if !manifest.ValidName(box) || !manifest.ValidName(name) {
 		return ConfigApplied{}, errors.New("invalid Config name")
@@ -266,17 +279,28 @@ func (m *Master) PutConfig(box, name, writer, caller string, u sdk.BoxConfigUpda
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return ConfigApplied{}, err
 		}
+		at := ""
+		if err == nil {
+			at = configVersion(cur.BoxConfig, rev)
+		}
+		if err == nil && cur.Writer != "" && writer == "" {
+			return ConfigApplied{}, fmt.Errorf("%w (%s)", ErrConfigManaged, cur.Writer)
+		}
+		// With the same contents no change gets lost, so a call that is sent
+		// again after a lost reply succeeds.
+		same := err == nil && maps.Equal(cur.Data, cfg.Data) && cur.Source == cfg.Source
+		if u.IfVersion != nil && *u.IfVersion != at && !same {
+			return ConfigApplied{}, ErrStaleConfig
+		}
 		if err == nil {
 			switch {
-			case cur.Writer != "" && writer == "":
-				return ConfigApplied{}, fmt.Errorf("%w (%s)", ErrConfigManaged, cur.Writer)
 			case writer != "" && cur.Writer != writer:
 				return ConfigApplied{}, fmt.Errorf("Config is managed by another writer: %w", store.ErrConflict)
-			case writer != "" && cur.Source == u.Source && cur.SourceVersion >= u.SourceVersion,
-				maps.Equal(cur.Data, cfg.Data) && cur.Source == cfg.Source:
+			case writer != "" && cur.Source == u.Source && cur.SourceVersion >= u.SourceVersion, same:
 				cfg = cur // unchanged: keep it as stored
 			}
 			if cfg.UpdatedAt.Equal(cur.UpdatedAt) {
+				cfg.Version = at
 				break
 			}
 		}
@@ -284,11 +308,12 @@ func (m *Master) PutConfig(box, name, writer, caller string, u sdk.BoxConfigUpda
 		if err != nil {
 			return ConfigApplied{}, err
 		}
-		if _, err = m.KV.Put(configKey(box, name), body, rev); errors.Is(err, store.ErrConflict) && attempt < 3 {
+		if rev, err = m.KV.Put(configKey(box, name), body, rev); errors.Is(err, store.ErrConflict) && attempt < 3 {
 			continue
 		} else if err != nil {
 			return ConfigApplied{}, err
 		}
+		cfg.Version = configVersion(cfg.BoxConfig, rev)
 		break
 	}
 	out.Config = ConfigMeta(cfg.BoxConfig)
@@ -302,6 +327,16 @@ func (m *Master) PutConfig(box, name, writer, caller string, u sdk.BoxConfigUpda
 
 // DeleteConfig deletes a Config that no workload of its Box uses.
 func (m *Master) DeleteConfig(box, name string) error {
+	return m.deleteConfig(box, name, nil)
+}
+
+// DeleteConfigAt is DeleteConfig for a Config at this version only: it fails
+// with ErrStaleConfig at another one, and with store.ErrNotFound without any.
+func (m *Master) DeleteConfigAt(box, name, version string) error {
+	return m.deleteConfig(box, name, &version)
+}
+
+func (m *Master) deleteConfig(box, name string, version *string) error {
 	rec, err := m.GetBox(box)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
@@ -311,5 +346,18 @@ func (m *Master) DeleteConfig(box, name string) error {
 			return fmt.Errorf("%w: workload %s of box %s uses Config %s; remove it from the manifest first", ErrConfigInUse, strings.Join(users, ", "), box, name)
 		}
 	}
-	return m.KV.Delete(configKey(box, name), 0)
+	if version == nil {
+		return m.KV.Delete(configKey(box, name), 0)
+	}
+	cur, rev, err := m.getConfig(box, name)
+	if err != nil {
+		return err
+	}
+	if configVersion(cur, rev) != *version {
+		return ErrStaleConfig
+	}
+	if err = m.KV.Delete(configKey(box, name), rev); errors.Is(err, store.ErrConflict) {
+		return ErrStaleConfig
+	}
+	return err
 }
