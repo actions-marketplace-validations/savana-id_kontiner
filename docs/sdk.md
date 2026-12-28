@@ -40,6 +40,8 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `StartSession(ctx, instance, command, SessionOptions)` | `POST /api/v1/exec/session` | operator |
 | `ListNodes(ctx)` | `GET /api/v1/nodes` | operator |
 | `CordonNode(ctx, node)`, `UncordonNode(ctx, node)` | `POST /api/v1/nodes/{node}/cordon`, `…/uncordon` (also ends a drain) | operator |
+| `PreviewDrain(ctx, node)` | `GET /api/v1/nodes/{node}/drain/preview` | operator |
+| `DrainNode(ctx, node, DrainOptions)`, `GetDrain(ctx, node)` | `POST /api/v1/nodes/{node}/drain`, `…/drain/versions/{version}`, `GET …/drain` | operator |
 
 ## Connecting
 
@@ -123,6 +125,25 @@ op, err := c.AbortOperation(ctx, res.OperationID, "wrong image")
 - **`DeleteInstance`** replaces the instance like a rolling update: the new one is ready before the old one stops (an instance with volumes stops first). For a CronJob run it only stops the run, and a finished run is removed from the CronJob's history. `OperationID` is empty when no new operation started: for a CronJob run, and when an operation already running for the Box does the replacement.
 - **`AbortOperation`** fails with `ErrConflict` once the operation has ended, and for a Box delete, which cannot be aborted. A deployer may only abort its own applies.
 - **Retries** are safe: like `Apply`, each call sends an idempotency key, random unless `ActionOptions.IdempotencyKey` sets one.
+
+## Draining a node
+
+```go
+p, err := c.PreviewDrain(ctx, "worker-a")
+for _, w := range p.Workloads {
+	for _, i := range w.Instances { fmt.Println(w.Box, w.Workload, i.ID, i.Outcome, i.Reason) }
+	if w.Downtime { fmt.Println("no ready instance for a while") }
+}
+st, err := c.DrainNode(ctx, "worker-a", sdk.DrainOptions{IfVersion: p.Version})
+if errors.Is(err, sdk.ErrPrecondition) { ... } // it would do something else now: preview again
+st, err = c.GetDrain(ctx, "worker-a")          // until st.Done
+```
+
+- **`PreviewDrain` changes nothing.** The master runs the rollout and the scheduler on a copy of its state, so it follows the same rules as the drain: capacity, `maxSurge`, `maxUnavailable`, and volumes.
+- **Outcomes.** An instance `moves`, `stays` (its volumes are there, or nothing else has room), `stops` without a replacement, or, for a CronJob run, `finishes` where it is.
+- **It assumes that new instances become ready.** `Targets` and `AllocatedAfter` are what to expect, not a promise: when several Boxes want the last free capacity, another one may get it.
+- **`IfVersion`** drains only if the outcome is still the one shown: the same instances, Box revisions, ready counts, and downtime. Otherwise it fails with `ErrPrecondition`. While an operation runs for a Box in `Busy`, it fails with `ErrConflict`. Nothing changes in either case. A master too old for it is `ErrIncompatible`: it never drains without the condition. This call is not retried: after a `TransportError`, `GetDrain` tells whether the drain has started.
+- **`Done`** means that only instances with volumes are left. `UncordonNode` ends a drain at any time; what has moved does not come back.
 
 ## Instances and CronJobs
 

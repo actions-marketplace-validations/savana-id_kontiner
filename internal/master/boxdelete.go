@@ -147,7 +147,10 @@ func (m *Master) beginDelete(op operation.Operation) error {
 		return err
 	}
 	if it, err := m.KV.Get(boxKey(box)); err == nil {
-		if err := m.KV.Delete(boxKey(box), it.Revision); err != nil && !errors.Is(err, store.ErrConflict) {
+		m.sched.Lock() // see setDrainAt
+		err := m.KV.Delete(boxKey(box), it.Revision)
+		m.sched.Unlock()
+		if err != nil && !errors.Is(err, store.ErrConflict) {
 			return err
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {

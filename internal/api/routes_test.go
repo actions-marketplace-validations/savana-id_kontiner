@@ -60,6 +60,9 @@ var routeRoles = map[string]string{
 	"PUT /api/v1/plugins/{name}":          "operator",
 	"DELETE /api/v1/plugins/{name}":       "operator",
 
+	"GET /api/v1/nodes/{name}/drain/preview":             "operator",
+	"POST /api/v1/nodes/{name}/drain/versions/{version}": "operator",
+
 	"POST /api/v1/apply":                                              "operator deployer",
 	"GET /api/v1/boxes":                                               "operator deployer",
 	"GET /api/v1/boxes/{name}":                                        "operator deployer",

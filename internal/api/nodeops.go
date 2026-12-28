@@ -33,6 +33,8 @@ type ReleaseRequest struct {
 func (s *Server) nodeOpRoutes(mux *router) {
 	mux.HandleFunc("POST /api/v1/nodes/{name}/drain", s.requireID(s.drainNode, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/nodes/{name}/drain", s.require(s.drainStatus, ca.RoleOperator))
+	mux.HandleFunc("GET /api/v1/nodes/{name}/drain/preview", s.require(s.previewDrain, ca.RoleOperator))
+	mux.HandleFunc("POST /api/v1/nodes/{name}/drain/versions/{version}", s.requireID(s.drainNodeAt, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/fence", s.requireID(s.fenceNode, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/nodes/{name}/unfence", s.requireID(s.unfenceNode, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/restore-hold", s.require(s.restoreHold, ca.RoleOperator))
@@ -47,6 +49,36 @@ func (s *Server) drainNode(w http.ResponseWriter, r *http.Request, id Identity) 
 	}
 	s.audit(id, "drain node "+st.Node)
 	writeJSON(w, http.StatusOK, st)
+}
+
+// previewDrain serves GET /api/v1/nodes/{name}/drain/preview: what a drain
+// would do now. It changes nothing.
+func (s *Server) previewDrain(w http.ResponseWriter, r *http.Request) {
+	p, err := s.M.PreviewDrain(r.PathValue("name"), s.now())
+	if err != nil {
+		fromError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// drainNodeAt serves POST /api/v1/nodes/{name}/drain/versions/{version}:
+// drainNode, but 412 unless it would still do what the preview with that
+// version showed. It has its own route because an older master would ignore a
+// condition on the other one.
+func (s *Server) drainNodeAt(w http.ResponseWriter, r *http.Request, id Identity) {
+	st, err := s.M.DrainNodeAt(r.PathValue("name"), r.PathValue("version"), id.Name, s.now())
+	switch {
+	case errors.Is(err, master.ErrStaleDrain):
+		writeErr(w, http.StatusPreconditionFailed, CodeConflict, err.Error()+": preview it again")
+	case errors.Is(err, master.ErrDrainBusy):
+		writeErr(w, http.StatusConflict, CodeConflict, err.Error()+"; wait for them")
+	case err != nil:
+		fromError(w, err)
+	default:
+		s.audit(id, "drain node "+st.Node+" as previewed")
+		writeJSON(w, http.StatusOK, st)
+	}
 }
 
 func (s *Server) drainStatus(w http.ResponseWriter, r *http.Request) {

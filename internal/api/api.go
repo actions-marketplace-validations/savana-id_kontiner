@@ -11,6 +11,8 @@
 //	POST /api/v1/nodes/{name}/uncordon     operator
 //	POST /api/v1/nodes/{name}/drain        operator                   cordon, move stateless instances away
 //	GET  /api/v1/nodes/{name}/drain        operator                   what is left on the node
+//	GET  /api/v1/nodes/{name}/drain/preview operator                  what a drain would do; changes nothing
+//	POST /api/v1/nodes/{name}/drain/versions/{version} operator       drain only as the preview with that version showed
 //	POST /api/v1/nodes/{name}/fence        operator                   isolate a suspected-failed node
 //	POST /api/v1/nodes/{name}/unfence      operator                   with stop evidence (stays cordoned)
 //	GET  /api/v1/restore-hold              operator                   hold after a control-plane restore
@@ -169,8 +171,8 @@ func (s *Server) routes() (*router, error) {
 	mux.HandleFunc("POST /api/v1/nodes/{name}/status", s.requireID(s.nodeStatus, ca.RoleWorker))
 	mux.HandleFunc("GET /api/v1/nodes", s.require(s.listNodes, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/nodes/{name}", s.require(s.getNode, ca.RoleOperator))
-	mux.HandleFunc("POST /api/v1/nodes/{name}/cordon", s.require(s.nodeAction(s.M.Nodes.Cordon), ca.RoleOperator))
-	mux.HandleFunc("POST /api/v1/nodes/{name}/uncordon", s.require(s.nodeAction(s.M.Nodes.Uncordon), ca.RoleOperator))
+	mux.HandleFunc("POST /api/v1/nodes/{name}/cordon", s.require(s.nodeAction(s.M.CordonNode), ca.RoleOperator))
+	mux.HandleFunc("POST /api/v1/nodes/{name}/uncordon", s.require(s.nodeAction(s.M.UncordonNode), ca.RoleOperator))
 	s.nodeOpRoutes(mux)
 	mux.HandleFunc("POST /api/v1/enrollment-tokens", s.require(s.createToken, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/operations/{id}", s.requireID(s.getOperation, ca.RoleOperator, ca.RoleDeployer))
