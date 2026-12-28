@@ -27,6 +27,12 @@ type BoxRecord struct {
 	// applied (not of a patch): a horizontally scaled workload keeps its
 	// scaled count while this stays the same.
 	DeclaredReplicas map[string]int `json:"declaredReplicas,omitempty"`
+	// Operation, Action, and RolledBackTo say which operation recorded this
+	// revision and how it was made (BoxRevisions). Revisions of an older
+	// master do not have them.
+	Operation    string `json:"operation,omitempty"`
+	Action       string `json:"action,omitempty"`
+	RolledBackTo int64  `json:"rolledBackTo,omitempty"`
 }
 
 // OpApplyBox is the operation type of a Box apply.
@@ -93,12 +99,12 @@ type ApplyResult struct {
 // horizontal there: the autoscaler owns that count, so applying the
 // manifest again does not undo its last decision.
 func (m *Master) ApplyBox(b *manifest.Bundle, idempotencyKey, caller string) (ApplyResult, error) {
-	return m.applyBox(b, idempotencyKey, caller, true)
+	return m.applyBox(b, idempotencyKey, caller, true, origin{action: ActionApply})
 }
 
 // applyBox is ApplyBox; keepScaled false records b's replica counts as
 // given (PatchWorkload: the patch says what it changes).
-func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, keepScaled bool) (ApplyResult, error) {
+func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, keepScaled bool, from origin) (ApplyResult, error) {
 	// Every apply (a manifest, a patch, a restart, a rollback, a repair)
 	// takes the Configs' current contents and Secrets' fingerprints.
 	b, err := m.resolveRefs(b, nil)
@@ -123,7 +129,7 @@ func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, kee
 		return ApplyResult{Operation: op, Box: rec}, err
 	}
 	for attempt := 0; ; attempt++ {
-		res, err := m.recordApply(op, b, sum, keepScaled)
+		res, err := m.recordApply(op, b, sum, keepScaled, from)
 		if errors.Is(err, store.ErrConflict) && attempt < 3 {
 			continue // a concurrent retry of this same request moved first
 		}
@@ -137,7 +143,7 @@ func (m *Master) applyBox(b *manifest.Bundle, idempotencyKey, caller string, kee
 
 // sum, the digest of b as requested, fingerprints the operation; the
 // revision records the digest of what is stored.
-func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum string, keepScaled bool) (ApplyResult, error) {
+func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum string, keepScaled bool, from origin) (ApplyResult, error) {
 	rec, rev, err := m.getBox(b.Box)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -174,6 +180,7 @@ func (m *Master) recordApply(op operation.Operation, b *manifest.Bundle, sum str
 		old := rec.Bundle
 		rec.Revision = max(rec.Revision, top) + 1
 		rec.Digest, rec.Bundle, rec.UpdatedAt, rec.DeclaredReplicas = sum, *b, time.Now().UTC(), declared
+		rec.Operation, rec.Action, rec.RolledBackTo = op.ID, from.action, from.from
 		if err := m.recordRevision(rec, rev); err != nil {
 			return ApplyResult{}, err
 		}

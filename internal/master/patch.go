@@ -26,6 +26,10 @@ var ErrInvalidPatch = errors.New("invalid workload patch")
 // must be the Box's current desired revision. A patch that changes nothing
 // records no revision (ApplyResult.Changed is false).
 func (m *Master) PatchWorkload(box, workload string, patch []byte, ifRevision int64, idempotencyKey, caller string) (ApplyResult, error) {
+	return m.patchWorkload(box, workload, patch, ifRevision, idempotencyKey, caller, origin{action: ActionChange})
+}
+
+func (m *Master) patchWorkload(box, workload string, patch []byte, ifRevision int64, idempotencyKey, caller string, from origin) (ApplyResult, error) {
 	rec, _, err := m.getBox(box)
 	if err != nil {
 		return ApplyResult{}, err
@@ -72,7 +76,7 @@ func (m *Master) PatchWorkload(box, workload string, patch []byte, ifRevision in
 	if err := manifest.Validate(&b); err != nil {
 		return ApplyResult{}, err
 	}
-	return m.applyBox(&b, idempotencyKey, caller, false)
+	return m.applyBox(&b, idempotencyKey, caller, false, from)
 }
 
 // mergePatch applies an RFC 7386 JSON merge patch: objects merge key by

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -273,6 +274,37 @@ func TestAgainstAPI(t *testing.T) {
 	}
 	if fin, err := op.WaitOperation(ctx, res2.OperationID, sdk.WaitOptions{PollInterval: 20 * time.Millisecond}); err != nil || fin.Phase != sdk.PhaseSucceeded {
 		t.Errorf("second rollout: %+v %v", fin, err)
+	}
+
+	// The history, in pages.
+	page, err := op.ListRevisions(ctx, "shop", sdk.RevisionOptions{Limit: 1})
+	if err != nil || len(page.Items) != 1 || page.Next != 2 {
+		t.Fatalf("revisions = %+v %v", page, err)
+	}
+	want := sdk.Revision{Revision: 2, CreatedAt: page.Items[0].CreatedAt, Current: true, LastSucceeded: true, Action: sdk.ActionApply,
+		Operation: res2.OperationID, Caller: "kontiner:operators/alice", Phase: sdk.PhaseSucceeded, Changes: []sdk.RevisionChange{{Kind: "Workload", Name: "web",
+			Change: sdk.ChangeChanged, Fields: []sdk.FieldChange{{Name: "image", From: "registry.lab.example/web:1.0", To: "registry.lab.example/web:2.0"}}}}}
+	if !reflect.DeepEqual(page.Items[0], want) || want.CreatedAt.IsZero() {
+		t.Errorf("revision = %+v, want %+v", page.Items[0], want)
+	}
+	if page, err = op.ListRevisions(ctx, "shop", sdk.RevisionOptions{Before: page.Next}); err != nil || len(page.Items) != 1 || page.Items[0].Revision != 1 || page.Next != 0 {
+		t.Errorf("last page = %+v %v", page, err)
+	}
+	if one, err := op.GetRevision(ctx, "shop", 1); err != nil || one.Revision != 1 || one.Operation != res.OperationID || one.Current {
+		t.Errorf("revision 1 = %+v %v", one, err)
+	}
+	for _, n := range []int64{0, 3, 1<<63 - 1} {
+		if _, err := op.GetRevision(ctx, "shop", n); !errors.Is(err, sdk.ErrNotFound) {
+			t.Errorf("revision %d: %v", n, err)
+		}
+	}
+	if _, err := op.ListRevisions(ctx, "nope", sdk.RevisionOptions{}); !errors.Is(err, sdk.ErrNotFound) {
+		t.Errorf("revisions of an unknown box: %v", err)
+	}
+	for _, o := range []sdk.RevisionOptions{{Before: -1}, {Limit: -1}, {Limit: 201}} {
+		if _, err := op.ListRevisions(ctx, "shop", o); !errors.Is(err, sdk.ErrInvalid) {
+			t.Errorf("%+v: %v", o, err)
+		}
 	}
 }
 

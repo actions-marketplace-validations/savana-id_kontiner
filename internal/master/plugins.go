@@ -254,7 +254,7 @@ func (m *Master) SyncAgents() error {
 		}
 		key := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%s", rec.Name, rec.Revision, sum)))
 		b := rec.Bundle
-		_, err = m.applyBox(&b, "agents-"+hex.EncodeToString(key[:16]), PluginsCaller, false)
+		_, err = m.applyBox(&b, "agents-"+hex.EncodeToString(key[:16]), PluginsCaller, false, origin{action: ActionChange})
 		if err != nil && !errors.Is(err, operation.ErrTargetBusy) {
 			errs = append(errs, fmt.Errorf("Box %s agents: %w", rec.Name, err))
 		}
