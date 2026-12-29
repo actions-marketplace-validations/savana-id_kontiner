@@ -551,15 +551,19 @@ func (m *Master) AttachSession(ctx context.Context, id string, out io.Reader) (i
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		ae := &APIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
-		var eb struct {
-			Error struct{ Code, Message string } `json:"error"`
-		}
-		if json.Unmarshal(data, &eb) == nil && eb.Error.Message != "" {
-			ae.Code, ae.Message = eb.Error.Code, eb.Error.Message
-		}
-		return nil, ae
+		return nil, apiError(resp)
 	}
 	return resp.Body, nil
+}
+
+func apiError(resp *http.Response) *APIError {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	ae := &APIError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+	var eb struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	if json.Unmarshal(data, &eb) == nil && eb.Error.Message != "" {
+		ae.Code, ae.Message = eb.Error.Code, eb.Error.Message
+	}
+	return ae
 }

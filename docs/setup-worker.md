@@ -6,7 +6,7 @@
 - Not yet: mounting Kontiner Secrets and init profiles. Workloads that use them are reported `Failed` with a clear reason. Syncing from Vault is planned through a separate plugin.
 - ✅ `kt node cordon|uncordon|drain|fence|unfence` (see [Node operations](#node-operations)).
 - ✅ `kt describe node NAME` (status, capacity, and the instances on the node).
-- Not yet: `label`, and moving volumes through the API/CLI (KON-2.5).
+- Not yet: `label`, and moving volumes with `kt` (the [API and the SDK](sdk.md#migrate-an-instance) can).
 
 A worker runs the runtime: it pulls images, prepares the rootfs, sets up namespaces and cgroups, mounts volumes, runs init, and reports status to the master. The NGINX ingress role can be combined with a worker node in an early cluster.
 
@@ -148,7 +148,7 @@ The installer runs `kt node join`. The manual steps are in
   3. On the worker: make sure there is no `cluster.json`, then issue a new token and join with a **new name**. Nobody can use the old certificate, because its key is gone.
   4. The old registration stays recorded as `NotReady`. An admin command to remove it (`reset-join`/delete node) will follow once the fencing and recovery procedures are tested.
 - **Lowercase node names (lab).** A worker that joined before name validation with an uppercase name keeps running, but rejoining with that name is refused. Re-enrolling with a lowercase name:
-  - **Only for nodes without assignments.** Check `kt describe box` for every Box. The master still counts instances on the old node, and volumes owned by the old node stay bound to that name. Empty the node first with `kt node drain` (volume-backed instances stay until volume moves arrive in KON-2.5); do not re-enroll a node that still has volume-backed instances.
+  - **Only for nodes without assignments.** Check `kt describe box` for every Box. The master still counts instances on the old node, and volumes owned by the old node stay bound to that name. Empty the node first with `kt node drain` (volume-backed instances stay: [migrate](sdk.md#migrate-an-instance) each); do not re-enroll a node that still has volume-backed instances.
   - Steps: stop `worker run` on the old node; move `<data-dir>/cluster.json` and `<data-dir>/pki` to a backup; issue a new token; `node join --name <lowercase-name>`; run `worker run`. On start, the agent cleans up leftover containers. The old registration stays `NotReady` and gets no instances.
 - **Tokens** are single-use. Without `--token`, `node join` asks for the token on the terminal and does not show it, so it gets into neither the shell history nor the process list. Without a terminal, pass it in the `KONTINER_JOIN_TOKEN` env var.
 
@@ -305,7 +305,7 @@ Every command uses an operator identity.
 | Command | Effect |
 | --- | --- |
 | `kt node cordon worker-a` | Stop new placements; running instances stay up. |
-| `kt node drain worker-a [--wait]` | Cordon, then run a converge operation for every Box with instances on the node. Stateless replicas are replaced on other nodes (the replacement becomes ready first, per `maxSurge`/`maxUnavailable`) before the old ones stop. Volume-backed instances stay on the node with their data and show as *blocked* until volume moves are available (KON-2.5). `--wait` waits until only blocked instances are left. |
+| `kt node drain worker-a [--wait]` | Cordon, then run a converge operation for every Box with instances on the node. Stateless replicas are replaced on other nodes (the replacement becomes ready first, per `maxSurge`/`maxUnavailable`) before the old ones stop. Volume-backed instances stay on the node with their data and show as *blocked* until you [migrate](sdk.md#migrate-an-instance) them. `--wait` waits until only blocked instances are left. |
 | `kt node uncordon worker-a` | Return the node to the pool: clear cordon and drain. A fenced node stays unscheduled until it is unfenced. |
 | `kt node fence worker-a` | Isolate a node suspected of failing: the fence epoch goes up so the node's reports and requests are rejected, and the agent stops every instance as soon as it reconnects. The instances and volumes the node holds are recorded. Stateless replicas are replaced on other nodes at once; volume-backed instances are **not**, because a partitioned node may still be writing. |
 | `kt node unfence worker-a --method stop\|power\|storage --all` | Lift the fence with proof that every recorded instance has stopped and every volume is unmounted (`stop`: stopped by the agent/operator, `power`: the host was powered off, `storage`: the storage was detached). `--all` states that the proof covers the whole list recorded at fence time; or name `--instances` and `--volumes`. Incomplete proof is rejected. The node stays cordoned; uncordon it once it is confirmed healthy. Accepted proof releases the volumes for replacement instances. |

@@ -1,7 +1,6 @@
 package master
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,6 +47,9 @@ type Assignment struct {
 	// instance): converge treats it as outdated, so a replacement is placed
 	// and made ready before it is stopped, as in a rolling update.
 	Replace bool `json:"replace,omitempty"`
+	// Awaiting marks an instance that a migration has reserved room for, and
+	// whose volumes are still on the way: its worker is not told of it yet.
+	Awaiting bool `json:"awaiting,omitempty"`
 	// OOMRecorded is set once the instance's OOM kill is kept (see OOMKill).
 	OOMRecorded bool `json:"oomRecorded,omitempty"`
 	// PlacedEpoch is the node's fence epoch when the instance was placed.
@@ -182,7 +184,8 @@ func (m *Master) nodeMap() (map[string]cluster.Node, []cluster.Node, error) {
 	return byName, list, nil
 }
 
-// NodeAssignments returns the assignments of one node, sorted by instance.
+// NodeAssignments returns the assignments of one node, sorted by instance,
+// without those that only reserve room (Awaiting).
 func (m *Master) NodeAssignments(node string) ([]Assignment, error) {
 	all, _, err := m.assignments()
 	if err != nil {
@@ -190,7 +193,7 @@ func (m *Master) NodeAssignments(node string) ([]Assignment, error) {
 	}
 	var out []Assignment
 	for _, a := range all {
-		if a.Node == node {
+		if a.Node == node && !a.Awaiting {
 			out = append(out, a)
 		}
 	}
@@ -361,8 +364,15 @@ func (m *Master) reconcileOp(op operation.Operation, now time.Time) error {
 		return m.reconcileApply(op, now)
 	case OpDeleteBox:
 		return m.reconcileDelete(op)
+	case OpMigrate:
+		return m.reconcileMigrate(op, now)
 	}
 	return nil
+}
+
+// boxOperation reports whether the controller of a Box runs the operation.
+func boxOperation(typ string) bool {
+	return typ == OpApplyBox || typ == OpDeleteBox || typ == OpMigrate
 }
 
 // transientRetries is how often ReconcileBox starts over at once.
@@ -409,7 +419,7 @@ func (m *Master) ReconcileBox(box string, now time.Time) (more bool, err error) 
 	if !ok {
 		return false, m.repairBoxes(now) // an instance may have failed
 	}
-	if op.Phase.Terminal() || (op.Type != OpApplyBox && op.Type != OpDeleteBox) {
+	if op.Phase.Terminal() || !boxOperation(op.Type) {
 		return false, nil
 	}
 	// Forget what has stopped now: it holds room the rollout is waiting for.
@@ -452,7 +462,7 @@ func (m *Master) OpenBoxes() ([]string, error) {
 	var boxes []string
 	for _, op := range ops {
 		box, isBox := strings.CutPrefix(op.Target, "box/")
-		if op.Phase.Terminal() || !isBox || seen[box] || (op.Type != OpApplyBox && op.Type != OpDeleteBox) {
+		if op.Phase.Terminal() || !isBox || seen[box] || !boxOperation(op.Type) {
 			continue
 		}
 		seen[box] = true
@@ -1061,9 +1071,7 @@ func (m *Master) create(rec BoxRecord, w manifest.Named[manifest.WorkloadSpec], 
 	if err != nil {
 		return err
 	}
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	id := fmt.Sprintf("%s-%s-%s", rec.Name, w.Name, hex.EncodeToString(b))
+	id := newInstanceID(rec.Name, w.Name)
 	var vols []string
 	for _, v := range w.Spec.Volumes {
 		vols = append(vols, v.Name)

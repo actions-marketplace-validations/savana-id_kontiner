@@ -37,7 +37,7 @@ type DrainRemaining struct {
 
 // BlockedByVolumes is the reason a stateful instance stays on a draining or
 // fenced node: its volumes live there.
-const BlockedByVolumes = "uses volumes on this node; move them first (volume move, KON-2.5) or uncordon"
+const BlockedByVolumes = "uses volumes on this node; migrate the instance to another node, or uncordon"
 
 // DrainNode marks the node draining (unschedulable) and starts a converge
 // operation for every Box with an instance on it: the controller replaces

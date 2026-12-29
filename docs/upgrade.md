@@ -71,7 +71,7 @@ identity, so a new token is only needed for workers that have not joined yet.
    other nodes (the replacement becomes ready before the old one stops).
    Instances with volumes stay on this node with their data and show as
    *blocked*: leave them if a short downtime while the agent restarts is
-   acceptable. Moving volumes from the CLI comes in KON-2.5.
+   acceptable. An instance can be migrated with its volumes through the API and the SDK (see [sdk.md](sdk.md#migrate-an-instance)); `kt` has no command for it.
 4. **Upgrade the binary** and restart the agent (`sudo kt upgrade` does both). The agent reports its version
    when it reconnects. If it is rejected, fix the version and do not uncordon.
 5. **Verify:** `kt version` on the host, `kt get nodes`, a passing preflight,

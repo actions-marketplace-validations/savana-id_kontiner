@@ -131,6 +131,10 @@ type NodeUsage struct {
 // does not delete volume copies while the hold lasts.
 const FeatureRestoreHold = "restore-hold"
 
+// FeatureVolumeMove is reported by an agent that can send its volumes to
+// another worker and receive them (they are on Btrfs).
+const FeatureVolumeMove = "volume-move"
+
 // HasFeature reports whether the agent reported feature f.
 func (n Node) HasFeature(f string) bool {
 	for _, x := range n.Features {

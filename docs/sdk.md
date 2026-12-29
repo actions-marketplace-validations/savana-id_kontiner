@@ -33,6 +33,9 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `ListIngresses(ctx)` | `GET /api/v1/ingresses` | operator, deployer (its Boxes) |
 | `ListVolumes(ctx)` | `GET /api/v1/volumes` | operator, deployer (declared by its Boxes) |
 | `CreateVolume(ctx, name, node)` | `POST /api/v1/volumes` | operator |
+| `MigrationTargets(ctx, instance)` | `GET /api/v1/instances/{id}/targets` | operator |
+| `MigrateInstance(ctx, instance, node, ActionOptions)` | `POST /api/v1/instances/{id}/migrate` | operator |
+| `GetMigration(ctx, operation)` | `GET /api/v1/migrations/{id}` | operator |
 | `Logs(ctx, LogOptions)` | `GET /api/v1/logs` | operator, deployer (its Boxes) |
 | `ListConfigs(ctx)`, `GetConfig(ctx, box, name)` | `GET /api/v1/configs`, `GET /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
 | `SetConfig(ctx, box, name, data)`, `DeleteConfig(ctx, box, name)` | `PUT`, `DELETE /api/v1/boxes/{name}/configs/{config}` | operator, deployer (its Boxes) |
@@ -127,6 +130,26 @@ op, err := c.AbortOperation(ctx, res.OperationID, "wrong image")
 - **`DeleteInstance`** replaces the instance like a rolling update: the new one is ready before the old one stops (an instance with volumes stops first). For a CronJob run it only stops the run, and a finished run is removed from the CronJob's history. `OperationID` is empty when no new operation started: for a CronJob run, and when an operation already running for the Box does the replacement.
 - **`AbortOperation`** fails with `ErrConflict` once the operation has ended, and for a Box delete, which cannot be aborted. A deployer may only abort its own applies.
 - **Retries** are safe: like `Apply`, each call sends an idempotency key, random unless `ActionOptions.IdempotencyKey` sets one.
+
+## Migrate an instance
+
+```go
+p, err := c.MigrationTargets(ctx, "shop-db-1a2b3c4d")   // changes nothing
+for _, t := range p.Targets { fmt.Println(t.Node, t.Reason) } // "" when it can go there
+res, err := c.MigrateInstance(ctx, p.Instance, "worker-b", sdk.ActionOptions{})
+m, err := c.GetMigration(ctx, res.OperationID)          // m.Stage, m.Volumes[i].SentBytes, m.NewInstance
+```
+
+Moves one instance to a node you choose, with its volumes. Operator identity only. `kt` has no command for it.
+
+- **Without volumes** there is no downtime: the new instance is ready before the old one stops.
+- **With volumes** the instance is down from the moment it stops until the new one is ready, mostly the time it takes to copy them. There is only one writer at any time: the old instance has stopped and released its volumes before the first byte is sent, and the new one starts only once every copy is complete.
+- **It is refused before anything changes** (`ErrConflict`, with the reason) when the node is cordoned, fenced, silent, too small, of another architecture, or already has a volume of that name; when the instance is not ready, is a CronJob run, or is being replaced; and while another operation runs for the Box. The target needs free disk for what the volumes hold, a tenth more, and 1 GiB. What the volumes really hold is measured on the worker before the instance stops.
+- **Both workers must have their volumes on Btrfs** and an agent of this version or later. A nested subvolume in a volume is refused, because a snapshot leaves it out.
+- **The copy** is a read-only Btrfs snapshot. It goes through the master, because workers do not connect to each other, so the master's network carries it twice. The master stores none of it. Both sides then compute a digest over names, modes, owners, links, extended attributes, and contents. A transfer that is cut, stalls for 10 minutes, or differs is sent again, at most three times.
+- **When it fails, or you abort it** (`AbortOperation`), the instance starts again on the old node, with its volumes as they were when it stopped. What the new instance wrote before it was ready is discarded. `Migration.Reason` says what happened and where everything is. Once the new instance is ready, it can no longer be aborted; the old node then deletes its copies.
+- **A volume's size limit does not go along**: `MigrationVolume.LimitBytes` tells which to set again on the new node.
+- **A lost node.** If the target does not confirm that the new instance stopped, the instance is not started on the old node by itself: two might run. The volumes there are unchanged.
 
 ## Draining a node
 

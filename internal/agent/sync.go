@@ -97,6 +97,8 @@ type Syncer struct {
 	// Moves, when set, cleans up interrupted volume moves after each
 	// accepted instance report.
 	Moves *MoveCleanup
+	// Mover, when set, sends and receives volumes for migrations.
+	Mover *Mover
 	// Volumes, when set, creates requested volumes and reports the node's
 	// volumes with each status report.
 	Volumes *LocalVolumes
@@ -221,6 +223,9 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		FenceEpoch: s.epoch, ControlPlaneEpoch: s.cpEpoch, AgentVersion: s.Version, Address: s.Address,
 		FreeDiskBytes: free, DiskPressure: pressure, Features: []string{cluster.FeatureRestoreHold},
 	}
+	if s.Mover != nil {
+		rep.Features = append(rep.Features, cluster.FeatureVolumeMove)
+	}
 	if s.Volumes != nil {
 		names, err := s.Volumes.Names()
 		if err != nil {
@@ -261,6 +266,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if s.Ship != nil {
 		s.Ship.Update(list)
 	}
+	s.Mover.Update(ctx, s.cpEpoch, list.Moves)
 
 	listed := map[string]master.Assignment{}
 	var errs []string
@@ -445,6 +451,7 @@ func (s *Syncer) fence(ctx context.Context) error {
 		fmt.Fprintln(s.Log, "worker: node is fenced by the master; stopping all instances")
 		s.fenced = true
 	}
+	s.Mover.Update(ctx, s.cpEpoch, nil)
 	var errs []string
 	for _, st := range s.Exec.Instances() {
 		if !st.Phase.Terminal() {

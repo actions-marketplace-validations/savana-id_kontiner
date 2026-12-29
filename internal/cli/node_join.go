@@ -193,6 +193,9 @@ func runConnected(ctx context.Context, m *agent.Master, dataDir, advertise strin
 		s.Moves = moves
 		if moves.Store != nil {
 			s.Volumes = &agent.LocalVolumes{Store: *moves.Store, Node: m.Node}
+			if onBtrfs(worker.NewLayout(dataDir).Volumes) {
+				s.Mover = &agent.Mover{Store: *moves.Store, Snap: moves.Snap, Node: m.Node, API: m, Log: stdout}
+			}
 		}
 	}
 	instances := worker.NewLayout(dataDir).Instances

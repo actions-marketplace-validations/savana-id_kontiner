@@ -34,6 +34,8 @@ type AssignmentList struct {
 	// have confirmed their volume copies: do not start an instance with
 	// volumes that is not running yet, and delete no volume copy.
 	RestoreHold bool `json:"restoreHold,omitempty"`
+	// Moves are the steps of volume moves that this worker does now.
+	Moves []master.MoveTask `json:"moves,omitempty"`
 	// MasterVersion and AgentVersion are the versions of the master and of
 	// this node's agent as it last reported (for kt upgrade).
 	MasterVersion string `json:"masterVersion,omitempty"`
@@ -120,6 +122,10 @@ func (s *Server) nodeAssignments(w http.ResponseWriter, r *http.Request, id Iden
 	}
 	list := AssignmentList{FenceEpoch: epoch, ControlPlaneEpoch: s.controlPlaneEpoch(), Items: items, Volumes: vols, Network: &plan, RestoreHold: held,
 		MasterVersion: s.M.Version, AgentVersion: node.AgentVersion, NodeUsage: true, VolumeUsage: true}
+	if list.Moves, err = s.M.MoveTasks(id.Name); err != nil {
+		fromError(w, err)
+		return
+	}
 	if port, err := s.M.LokiNodePort(); err != nil {
 		fromError(w, err)
 		return

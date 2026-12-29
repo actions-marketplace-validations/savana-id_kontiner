@@ -60,7 +60,7 @@ func (m *Master) collectMetrics(_ context.Context) ([]metrics.Gauge, error) {
 	totals, moves := make(map[operation.Phase]float64), make(map[operation.Phase]float64)
 	for _, op := range ops {
 		totals[op.Phase]++
-		if op.Type == "move" {
+		if op.Type == MoveOperation || op.Type == OpMigrate && len(op.Also) > 0 {
 			moves[op.Phase]++
 		}
 	}
