@@ -57,11 +57,14 @@ func (l *lab) ip(node, id string) string {
 
 func newLab(t *testing.T, nodes ...cluster.Node) *lab {
 	m, err := Bootstrap(t.TempDir())
-	t.Cleanup(func() { m.Close() })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { m.Close() })
+	// Close the store that was opened, also when the test puts another in
+	// m.KV. An etcd that outlives its directory finds it gone when it looks
+	// for old files, every 30 s, and then ends the whole test process.
+	opened := &Master{KV: m.KV}
+	t.Cleanup(func() { opened.Close() })
 	now := time.Now()
 	for _, n := range nodes {
 		if n.Arch == "" {
