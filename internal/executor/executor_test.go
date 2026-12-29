@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/savana-id/kontiner/internal/podnet"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -74,6 +75,7 @@ type harness struct {
 	vols  volume.Store
 	cache image.Cache
 	log   *syncBuf
+	execs []*Executor
 }
 
 type syncBuf struct {
@@ -107,13 +109,26 @@ func newHarness(t *testing.T) *harness {
 		for _, id := range ids {
 			_ = h.runc.Delete(context.Background(), id, true)
 		}
+		// Their runs still write below dir, which is removed next.
+		for _, e := range h.execs {
+			e.mu.Lock()
+			insts := slices.Collect(maps.Values(e.inst))
+			e.mu.Unlock()
+			for _, in := range insts {
+				select {
+				case <-in.done:
+				case <-time.After(10 * time.Second):
+					t.Errorf("instance %s did not end after its container was deleted", in.a.InstanceID)
+				}
+			}
+		}
 	})
 	return h
 }
 
 func (h *harness) executor(img image.Fetcher) *Executor {
 	vols := h.vols
-	return New(Config{
+	e := New(Config{
 		Dir: filepath.Join(h.dir, "instances"), Runtime: h.runc,
 		Puller:   image.Puller{Fetcher: img, Cache: h.cache},
 		RootFS:   image.RootFS{Cache: h.cache, Snapshotter: image.CopySnapshotter{}},
@@ -129,6 +144,8 @@ func (h *harness) executor(img image.Fetcher) *Executor {
 		},
 		LogOptions: logbuf.Options{}, Log: h.log,
 	})
+	h.execs = append(h.execs, e)
+	return e
 }
 
 func assignment(id string, mod func(*master.Assignment)) master.Assignment {
