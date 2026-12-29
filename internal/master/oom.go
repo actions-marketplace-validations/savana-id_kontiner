@@ -3,10 +3,14 @@ package master
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/store"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 // OOMKill is the last time that an instance of a workload was killed for using
@@ -53,6 +57,24 @@ func (m *Master) lastOOMs() (map[string]*OOMKill, error) {
 			return nil, err
 		}
 		out[key[len("oom/"):]] = &k
+	}
+	return out, nil
+}
+
+// oomEvents returns the last kill of each workload of a Box as events.
+func (m *Master) oomEvents(box string) ([]BoxEvent, error) {
+	items, err := m.KV.List(oomPrefix(box))
+	if err != nil {
+		return nil, err
+	}
+	var out []BoxEvent
+	for _, key := range slices.Sorted(maps.Keys(items)) {
+		var k OOMKill
+		if err := json.Unmarshal(items[key].Value, &k); err != nil {
+			return nil, err
+		}
+		out = append(out, BoxEvent{Time: k.ReportedAt, Type: sdk.EventOutOfMemory,
+			Message: fmt.Sprintf("Workload %s: instance %s on %s was killed for using more memory than its limit", key[len(oomPrefix(box)):], k.Instance, k.Node)})
 	}
 	return out, nil
 }

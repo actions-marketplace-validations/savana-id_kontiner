@@ -245,6 +245,30 @@ type Box struct {
 	Members               []BoxMember `json:"-"`
 	Workloads             []Workload  `json:"-"`
 	Instances             []Instance  `json:"instances"`
+	// Events is what happened to the Box, oldest first: at most the newest 30.
+	Events []BoxEvent `json:"events"`
+}
+
+// Types of a BoxEvent. An operation ends with one of the last four, which are
+// also its phase.
+const (
+	EventStarted     = "Started" // an operation, such as an apply
+	EventProgress    = "Progress"
+	EventOutOfMemory = "OutOfMemory" // the last kill of a workload; see OOMKill
+	EventSucceeded   = PhaseSucceeded
+	EventFailed      = PhaseFailed
+	EventAborting    = "Aborting"
+	EventAborted     = PhaseAborted
+)
+
+// BoxEvent is one thing that happened to a Box.
+type BoxEvent struct {
+	Time time.Time `json:"time"`
+	// Type is one of Event*, and "" from a master too old to say.
+	Type string `json:"type"`
+	// Operation is "" for what no operation did.
+	Operation string `json:"operation"`
+	Message   string `json:"message"`
 }
 
 // BoxMember is a member of a Box's desired revision.

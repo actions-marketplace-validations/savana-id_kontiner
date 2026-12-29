@@ -245,6 +245,10 @@ func TestAgainstAPI(t *testing.T) {
 	if box.Revision != 1 || box.LastSucceededRevision != 1 || box.LastOperation != res.OperationID || len(box.Members) != 1 || len(box.Workloads) != 1 {
 		t.Errorf("box = %+v", box)
 	}
+	if n := len(box.Events); n < 2 || box.Events[0].Type != sdk.EventStarted || box.Events[0].Operation != res.OperationID || box.Events[0].Time.IsZero() ||
+		box.Events[n-1].Type != sdk.EventSucceeded || box.Events[0].Message != "apply-box started by kontiner:operators/alice" {
+		t.Errorf("events = %+v", box.Events)
+	}
 	wl, err := op.GetWorkload(ctx, "shop", "web")
 	if err != nil {
 		t.Fatal(err)

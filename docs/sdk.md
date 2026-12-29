@@ -158,6 +158,7 @@ for _, r := range cjs[0].Runs {
 ```
 
 - An `Instance` of a finished CronJob run shows the run's outcome as its `Phase`: `Succeeded` or `Failed`.
+- `Box.Events` is what happened to a Box, oldest first: its operations with their progress and end, and the last out-of-memory kill of each workload. `Type` says which (`sdk.Event*`), and is `""` when the master is too old.
 - `Instance.Reason` (why an instance failed, from `GetBox` and `GetWorkload`), `Instance.IP`, `Instance.Box`, and `Instance.CreatedAt` (from `ListInstances`) are filled when the API reports them.
 - `Instance.Usage` has the CPU cores and memory at the worker's last report, and when that was. A value is `nil` when it is not known: not measured yet, not running, or reported more than 30 seconds ago. Do not show it as 0, which means that the instance uses nothing. `Usage` itself is `nil` before the first report, and from an older master.
 - `Workload.Requests` and `Workload.Limits` are per replica, as numbers, and 0 when none is set. Without a CPU limit an instance may use every free core. Without a memory limit, its memory request is the cap.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/savana-id/kontiner/internal/instance"
 	"github.com/savana-id/kontiner/internal/operation"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 // killed is what a worker reports for an instance that ended by SIGKILL.
@@ -240,5 +241,69 @@ func TestOOMOfCronJob(t *testing.T) {
 	}
 	if k, _ := l.m.lastOOMs(); len(k) != 0 {
 		t.Errorf("kept as a workload's: %+v", k)
+	}
+}
+
+// The events of a Box are its own, in the order of time, also when those of
+// another Box came in between.
+func TestBoxEvents(t *testing.T) {
+	l := newLab(t, node("a", 4000))
+	var kills []Assignment
+	kill := func(box string) {
+		l.now = l.now.Add(time.Second)
+		as := l.of(box, "web")
+		if len(as) != 1 {
+			t.Fatalf("%s: %d instances", box, len(as))
+		}
+		l.report(as[0], killed(as[0], true))
+		kills = append(kills, as[0])
+	}
+	other := func(tag string) string { return strings.ReplaceAll(shop(tag, 1, ""), "name: shop", "name: other") }
+	for i := range 9 {
+		tag := string(rune('1' + i))
+		l.until(l.applyDoc(shop(tag, 1, "")).ID, nil)
+		l.until(l.applyDoc(other(tag)).ID, nil)
+	}
+	kill("shop")
+	kill("other")
+	l.behave["bad"] = "fail"
+	l.until(l.applyDoc(shop("bad", 1, "")).ID, nil)
+
+	ops := map[string]string{}
+	all, err := l.m.Operations.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range all {
+		ops[op.ID] = op.Target
+	}
+	for i, box := range []string{"shop", "other"} {
+		st, err := l.m.GetBoxStatus(box)
+		if err != nil {
+			t.Fatal(err)
+		}
+		types := map[string]int{}
+		for j, e := range st.Events {
+			types[e.Type]++
+			switch {
+			case j > 0 && e.Time.Before(st.Events[j-1].Time):
+				t.Errorf("%s: out of order at %d", box, j)
+			case e.Type == sdk.EventOutOfMemory:
+				if e.Operation != "" || !strings.Contains(e.Message, kills[i].InstanceID) || !strings.HasPrefix(e.Message, "Workload web: ") {
+					t.Errorf("%s: %+v", box, e)
+				}
+			case ops[e.Operation] != boxTarget(box):
+				t.Errorf("%s has an event of %s: %+v", box, ops[e.Operation], e)
+			}
+		}
+		if types[sdk.EventOutOfMemory] != 1 || types[sdk.EventStarted] == 0 || types[sdk.EventSucceeded] == 0 || len(st.Events) != maxBoxEvents {
+			t.Errorf("%s: %v", box, types)
+		}
+		if last := st.Events[len(st.Events)-1].Type; last != []string{sdk.EventFailed, sdk.EventOutOfMemory}[i] {
+			t.Errorf("%s: the newest event is %s", box, last)
+		}
+		if (types[sdk.EventFailed] == 1) != (box == "shop") {
+			t.Errorf("%s: %v", box, types)
+		}
 	}
 }
