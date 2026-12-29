@@ -31,6 +31,13 @@ type fakeState struct {
 	Status string `json:"status"`
 }
 
+// removeCgroup removes the cgroup that a test made for a container.
+func removeCgroup(id string) {
+	if parent := os.Getenv("FAKE_RUNC_CGROUPS"); parent != "" {
+		_ = os.RemoveAll(filepath.Join(parent, id))
+	}
+}
+
 func fakeRunc(args []string) int {
 	root := "/run/runc"
 	if len(args) >= 2 && args[0] == "--root" {
@@ -50,7 +57,20 @@ func fakeRunc(args []string) int {
 	}
 	fail := func(err error) int { fmt.Fprintln(os.Stderr, err); return 1 }
 	switch args[0] {
-	case "run": // run --bundle B ID
+	case "run": // run [--keep] --bundle B ID
+		if args[1] == "--help" {
+			if os.Getenv("FAKE_RUNC_OLD") == "" {
+				fmt.Println("   --keep   do not delete the container after it exits")
+			}
+			return 0
+		}
+		keep := args[1] == "--keep"
+		if keep {
+			if os.Getenv("FAKE_RUNC_OLD") != "" {
+				return fail(errors.New("flag provided but not defined: -keep"))
+			}
+			args = args[1:]
+		}
 		bundle, id := args[2], args[3]
 		var spec runtime.Spec
 		b, err := os.ReadFile(filepath.Join(bundle, "config.json"))
@@ -84,7 +104,13 @@ func fakeRunc(args []string) int {
 		sb, _ := json.Marshal(fakeState{ID: id, Pid: cmd.Process.Pid, Status: "running"})
 		_ = os.WriteFile(filepath.Join(stateDir(id), "state.json"), sb, 0o600)
 		err = cmd.Wait()
-		_ = os.RemoveAll(stateDir(id)) // runc run deletes the container on exit
+		if keep {
+			sb, _ := json.Marshal(fakeState{ID: id, Status: "stopped"})
+			_ = os.WriteFile(filepath.Join(stateDir(id), "state.json"), sb, 0o600)
+		} else { // runc run deletes the container on exit, its cgroup too
+			_ = os.RemoveAll(stateDir(id))
+			removeCgroup(id)
+		}
 		if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 			return 128 + int(ws.Signal())
 		}
@@ -110,6 +136,9 @@ func fakeRunc(args []string) int {
 		if strings.TrimPrefix(args[2], "SIG") == "KILL" {
 			sig = syscall.SIGKILL
 		}
+		if st.Pid == 0 {
+			return fail(errors.New("container not running"))
+		}
 		if err := syscall.Kill(st.Pid, sig); err != nil {
 			return fail(err)
 		}
@@ -120,10 +149,11 @@ func fakeRunc(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		if args[1] == "--force" {
+		if args[1] == "--force" && st.Pid > 0 {
 			_ = syscall.Kill(st.Pid, syscall.SIGKILL)
 		}
 		_ = os.RemoveAll(stateDir(id))
+		removeCgroup(id)
 		return 0
 	case "list":
 		ents, _ := os.ReadDir(root)

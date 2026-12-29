@@ -29,6 +29,7 @@ func TestOOMKilled(t *testing.T) {
 			h := newHarness(t)
 			e := h.executor(&scriptImage{user: "app", script: c.script})
 			e.cfg.CgroupRoot = t.TempDir()
+			t.Setenv("FAKE_RUNC_CGROUPS", filepath.Join(e.cfg.CgroupRoot, e.cfg.CgroupParent))
 			write := func(id, events string) {
 				dir := filepath.Join(e.cfg.CgroupRoot, e.cfg.CgroupParent, id)
 				if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -51,6 +52,12 @@ func TestOOMKilled(t *testing.T) {
 			}
 			if logged := strings.Contains(h.logs("web-a1"), "event: killed: out of memory (limit"); logged != c.oom {
 				t.Errorf("logs:\n%s", h.logs("web-a1"))
+			}
+			if ids, _ := h.runc.List(context.Background()); len(ids) != 0 {
+				t.Errorf("containers left: %v", ids)
+			}
+			if _, err := os.Stat(filepath.Join(e.cfg.CgroupRoot, e.cfg.CgroupParent, "web-a1")); !os.IsNotExist(err) {
+				t.Errorf("cgroup left: %v", err)
 			}
 		})
 	}
@@ -75,6 +82,19 @@ func TestOOMKilledWhileStopping(t *testing.T) {
 	_ = e.Stop(context.Background(), "web-a1")
 	st := waitPhase(t, e, "web-a1", instance.PhaseStopped)
 	if st.Exit != nil && st.Exit.OOMKilled || st.Reason != "" {
+		t.Errorf("reason %q, exit %+v", st.Reason, st.Exit)
+	}
+}
+
+// A runc that cannot keep the container still runs it; only the cause is lost.
+func TestOOMKilledWithOldRunc(t *testing.T) {
+	t.Setenv("FAKE_RUNC_OLD", "1")
+	h := newHarness(t)
+	e := h.executor(&scriptImage{user: "app", script: "kill -9 $$\n"})
+	if err := e.Start(context.Background(), assignment("web-a1", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if st := waitPhase(t, e, "web-a1", instance.PhaseFailed); st.Reason != "killed by SIGKILL" || st.Exit == nil || st.Exit.OOMKilled {
 		t.Errorf("reason %q, exit %+v", st.Reason, st.Exit)
 	}
 }

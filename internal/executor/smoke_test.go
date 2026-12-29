@@ -66,6 +66,16 @@ func main() {
 		fmt.Println("lifecycle stdout line")
 		fmt.Fprintln(os.Stderr, "lifecycle stderr line")
 		os.Exit(7)
+	case "oom":
+		// More memory than the instance may use.
+		var keep [][]byte
+		for {
+			b := make([]byte, 1<<20)
+			for i := range b {
+				b[i] = 1
+			}
+			keep = append(keep, b)
+		}
 	case "gated":
 		// Ready only once the host creates /data/ready.
 		http.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
