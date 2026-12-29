@@ -24,7 +24,12 @@ jobs:
           cache: false
       - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
-      - run: go test ./...
+      - name: Test
+        id: test
+        run: go test ./...
+      - name: Logs of etcds that ended a test process
+        if: ${{ failure() && steps.test.conclusion == 'failure' }}
+        run: scripts/etcd-test-logs.sh
       - run: go build ./...
       - name: Volume usage on a real Btrfs with quotas
         run: |

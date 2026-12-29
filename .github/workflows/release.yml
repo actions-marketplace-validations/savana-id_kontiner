@@ -37,10 +37,14 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Test
+        id: test
         run: |
           test -z "$(gofmt -l cmd internal)"
           go vet ./...
           go test ./...
+      - name: Logs of etcds that ended a test process
+        if: ${{ failure() && steps.test.conclusion == 'failure' }}
+        run: scripts/etcd-test-logs.sh
       - name: Build artifacts
         run: scripts/dist.sh "$TAG" dist
       - name: Test install.sh against the artifacts (offline, no GitHub login)
