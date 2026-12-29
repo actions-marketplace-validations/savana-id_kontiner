@@ -240,6 +240,10 @@ func (m *Master) reconcileDelete(op operation.Operation) error {
 	if left > 0 {
 		return m.progressOnce(op, fmt.Sprintf("stopping %d instance(s); volumes are released before they are forgotten", left))
 	}
+	// No instance is left to report one more.
+	if err := m.forgetOOMs(d.Box); err != nil {
+		return err
+	}
 	if _, err := m.Operations.Transition(op.ID, []operation.Phase{operation.Running}, operation.Succeeded,
 		"box "+d.Box+" deleted; its volumes are kept"); err != nil {
 		return err

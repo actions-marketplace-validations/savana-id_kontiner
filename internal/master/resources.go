@@ -26,6 +26,8 @@ type WorkloadSummary struct {
 	// Requests and Limits are per replica; 0 is no limit.
 	Requests cluster.Resources `json:"requests"`
 	Limits   cluster.Resources `json:"limits"`
+	// LastOOM stays after the instance is replaced; nil when none was reported.
+	LastOOM *OOMKill `json:"lastOOM,omitempty"`
 }
 
 // amounts returns requests or limits as numbers, 0 for one that is not set.
@@ -191,11 +193,16 @@ func (m *Master) ListWorkloads() ([]WorkloadSummary, error) {
 	if err != nil {
 		return nil, err
 	}
+	ooms, err := m.lastOOMs()
+	if err != nil {
+		return nil, err
+	}
 	out := []WorkloadSummary{}
 	for _, rec := range s.boxes {
 		for _, w := range rec.Bundle.Workloads {
 			ws := WorkloadSummary{Box: rec.Name, Name: w.Name, Image: w.Spec.Image, Replicas: w.Spec.Replicas, Revision: rec.Revision,
-				Requests: amounts(w.Spec.Resources.Requests), Limits: amounts(w.Spec.Resources.Limits)}
+				Requests: amounts(w.Spec.Resources.Requests), Limits: amounts(w.Spec.Resources.Limits),
+				LastOOM: ooms[rec.Name+"/"+w.Name]}
 			for _, a := range s.all {
 				if a.Box == rec.Name && a.Workload == w.Name && !a.Stop {
 					ws.Instances++

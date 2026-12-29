@@ -48,6 +48,8 @@ type Assignment struct {
 	// instance): converge treats it as outdated, so a replacement is placed
 	// and made ready before it is stopped, as in a rolling update.
 	Replace bool `json:"replace,omitempty"`
+	// OOMRecorded is set once the instance's OOM kill is kept (see OOMKill).
+	OOMRecorded bool `json:"oomRecorded,omitempty"`
 	// PlacedEpoch is the node's fence epoch when the instance was placed.
 	PlacedEpoch uint64          `json:"placedEpoch"`
 	CreatedAt   time.Time       `json:"createdAt"`
@@ -249,6 +251,9 @@ func (m *Master) recordStatus(node string, r InstanceStatus) (string, error) {
 		}
 		changed, moved := statusChanged(a.Status, &r), phaseChanged(a.Status, &r)
 		a.Status = &r
+		if err := m.recordOOM(&a, r); err != nil {
+			return "", err
+		}
 		err = m.writeAssignment(a, it.Revision)
 		if errors.Is(err, store.ErrConflict) {
 			continue // the controller changed the assignment: check again

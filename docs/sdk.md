@@ -28,7 +28,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `ListInstances(ctx)` | `GET /api/v1/instances` | operator, deployer (its Boxes) |
 | `ListCronJobs(ctx)` | `GET /api/v1/cronjobs` | operator, deployer (its Boxes) |
 | `ListBoxes(ctx)` | `GET /api/v1/boxes` | operator, deployer (its Boxes) |
-| `ListWorkloads(ctx)` | `GET /api/v1/workloads` | operator, deployer (its Boxes) |
+| `ListWorkloads(ctx)`, with the last out-of-memory kill (`LastOOM`) | `GET /api/v1/workloads` | operator, deployer (its Boxes) |
 | `ListServices(ctx)` | `GET /api/v1/services` | operator, deployer (its Boxes) |
 | `ListIngresses(ctx)` | `GET /api/v1/ingresses` | operator, deployer (its Boxes) |
 | `ListVolumes(ctx)` | `GET /api/v1/volumes` | operator, deployer (declared by its Boxes) |

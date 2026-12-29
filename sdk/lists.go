@@ -37,6 +37,22 @@ type WorkloadSummary struct {
 	// to send them leaves both 0; a workload always has requests.
 	Requests Resources `json:"requests"`
 	Limits   Resources `json:"limits"`
+	// LastOOM is the last time that one of its instances was killed for using
+	// more memory than its limit; it stays after the instance is replaced. It
+	// is nil when none was reported, and when the master or the worker is too
+	// old to say.
+	LastOOM *OOMKill `json:"lastOOM,omitempty"`
+}
+
+// OOMKill is an instance that was killed for running out of memory. Each kill
+// has another Instance.
+type OOMKill struct {
+	Instance string `json:"instance"`
+	Node     string `json:"node"`
+	Revision int64  `json:"revision"`
+	// ReportedAt is when the master first heard of it, by its own clock: later
+	// than the kill when the worker could not reach it.
+	ReportedAt time.Time `json:"reportedAt"`
 }
 
 // Service is a Service of a Box's desired revision.
