@@ -299,8 +299,14 @@ func TestBoxEvents(t *testing.T) {
 		if types[sdk.EventOutOfMemory] != 1 || types[sdk.EventStarted] == 0 || types[sdk.EventSucceeded] == 0 || len(st.Events) != maxBoxEvents {
 			t.Errorf("%s: %v", box, types)
 		}
-		if last := st.Events[len(st.Events)-1].Type; last != []string{sdk.EventFailed, sdk.EventOutOfMemory}[i] {
-			t.Errorf("%s: the newest event is %s", box, last)
+		// The oldest are left out, not the newest. (Kills have the lab's clock.)
+		for _, op := range all {
+			if op.Target == boxTarget(box) && st.Events[len(st.Events)-1].Time.Before(op.UpdatedAt) {
+				t.Errorf("%s: the end of %s is newer than the newest event", box, op.ID)
+			}
+		}
+		if st.Events[0].Type == sdk.EventStarted && st.Events[0].Time.Equal(all[0].CreatedAt) {
+			t.Errorf("%s: the oldest event is still there", box)
 		}
 		if (types[sdk.EventFailed] == 1) != (box == "shop") {
 			t.Errorf("%s: %v", box, types)
