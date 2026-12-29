@@ -24,11 +24,16 @@ const (
 
 // ExitStatus records how a process ended.
 type ExitStatus struct {
-	Exited    bool   `json:"exited"`
-	Code      int    `json:"code"`
-	Signal    string `json:"signal,omitempty"`
-	OOMKilled bool   `json:"oomKilled,omitempty"`
+	Exited bool   `json:"exited"`
+	Code   int    `json:"code"`
+	Signal string `json:"signal,omitempty"`
+	// OOMKilled: the kernel killed a process of the instance for using more
+	// memory than its limit, and the instance failed.
+	OOMKilled bool `json:"oomKilled,omitempty"`
 }
+
+// Succeeded reports whether the process ended by itself with code 0.
+func (x *ExitStatus) Succeeded() bool { return x != nil && x.Exited && x.Code == 0 }
 
 // Status is the reported state of an instance.
 type Status struct {
