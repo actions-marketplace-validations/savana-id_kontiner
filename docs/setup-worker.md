@@ -150,7 +150,7 @@ The installer runs `kt node join`. The manual steps are in
 - **Lowercase node names (lab).** A worker that joined before name validation with an uppercase name keeps running, but rejoining with that name is refused. Re-enrolling with a lowercase name:
   - **Only for nodes without assignments.** Check `kt describe box` for every Box. The master still counts instances on the old node, and volumes owned by the old node stay bound to that name. Empty the node first with `kt node drain` (volume-backed instances stay until volume moves arrive in KON-2.5); do not re-enroll a node that still has volume-backed instances.
   - Steps: stop `worker run` on the old node; move `<data-dir>/cluster.json` and `<data-dir>/pki` to a backup; issue a new token; `node join --name <lowercase-name>`; run `worker run`. On start, the agent cleans up leftover containers. The old registration stays `NotReady` and gets no instances.
-- **Tokens** are single-use. They can also be passed through the `KONTINER_JOIN_TOKEN` env var, so they don't show up in the process list.
+- **Tokens** are single-use. Without `--token`, `node join` asks for the token on the terminal and does not show it, so it gets into neither the shell history nor the process list. Without a terminal, pass it in the `KONTINER_JOIN_TOKEN` env var.
 
 ## Connected worker behavior
 

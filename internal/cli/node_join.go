@@ -41,7 +41,7 @@ func runNodeJoin(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("kt node join", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	server := fs.String("server", "", "master API URL, https://host:port (required)")
-	token := fs.String("token", "", "enrollment token from `kt node token create` (required; or env KONTINER_JOIN_TOKEN)")
+	token := fs.String("token", "", "enrollment token from `kt node token create` (default: env KONTINER_JOIN_TOKEN, or asked for on the terminal)")
 	name := fs.String("name", "", "node name (default: hostname)")
 	caFile := fs.String("ca-file", "", "cluster CA certificate (PEM), copied from the master")
 	caSHA := fs.String("ca-sha256", "", "cluster CA fingerprint printed by `kt node token create`")
@@ -56,9 +56,22 @@ func runNodeJoin(args []string, stdout, stderr io.Writer) int {
 	if *token == "" {
 		*token = os.Getenv("KONTINER_JOIN_TOKEN")
 	}
-	if *server == "" || *token == "" {
-		fmt.Fprintln(stderr, "node join: --server and --token are required")
+	if *server == "" {
+		fmt.Fprintln(stderr, "node join: --server is required")
 		return 2
+	}
+	if *token == "" {
+		tty, err := openTTY()
+		if err != nil {
+			fmt.Fprintln(stderr, "node join: without a terminal to ask on, --token or KONTINER_JOIN_TOKEN is required")
+			return 2
+		}
+		*token, err = readHidden(tty, "Kontiner enrollment token: ")
+		_ = tty.Close()
+		if err != nil {
+			fmt.Fprintln(stderr, "node join: the token was not read:", err)
+			return 1
+		}
 	}
 	if *name == "" {
 		h, err := os.Hostname()
