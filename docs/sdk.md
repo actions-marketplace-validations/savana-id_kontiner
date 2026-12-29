@@ -42,6 +42,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `ListNodes(ctx)` | `GET /api/v1/nodes` | operator |
 | `CordonNode(ctx, node)`, `UncordonNode(ctx, node)` | `POST /api/v1/nodes/{node}/cordon`, `…/uncordon` (also ends a drain) | operator |
 | `PreviewDrain(ctx, node)` | `GET /api/v1/nodes/{node}/drain/preview` | operator |
+| `CreateJoinToken(ctx, ttl)` (a token for one worker, with the CA fingerprint and the version to install) | `POST /api/v1/enrollment-tokens` | operator |
 | `DrainNode(ctx, node, DrainOptions)`, `GetDrain(ctx, node)` | `POST /api/v1/nodes/{node}/drain`, `…/drain/versions/{version}`, `GET …/drain` | operator |
 
 ## Connecting

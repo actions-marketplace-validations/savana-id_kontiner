@@ -25,6 +25,7 @@ import (
 	"github.com/savana-id/kontiner/internal/enroll"
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 const caCommonName = "kontiner-ca"
@@ -341,12 +342,25 @@ func BootstrapWith(dataDir string, o StoreOptions) (*Master, error) {
 // and returns the token string ("id.secret"). ttl must be positive and at most
 // MaxTokenTTL.
 func (m *Master) IssueEnrollmentToken(ttl time.Duration) (string, error) {
+	t, err := m.IssueJoinToken(ttl)
+	if err != nil {
+		return "", err
+	}
+	return t.Token, nil
+}
+
+// IssueJoinToken is IssueEnrollmentToken with the rest of what a worker needs
+// to join: the fingerprint of the CA to trust and the version to install.
+func (m *Master) IssueJoinToken(ttl time.Duration) (*sdk.JoinToken, error) {
 	if ttl <= 0 {
-		return "", fmt.Errorf("token ttl must be positive")
+		return nil, fmt.Errorf("token ttl must be positive")
 	}
 	if ttl > MaxTokenTTL {
-		return "", fmt.Errorf("token ttl %s exceeds maximum %s", ttl, MaxTokenTTL)
+		return nil, fmt.Errorf("token ttl %s exceeds maximum %s", ttl, MaxTokenTTL)
 	}
-	tokenString, _, err := m.Tokens.Issue(ttl)
-	return tokenString, err
+	token, stored, err := m.Tokens.Issue(ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &sdk.JoinToken{Token: token, ExpiresAt: stored.ExpiresAt, CASHA256: ca.Fingerprint(m.CA.Cert), Version: m.Version}, nil
 }

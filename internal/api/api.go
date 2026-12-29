@@ -73,6 +73,7 @@ import (
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
 	"github.com/savana-id/kontiner/internal/version"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 // maxBody bounds request bodies.
@@ -519,13 +520,16 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		}
 		ttl = d
 	}
-	token, err := s.M.IssueEnrollmentToken(ttl)
+	token, err := s.M.IssueJoinToken(ttl)
 	if err != nil {
 		fromError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, map[string]string{"token": token, "expiresIn": ttl.String()})
+	writeJSON(w, http.StatusCreated, struct {
+		*sdk.JoinToken
+		ExpiresIn string `json:"expiresIn"`
+	}{token, ttl.String()})
 }
 
 // OperationView is the API form of an operation (without the client's
