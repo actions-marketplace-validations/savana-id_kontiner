@@ -65,6 +65,8 @@ Usage:
   kt delete box NAME    Stop a Box's instances and remove it (volumes are kept)
   kt delete instance ID Replace one instance: a new one is ready before it stops
   kt setup monitoring   Install Loki, Prometheus, and Grafana as the monitoring Box
+  kt setup traefik      Install the ingress controller, which serves every Ingress
+  kt setup portal       Install Kontiner Portal, the web interface (after traefik)
   kt setup PLUGIN       Install a plugin from a trusted release descriptor
   kt secret set|delete  Manage Box Secrets (list with kt get secrets --box BOX)
   kt config set|edit|get|delete
