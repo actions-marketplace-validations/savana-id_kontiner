@@ -112,6 +112,21 @@ func TestLifecycleSmoke(t *testing.T) {
 		}
 	})
 
+	t.Run("killed for running out of memory", func(t *testing.T) {
+		d := env.publish(t, "oom", "SMOKE_MODE=oom")
+		const id = "lc-oom"
+		a := assign(id, "oom", d, "")
+		a.Spec.Resources.Limits.Memory = "64Mi"
+		if err := env.e.Start(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		st := waitPhaseLong(t, env.e, id, instance.PhaseFailed, instance.PhaseStopped)
+		if st.Phase != instance.PhaseFailed || st.Exit == nil || !st.Exit.OOMKilled || st.Reason != "killed: out of memory" {
+			t.Errorf("status = %+v exit=%+v", st, st.Exit)
+		}
+		gone(id)
+	})
+
 	t.Run("cleanup after an agent restart", func(t *testing.T) {
 		d := env.publish(t, "gated", "SMOKE_MODE=gated")
 		const id = "lc-restart"

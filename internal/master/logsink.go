@@ -25,11 +25,11 @@ const (
 )
 
 // SystemBox reports whether a Box belongs to the cluster itself (the
-// monitoring stack, the ingress controller): only operators may read,
+// monitoring stack, the ingress controller, the portal): only operators may read,
 // apply, roll back, or delete it, and no deployer identity can be scoped
 // to it. System Boxes run on the master's own worker when it has one.
 func SystemBox(name string) bool {
-	return name == MonitoringBox || name == IngressBox || PluginBox(name)
+	return name == MonitoringBox || name == IngressBox || name == PortalBox || PluginBox(name)
 }
 
 // PluginBox identifies the reserved namespace used by declarative installers.

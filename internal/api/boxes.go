@@ -283,7 +283,7 @@ func (s *Server) operationResult(w http.ResponseWriter, r *http.Request, id Iden
 		return
 	}
 	var rec master.BoxRecord
-	if op.Type == master.OpDeleteBox {
+	if op.Type == master.OpDeleteBox || op.Type == master.OpMigrate {
 		rec = master.BoxRecord{Name: strings.TrimPrefix(op.Target, "box/")}
 	}
 	if op.Type == master.OpApplyBox {
@@ -327,7 +327,7 @@ func (s *Server) abort(w http.ResponseWriter, r *http.Request, id Identity) {
 		reason += ": " + req.Reason
 	}
 	op, err := s.M.AbortOperation(target.ID, reason)
-	if errors.Is(err, master.ErrNotAbortable) || errors.Is(err, master.ErrDeleteNotAbortable) {
+	if errors.Is(err, master.ErrNotAbortable) || errors.Is(err, master.ErrDeleteNotAbortable) || errors.Is(err, master.ErrMigrationCommitted) {
 		writeErr(w, http.StatusConflict, CodeConflict, err.Error())
 		return
 	}

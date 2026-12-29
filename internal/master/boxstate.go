@@ -13,6 +13,7 @@ import (
 
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 // BoxState is what the controller knows about a Box beyond its desired
@@ -40,11 +41,14 @@ type InstanceView struct {
 }
 
 // BoxEvent is one entry of a Box's history: an operation starting, its
-// progress, and how it ended.
+// progress, and how it ended, or the last out-of-memory kill of a workload,
+// which has no Operation.
 type BoxEvent struct {
-	Time      time.Time `json:"time"`
-	Operation string    `json:"operation"`
-	Message   string    `json:"message"`
+	Time time.Time `json:"time"`
+	// Type is one of sdk.Event*.
+	Type      string `json:"type"`
+	Operation string `json:"operation"`
+	Message   string `json:"message"`
 }
 
 // maxBoxEvents bounds the events describe returns (the newest are kept).
@@ -62,7 +66,7 @@ type BoxStatus struct {
 	// Members is each member's state in the latest apply.
 	Members   []deploy.Member `json:"members,omitempty"`
 	Instances []InstanceView  `json:"instances"`
-	// Events is the Box's operation history, oldest first.
+	// Events is what happened to the Box, oldest first.
 	Events []BoxEvent `json:"events"`
 }
 
@@ -151,6 +155,11 @@ func (m *Master) GetBoxStatus(box string) (BoxStatus, error) {
 		}
 		out.Events = append(out.Events, opEvents(ops[i])...)
 	}
+	kills, err := m.oomEvents(box)
+	if err != nil {
+		return BoxStatus{}, err
+	}
+	out.Events = append(out.Events, kills...)
 	sort.SliceStable(out.Events, func(i, j int) bool { return out.Events[i].Time.Before(out.Events[j].Time) })
 	if len(out.Events) > maxBoxEvents {
 		out.Events = out.Events[len(out.Events)-maxBoxEvents:]
@@ -278,16 +287,16 @@ func (m *Master) RollbackBox(box string, toRevision, ifRevision int64, idempoten
 // opEvents turns one operation into events: created, each progress
 // message, and its end.
 func opEvents(op operation.Operation) []BoxEvent {
-	ev := []BoxEvent{{Time: op.CreatedAt, Operation: op.ID, Message: op.Type + " started" + by(op.Caller)}}
+	ev := []BoxEvent{{Time: op.CreatedAt, Type: sdk.EventStarted, Operation: op.ID, Message: op.Type + " started" + by(op.Caller)}}
 	for _, p := range op.Progress {
-		ev = append(ev, BoxEvent{Time: p.Time, Operation: op.ID, Message: p.Message})
+		ev = append(ev, BoxEvent{Time: p.Time, Type: sdk.EventProgress, Operation: op.ID, Message: p.Message})
 	}
 	if op.Phase.Terminal() || op.Phase == operation.Aborting {
 		msg := string(op.Phase)
 		if op.Reason != "" {
 			msg += ": " + op.Reason
 		}
-		ev = append(ev, BoxEvent{Time: op.UpdatedAt, Operation: op.ID, Message: msg})
+		ev = append(ev, BoxEvent{Time: op.UpdatedAt, Type: string(op.Phase), Operation: op.ID, Message: msg})
 	}
 	return ev
 }

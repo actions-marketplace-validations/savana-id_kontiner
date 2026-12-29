@@ -45,6 +45,7 @@
 //	POST /api/v1/exec                      operator                   run a command in an instance (kt exec)
 //	POST /api/v1/exec/session              operator                   interactive kt exec -i/-t (streams both ways)
 //	POST /api/v1/nodes/{name}/exec-sessions/{id} worker (own node)  join an interactive exec session
+//	POST /api/v1/portal/identity           operator                   certificate of Kontiner Portal, into its Secret
 //	POST /api/v1/monitoring/credentials    operator                   monitoring identity for Prometheus
 //	GET  /metrics, /api/v1/metrics/targets operator, monitoring
 //
@@ -72,6 +73,7 @@ import (
 	"github.com/savana-id/kontiner/internal/operation"
 	"github.com/savana-id/kontiner/internal/store"
 	"github.com/savana-id/kontiner/internal/version"
+	"github.com/savana-id/kontiner/sdk"
 )
 
 // maxBody bounds request bodies.
@@ -99,6 +101,7 @@ type Server struct {
 
 	logs     logrelay.Relay // log requests waiting for workers (kt logs)
 	sessions sessions       // interactive kt exec sessions
+	moves    moveRelay      // volumes on their way from one worker to another
 }
 
 func (s *Server) now() time.Time {
@@ -191,8 +194,10 @@ func (s *Server) routes() (*router, error) {
 	s.execRoutes(mux)
 	s.kindRoutes(mux)
 	s.sessionRoutes(mux)
+	s.migrateRoutes(mux)
 	mux.HandleFunc("POST /api/v1/monitoring/credentials", s.require(s.monitoringCredentials, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}", s.requireID(s.getBox, ca.RoleOperator, ca.RoleDeployer))
+	mux.HandleFunc("GET /api/v1/boxes/{name}/manifest", s.requireID(s.boxManifest, ca.RoleOperator, ca.RoleDeployer))
 	mux.HandleFunc("DELETE /api/v1/boxes/{name}", s.requireID(s.deleteBox, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/boxes/{name}/delete", s.requireID(s.deleteBoxAt, ca.RoleOperator))
 	mux.HandleFunc("GET /api/v1/boxes/{name}/revisions", s.requireID(s.listRevisions, ca.RoleOperator, ca.RoleDeployer))
@@ -205,6 +210,7 @@ func (s *Server) routes() (*router, error) {
 	mux.HandleFunc("POST /api/v1/ingress/ack", s.require(s.ingressAck, ca.RoleWorker))
 	mux.HandleFunc("GET /api/v1/ingress/traefik", s.require(s.traefikConfig, ca.RoleIngress, ca.RoleOperator))
 	mux.HandleFunc("POST /api/v1/ingress/credentials", s.require(s.ingressCredentials, ca.RoleOperator))
+	mux.HandleFunc("POST /api/v1/portal/identity", s.require(s.portalIdentity, ca.RoleOperator))
 	scrape := s.require(metricsHandler.ServeHTTP, ca.RoleOperator, ca.RoleMonitoring)
 	mux.HandleFunc("GET /metrics", scrape)
 	mux.HandleFunc("GET /api/v1/metrics/targets", scrape)
@@ -517,13 +523,16 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request) {
 		}
 		ttl = d
 	}
-	token, err := s.M.IssueEnrollmentToken(ttl)
+	token, err := s.M.IssueJoinToken(ttl)
 	if err != nil {
 		fromError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, map[string]string{"token": token, "expiresIn": ttl.String()})
+	writeJSON(w, http.StatusCreated, struct {
+		*sdk.JoinToken
+		ExpiresIn string `json:"expiresIn"`
+	}{token, ttl.String()})
 }
 
 // OperationView is the API form of an operation (without the client's

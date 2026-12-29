@@ -2,10 +2,12 @@ package sdk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // CordonNode keeps new instances off a node (operator identity only), as
@@ -30,6 +32,43 @@ func (c *Client) nodeAction(ctx context.Context, node, action string) (*Node, er
 		return nil, err
 	}
 	return &n, nil
+}
+
+// JoinToken lets one worker join the cluster, until ExpiresAt.
+type JoinToken struct {
+	// Token is a secret, for `kt node join` to ask for. The master keeps only
+	// a hash of it.
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	// CASHA256 is the fingerprint of the cluster CA, for --ca-sha256.
+	CASHA256 string `json:"caSha256"`
+	// Version is the master's. A worker must not be newer.
+	Version string `json:"version"`
+}
+
+// CreateJoinToken issues a token for one worker, as `kt node token create`
+// does (operator identity only). It is valid for ttl: at most 24 hours, and
+// one hour when ttl is 0. A master too old to say with what CA is
+// ErrIncompatible.
+func (c *Client) CreateJoinToken(ctx context.Context, ttl time.Duration) (*JoinToken, error) {
+	req := struct {
+		TTL string `json:"ttl,omitempty"`
+	}{}
+	if ttl != 0 {
+		req.TTL = ttl.String()
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	var t JoinToken
+	if err := c.do(ctx, http.MethodPost, "/api/"+APIVersion+"/enrollment-tokens", http.Header{"Content-Type": {"application/json"}}, body, &t); err != nil {
+		return nil, err
+	}
+	if t.CASHA256 == "" || t.ExpiresAt.IsZero() {
+		return nil, &APIError{Status: http.StatusConflict, Code: "incompatible_version", Message: "this master is too old to issue a token with its CA: upgrade it"}
+	}
+	return &t, nil
 }
 
 // What a drain does to an instance.

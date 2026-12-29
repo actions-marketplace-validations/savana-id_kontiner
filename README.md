@@ -152,7 +152,7 @@ The installer sets everything up until the cluster is ready to use:
   DNS and forwarding on `kontiner0`, and IP-in-IP between nodes. Skip this with
   `--no-firewall`. [Host firewall](docs/networking.md#host-firewall)
 - The master API runs at `https://ADDRESS:9433` under `kontiner-control-plane.target`,
-  together with `master-worker-node` for system Boxes (monitoring, Traefik, the Vault operator).
+  together with `master-worker-node` for system Boxes (monitoring, Traefik, Kontiner Portal, the Vault operator).
 - An admin user is created, and the user who ran `sudo` gets a `master` context,
   so `kt get nodes` works right away without `sudo`.
 - At the end, the installer prints a **ready-to-copy command for installing a
@@ -355,6 +355,13 @@ Ingress on ports 80/443 ([Ingress and TLS](docs/networking.md#ingress-public-and
 ```sh
 kt setup traefik                                  # ports 80 and 443
 kt setup traefik --http-port 8080 --https-port 8443   # other ports; rerun to change them
+```
+
+After Traefik you can add the web interface, [Kontiner Portal](docs/portal.md),
+for the clients in the address ranges you name:
+
+```sh
+kt setup portal --host portal.lab.example --allow-from 10.0.0.0/8
 ```
 
 See [Choosing or changing the Traefik ports](docs/networking.md#choosing-or-changing-the-traefik-ports) for the firewall and router side.

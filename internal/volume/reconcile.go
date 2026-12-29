@@ -44,6 +44,8 @@ type Cleanup struct {
 	Volume string
 	Action string // what was done, or why nothing was
 	Done   bool   // false: left alone for an operator or a later pass
+	// Moving: left alone because the move is running, which is no problem.
+	Moving bool
 }
 
 // ReconcileMoves finishes or rolls back moves that were interrupted on this
@@ -110,7 +112,7 @@ func (s Store) ReconcileMoves(ctx context.Context, node string, owner OwnerLooku
 			if strings.HasPrefix(n, "snap-move-") {
 				err = snap.DeleteSnapshot(ctx, p)
 			} else {
-				err = os.RemoveAll(p)
+				err = s.removeReceived(ctx, p)
 			}
 			if err != nil {
 				errs = append(errs, err)
@@ -137,6 +139,9 @@ func (s Store) ReconcileMoves(ctx context.Context, node string, owner OwnerLooku
 
 		meta, merr := s.Get(name)
 		hasData := merr == nil
+		if hasData && meta.PendingMove != "" && active(meta.PendingMove) {
+			running = true // received, and not committed yet
+		}
 		switch {
 		case !known:
 			// Never moved: the local copy is the volume.
@@ -162,7 +167,7 @@ func (s Store) ReconcileMoves(ctx context.Context, node string, owner OwnerLooku
 				}
 			}
 		case running:
-			note(name, "copy of a volume owned by "+rec.Owner+"; a move is running, left alone", false)
+			out = append(out, Cleanup{Volume: name, Action: "copy of a volume owned by " + rec.Owner + "; a move is running, left alone", Moving: true})
 		case holder != "":
 			note(name, fmt.Sprintf("stale copy (owned by %s at generation %d) is in use by %s: stop it; not deleted", rec.Owner, rec.Generation, holder), false)
 		case meta.PendingMove == "" && meta.Generation >= rec.Generation:

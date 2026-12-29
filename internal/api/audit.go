@@ -17,6 +17,8 @@ var routineReports = map[string]string{
 	"POST /api/v1/nodes/{name}/status":                       ca.RoleWorker,
 	"POST /api/v1/nodes/{name}/instances":                    ca.RoleWorker,
 	"POST /api/v1/nodes/{name}/volume-state":                 ca.RoleWorker,
+	"POST /api/v1/nodes/{name}/moves":                        ca.RoleWorker,
+	"POST /api/v1/nodes/{name}/moves/{op}/{volume}/data":     ca.RoleWorker, // the operator's request is logged
 	"POST /api/v1/nodes/{name}/log-replies":                  ca.RoleWorker,
 	"POST /api/v1/nodes/{name}/exec-sessions/{id}":           ca.RoleWorker, // the operator's side is logged
 	"POST /api/v1/nodes/{name}/instance-material/{instance}": ca.RoleWorker, // logged when it issues an identity

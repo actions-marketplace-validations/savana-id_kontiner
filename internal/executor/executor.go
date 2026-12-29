@@ -404,7 +404,7 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 	<-materialDone
 	exit := exitStatus(cmd, werr)
 	e.mu.Lock()
-	oom := e.oomKilled(id)
+	oom := !in.stopping && !exit.Succeeded() && e.oomKilled(id)
 	switch {
 	case in.stopping:
 		in.event("stopped (%s)", describeExit(exit, werr))
@@ -414,6 +414,9 @@ func (e *Executor) run(ctx context.Context, in *inst) {
 		in.event("exited unexpectedly (%s)", describeExit(exit, werr))
 	}
 	in.logs = nil
+	if oom && exit != nil {
+		exit.OOMKilled = true // from here on describeExit says so
+	}
 	e.mu.Unlock()
 	logs.Close()
 	fmt.Fprintf(e.cfg.Log, "executor: %s exited (%s)\n", id, describeExit(exit, werr))
@@ -1010,6 +1013,8 @@ func describeExit(x *instance.ExitStatus, err error) string {
 		return err.Error()
 	case x == nil:
 		return "unknown exit"
+	case x.OOMKilled:
+		return "killed: out of memory"
 	case x.Signal != "":
 		return "killed by " + x.Signal
 	default:

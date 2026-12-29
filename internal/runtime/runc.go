@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -92,15 +93,36 @@ func defaultRunner(ctx context.Context, name string, args []string) error {
 
 // RunCommand returns, unstarted, `runc run` for a bundle in the foreground:
 // the container's stdio is the command's, and the command exits with the
-// container's exit status (128+signal when killed). runc removes the
-// container when it exits. The command is not tied to a context: stopping a
+// container's exit status (128+signal when killed). The caller deletes the
+// container after it exits: until then its cgroup says whether the kernel
+// killed it for its memory. A runc before 1.1 cannot keep it. The command is not tied to a context: stopping a
 // container goes through Kill, so the workload can shut down gracefully.
 func (r Runc) RunCommand(id, bundleDir string) *exec.Cmd {
-	cmd := exec.Command(r.binary(), append(r.base(), "run", "--bundle", bundleDir, id)...)
+	args := append(r.base(), "run")
+	if canKeep(r.binary()) {
+		args = append(args, "--keep")
+	}
+	cmd := exec.Command(r.binary(), append(args, "--bundle", bundleDir, id)...)
 	// Own process group: a signal to the agent's group (Ctrl-C) does not
 	// reach runc or the workload.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd
+}
+
+var keeps sync.Map // binary -> bool
+
+// canKeep reports whether this runc knows run --keep.
+func canKeep(binary string) bool {
+	if v, ok := keeps.Load(binary); ok {
+		return v.(bool)
+	}
+	out, err := exec.Command(binary, "run", "--help").Output()
+	if err != nil {
+		return false // ask again next time
+	}
+	keep := strings.Contains(string(out), "--keep")
+	keeps.Store(binary, keep)
+	return keep
 }
 
 // RunCommandWithFD preserves the worker's anonymous input as container fd 3.

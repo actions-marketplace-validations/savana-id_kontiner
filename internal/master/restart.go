@@ -46,8 +46,8 @@ func keepRestarts(prev BoxRecord, b *manifest.Bundle) *manifest.Bundle {
 	return out
 }
 
-// ErrNotReplaceable means the instance is already stopping.
-var ErrNotReplaceable = errors.New("master: instance is already stopping")
+// ErrNotReplaceable means the instance is already stopping, or migrating.
+var ErrNotReplaceable = errors.New("master: the instance cannot be replaced now")
 
 // ReplaceInstance deletes one instance of a Workload and has it replaced
 // like in a rolling update: the instance is marked for replacement and the
@@ -68,8 +68,13 @@ func (m *Master) ReplaceInstance(id, idempotencyKey, caller string) (ApplyResult
 		if a.Job != "" && a.Stop && a.Keep {
 			return ApplyResult{}, m.forgetRun(a)
 		}
+		if moving, err := m.migrating(a.Box); err != nil {
+			return ApplyResult{}, err
+		} else if moving && a.Job == "" {
+			return ApplyResult{}, fmt.Errorf("%w: an instance of Box %s is being migrated", ErrNotReplaceable, a.Box)
+		}
 		if a.Stop {
-			return ApplyResult{}, fmt.Errorf("%w: %s", ErrNotReplaceable, id)
+			return ApplyResult{}, fmt.Errorf("%w: %s is already stopping", ErrNotReplaceable, id)
 		}
 		if a.Job != "" {
 			return ApplyResult{}, m.stop(a, revs[id])

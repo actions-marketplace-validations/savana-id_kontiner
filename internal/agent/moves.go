@@ -49,10 +49,13 @@ func (s *Syncer) cleanupMoves(ctx context.Context) []string {
 		o, ok := vs.Owners[name]
 		return o, ok, nil
 	}
-	running := func(op string) bool { return slices.Contains(vs.RunningMoves, op) }
+	running := func(op string) bool { return slices.Contains(vs.RunningMoves, op) || s.Mover.busy(op) }
 	got, err := mc.Store.ReconcileMoves(ctx, mc.Node, lookup, mc.Snap, running)
 	var problems []string
 	for _, c := range got {
+		if c.Moving {
+			continue
+		}
 		if c.Done {
 			if s.Log != nil {
 				fmt.Fprintf(s.Log, "worker: volume %s: %s\n", c.Volume, c.Action)

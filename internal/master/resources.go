@@ -26,6 +26,8 @@ type WorkloadSummary struct {
 	// Requests and Limits are per replica; 0 is no limit.
 	Requests cluster.Resources `json:"requests"`
 	Limits   cluster.Resources `json:"limits"`
+	// LastOOM stays after the instance is replaced; nil when none was reported.
+	LastOOM *OOMKill `json:"lastOOM,omitempty"`
 }
 
 // amounts returns requests or limits as numbers, 0 for one that is not set.
@@ -185,19 +187,38 @@ func (m *Master) snapshot() (snapshot, error) {
 	return s, nil
 }
 
+// byBox returns the assignments of each Box, so that a list of what is in the
+// Boxes does not look at every assignment for each.
+func (s snapshot) byBox() map[string]map[string]Assignment {
+	out := make(map[string]map[string]Assignment, len(s.boxes))
+	for id, a := range s.all {
+		if out[a.Box] == nil {
+			out[a.Box] = map[string]Assignment{}
+		}
+		out[a.Box][id] = a
+	}
+	return out
+}
+
 // ListWorkloads lists every Workload of every Box.
 func (m *Master) ListWorkloads() ([]WorkloadSummary, error) {
 	s, err := m.snapshot()
 	if err != nil {
 		return nil, err
 	}
+	ooms, err := m.lastOOMs()
+	if err != nil {
+		return nil, err
+	}
 	out := []WorkloadSummary{}
+	instances := s.byBox()
 	for _, rec := range s.boxes {
 		for _, w := range rec.Bundle.Workloads {
 			ws := WorkloadSummary{Box: rec.Name, Name: w.Name, Image: w.Spec.Image, Replicas: w.Spec.Replicas, Revision: rec.Revision,
-				Requests: amounts(w.Spec.Resources.Requests), Limits: amounts(w.Spec.Resources.Limits)}
-			for _, a := range s.all {
-				if a.Box == rec.Name && a.Workload == w.Name && !a.Stop {
+				Requests: amounts(w.Spec.Resources.Requests), Limits: amounts(w.Spec.Resources.Limits),
+				LastOOM: ooms[rec.Name+"/"+w.Name]}
+			for _, a := range instances[rec.Name] {
+				if a.Workload == w.Name && !a.Stop {
 					ws.Instances++
 					if ready(a, s.nodes) {
 						ws.Ready++
@@ -221,10 +242,11 @@ func (m *Master) ListServices() ([]ServiceSummary, error) {
 		return nil, err
 	}
 	out := []ServiceSummary{}
+	instances := s.byBox()
 	for _, rec := range s.boxes {
 		for _, sv := range rec.Bundle.Services {
 			ss := ServiceSummary{Box: rec.Name, Name: sv.Name, Workload: sv.Spec.Workload, Protocol: sv.Spec.Protocol,
-				Port: sv.Spec.Port, TargetPort: sv.Spec.TargetPort, Endpoints: len(m.endpoints(rec, sv.Spec, s.all, s.nodes)),
+				Port: sv.Spec.Port, TargetPort: sv.Spec.TargetPort, Endpoints: len(m.endpoints(rec, sv.Spec, instances[rec.Name], s.nodes)),
 				Type: "ClusterIP", ShareWith: sv.Spec.ShareWith}
 			if sv.Spec.Type == manifest.ServiceTypeNodePort {
 				ss.Type, ss.NodePort = manifest.ServiceTypeNodePort, ports[rec.Name+"/"+sv.Name]

@@ -24,7 +24,7 @@ func TestMetricsHandlerReportsStoreStateAndTargets(t *testing.T) {
 	if err := m.Nodes.Register(cluster.Node{Name: workerName, Arch: "amd64"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Operations.Create("move", "notes-data", "private-retry-key"); err != nil {
+	if _, err := m.Operations.Create(MoveOperation, "notes-data", "private-retry-key"); err != nil {
 		t.Fatal(err)
 	}
 	handler, err := m.MetricsHandler([]metrics.Target{{Address: "127.0.0.1:9108", Role: "worker", Worker: workerName}})

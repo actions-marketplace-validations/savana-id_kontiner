@@ -114,7 +114,8 @@ func (c *Client) action(ctx context.Context, method, path string, body []byte, o
 
 // AbortOperation stops an operation that is still running; reason is
 // recorded with it. A deployer may only abort its own applies. ErrConflict
-// when the operation cannot be aborted (it has ended, or it is a delete).
+// when the operation cannot be aborted (it has ended, it is a
+// delete, or it is a migration whose new instance is ready).
 func (c *Client) AbortOperation(ctx context.Context, id, reason string) (*Operation, error) {
 	body, err := json.Marshal(struct {
 		Reason string `json:"reason"`

@@ -29,5 +29,16 @@ func (m *Master) VolumeState(names []string) (map[string]volume.Ownership, []str
 			running = append(running, op.ID)
 		}
 	}
+	open, err := m.openMigrations()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, mg := range open {
+		// After an undo the source has its volumes back, and the target may
+		// delete its copies.
+		if mg.Stage != StageRestart {
+			running = append(running, mg.Operation)
+		}
+	}
 	return owners, running, nil
 }

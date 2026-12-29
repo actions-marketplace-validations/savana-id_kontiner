@@ -348,10 +348,18 @@ func (m *Master) AbortOperation(id, reason string) (operation.Operation, error) 
 		if op.Type == OpDeleteBox && !op.Phase.Terminal() {
 			return operation.Operation{}, ErrDeleteNotAbortable
 		}
+		if op.Type == OpMigrate && !op.Phase.Terminal() {
+			if mg, err := m.GetMigration(id); err == nil && mg.Stage.committed() {
+				return operation.Operation{}, ErrMigrationCommitted
+			}
+		}
 		var next operation.Phase
 		switch op.Phase {
 		case operation.Pending:
 			next = operation.Aborted
+			if op.Type == OpMigrate { // its workers may be at it already
+				next = operation.Aborting
+			}
 		case operation.Running:
 			next = operation.Aborting
 		case operation.Aborting:

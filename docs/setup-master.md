@@ -138,8 +138,8 @@ year. Use `--valid-for` to change that.
 kt get nodes          # master-worker-node shows as Ready after a heartbeat
 ```
 
-The scheduler reserves `master-worker-node` for system Boxes (`monitoring` and
-the `plugin-*` Boxes). Application workloads need a regular worker. When
+The scheduler reserves `master-worker-node` for system Boxes (`monitoring`,
+`traefik`, `portal`, and the `plugin-*` Boxes). Application workloads need a regular worker. When
 upgrading a cluster, reapply stateless system Boxes to move their placement to
 the system worker. For stateful system Boxes such as monitoring, move or
 restore their volumes to the system worker before the rollout. The scheduler

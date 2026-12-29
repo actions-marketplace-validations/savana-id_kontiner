@@ -38,10 +38,18 @@ func (m *Master) ListBoxes() ([]BoxSummary, error) {
 		out = append(out, BoxSummary{Name: rec.Name, Revision: rec.Revision, UpdatedAt: rec.UpdatedAt})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	states, err := m.KV.List(boxStateKey(""))
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		byName[out[i].Name] = &out[i]
-		st, err := m.BoxState(out[i].Name)
-		if err != nil {
+		it, ok := states[boxStateKey(out[i].Name)]
+		if !ok {
+			continue // none yet
+		}
+		var st BoxState
+		if err := json.Unmarshal(it.Value, &st); err != nil {
 			return nil, err
 		}
 		out[i].LastSucceededRevision = st.LastSucceededRevision

@@ -345,6 +345,21 @@ stream next to `stdout` and `stderr`:
 2026-12-17T10:25:01.000Z event: stopped (exited with code 0)
 ```
 
+The master also keeps the last out-of-memory kill of each workload, after the
+instance is replaced. `GET /api/v1/workloads` returns it as `lastOOM`, which is
+left out when there was none:
+
+```json
+{"instance": "shop-web-1a2b3c4d", "node": "worker-1", "revision": 4, "reportedAt": "2026-12-17T10:20:01Z"}
+```
+
+`reportedAt` is when the master first heard of it, so a worker that was cut off
+reports it late. A kill is lost when the agent restarts before it reports it, or
+when the master forgot the instance in the meantime, for example because its
+node was fenced. Master and worker must both be new enough, and the worker needs runc 1.1 or
+later: an earlier one removes the evidence, and the kill looks like any SIGKILL. The history of a
+CronJob shows `killed: out of memory` as the reason of the run instead.
+
 `event: failed to start: …` explains an instance that never ran (an image
 that cannot be pulled, an unknown user, a volume). Events reach `kt logs` and
 Loki like the rest of the log. In Loki, select them with
