@@ -22,7 +22,7 @@ import (
 )
 
 // These are the steps of a move between two workers, each of which sees only
-// its own store. The master orders them (internal/master/migrate.go):
+// its own store. The master orders them (internal/master/migrate_instance.go):
 //
 //	source               destination
 //	CheckSource          CheckDestination
