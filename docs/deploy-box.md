@@ -449,7 +449,7 @@ kt delete box notes                   # delete Workloads/Services/Ingresses; Vol
 
 `kt rollout restart` sets the workload's `restartedAt` to the current time as a new revision, so the usual rollout rules apply (`maxSurge`, `maxUnavailable`, readiness, progress deadline, restore on failure). A later apply of a manifest without `restartedAt` keeps the value, so it does not restart the workload again. `kt delete instance` records no revision: it marks the instance for replacement and converges the Box, which places a new instance and stops the old one once the new one is ready (an instance with volumes is stopped first). For a CronJob run it only stops the run; a finished run is removed, along with its entry in the history. Both commands need the operator role or a deployer identity for that Box.
 
-To delete data, delete the volume explicitly: `kt volume delete notes-data`.
+Deleting a Box keeps its volumes and their data on the node: `kt get volumes` still lists them, without a Box. Applying a Box with the same Volume member uses the volume again. `kt` has no command that deletes a volume.
 
 ## Deploying from CI
 

@@ -271,7 +271,6 @@ spec:
 
 ```bash
 kt context add lab --server https://kontiner.lab.example
-kt login --context lab
 kt volume create notes-data --node worker-a
 kt apply -f notes.yaml --dry-run
 kt apply -f notes.yaml --wait
@@ -279,16 +278,13 @@ kt get boxes
 kt describe box notes
 kt get workloads
 kt describe workload notes
-kt logs notes --phase init
-kt restart notes --wait
-kt move notes --to worker-b --wait
-kt recommend resources notes
-kt volume backup notes-data --wait
+kt logs notes
+kt rollout restart notes notes --wait
 kt rollback box notes --wait
 kt delete box notes
 ```
 
-Apply dan rollback box mengembalikan satu ID operasi yang mengagregasi operasi tiap anggota; status box melaporkan kemajuan dan alasan gagal per anggota. Mutasi mengembalikan ID operasi. `--wait` menunggu hasil, dan timeout CLI tidak membatalkan operasi. Gunakan `kt operation wait OP_ID` untuk melanjutkan pemantauan. Rekomendasi resource diterapkan dengan `kt resize notes --recommendation REC_ID --wait`. `get` dan `describe` menyediakan keluaran `-o json`. Dalam lingkup dan masa retensi kunci idempotensi, retry dengan request identik mengembalikan operasi asli. Penggunaan kunci yang sama dengan payload berbeda menghasilkan konflik. Simpan indeks selama operasi masih aktif. Operasi yang menyentuh workload atau volume yang sama harus memegang reservasi eksklusif. Untuk operasi multiobjek, buat operasi, indeks, dan reservasi dalam satu transaksi atau sediakan rekonsiliasi untuk memulihkan kegagalan parsial. Pemilik operasi melepas reservasi setelah efek operasi aman.
+Apply dan rollback box mengembalikan satu ID operasi yang mengagregasi operasi tiap anggota; status box melaporkan kemajuan dan alasan gagal per anggota. Mutasi mengembalikan ID operasi. `--wait` menunggu hasil, dan timeout CLI tidak membatalkan operasi. Gunakan `kt operation wait OP_ID` untuk melanjutkan pemantauan. `get` dan `describe` menyediakan keluaran `-o json`. Dalam lingkup dan masa retensi kunci idempotensi, retry dengan request identik mengembalikan operasi asli. Penggunaan kunci yang sama dengan payload berbeda menghasilkan konflik. Simpan indeks selama operasi masih aktif. Operasi yang menyentuh workload atau volume yang sama harus memegang reservasi eksklusif. Untuk operasi multiobjek, buat operasi, indeks, dan reservasi dalam satu transaksi atau sediakan rekonsiliasi untuk memulihkan kegagalan parsial. Pemilik operasi melepas reservasi setelah efek operasi aman.
 
 ## Kegagalan, observabilitas, dan upgrade
 
