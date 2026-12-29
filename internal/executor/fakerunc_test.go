@@ -55,6 +55,17 @@ func fakeRunc(args []string) int {
 		}
 		return st, json.Unmarshal(b, &st)
 	}
+	// lock keeps the end of a run and a delete apart, which are two processes.
+	lock := func() (unlock func()) {
+		f, err := os.OpenFile(root+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			panic(err)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			panic(err)
+		}
+		return func() { f.Close() }
+	}
 	fail := func(err error) int { fmt.Fprintln(os.Stderr, err); return 1 }
 	switch args[0] {
 	case "run": // run [--keep] --bundle B ID
@@ -105,8 +116,13 @@ func fakeRunc(args []string) int {
 		_ = os.WriteFile(filepath.Join(stateDir(id), "state.json"), sb, 0o600)
 		err = cmd.Wait()
 		if keep {
-			sb, _ := json.Marshal(fakeState{ID: id, Status: "stopped"})
-			_ = os.WriteFile(filepath.Join(stateDir(id), "state.json"), sb, 0o600)
+			// Only while it exists: a delete can be what ended it.
+			unlock := lock()
+			if _, err := readState(id); err == nil {
+				sb, _ := json.Marshal(fakeState{ID: id, Status: "stopped"})
+				_ = os.WriteFile(filepath.Join(stateDir(id), "state.json"), sb, 0o600)
+			}
+			unlock()
 		} else { // runc run deletes the container on exit, its cgroup too
 			_ = os.RemoveAll(stateDir(id))
 			removeCgroup(id)
@@ -145,6 +161,7 @@ func fakeRunc(args []string) int {
 		return 0
 	case "delete": // delete [--force] ID
 		id := args[len(args)-1]
+		defer lock()()
 		st, err := readState(id)
 		if err != nil {
 			return fail(err)
