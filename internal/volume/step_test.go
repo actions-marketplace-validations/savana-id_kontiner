@@ -242,3 +242,43 @@ func TestDigestVolume(t *testing.T) {
 		t.Errorf("cancelled: %v", err)
 	}
 }
+
+// Between StartReceive and the stream, which waits for the source, a cleanup
+// leaves the volume's directory alone, though it holds no data yet.
+func TestReconcileKeepsStartedReceive(t *testing.T) {
+	m := newSteps(t, "")
+	ctx := context.Background()
+	if err := EnsureOwnership(m.kv, "data", Ownership{"node-a", 1}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := m.src.StartSend(ctx, m.snap(), "data", "op1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func(running bool) {
+		t.Helper()
+		if _, err := m.dst.ReconcileMoves(ctx, "node-b", KVOwners(m.kv), m.snap(), func(string) bool { return running }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // the second is without what the first left
+		staging, base, err := m.dst.StartReceive(ctx, "data", "op1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconcile(true)
+		if err := (BtrfsReplicator{Stream: m.b, Channel: func(ctx context.Context, r io.Reader, _, _ string) error {
+			return m.b.ReceiveInto(ctx, r, staging, base)
+		}}).Replicate(ctx, snap, staging); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One that never got its stream is a leftover once the move is over.
+	if _, _, err := m.dst.StartReceive(ctx, "data", "op1"); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(false)
+	if _, err := m.dst.CheckDestination("data"); err != nil {
+		t.Errorf("left on the destination: %v", err)
+	}
+}

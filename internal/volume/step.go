@@ -140,17 +140,14 @@ func (s Store) EndSend(ctx context.Context, snap Snapshotter, name, op string) e
 
 // StartReceive makes room for the copy that move op receives, without what an
 // earlier attempt left. It returns where to receive it, and the name of the
-// snapshot in the stream.
+// snapshot in the stream. The receive directory is there from now on: it tells
+// ReconcileMoves that the volume's directory, which has no data yet, is in use.
 func (s Store) StartReceive(ctx context.Context, name, op string) (staging, base string, err error) {
 	if err := ValidateName(name); err != nil {
 		return "", "", err
 	}
 	if s.Exists(name) {
 		return "", "", fmt.Errorf("%w: %s", ErrDestExists, name)
-	}
-	dir := filepath.Join(s.root, name)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", "", err
 	}
 	base, staging = filepath.Base(s.moveSnapPath(name, op)), s.stagingPath(name, op)
 	for _, p := range []string{staging + ".recv", staging} {
@@ -160,7 +157,16 @@ func (s Store) StartReceive(ctx context.Context, name, op string) (staging, base
 			}
 		}
 	}
-	return staging, base, nil
+	for try := 0; ; try++ {
+		err := os.MkdirAll(staging+".recv", 0o700)
+		if err == nil {
+			return staging, base, nil
+		}
+		// ReconcileMoves can remove the empty parent just before.
+		if !errors.Is(err, fs.ErrNotExist) || try == 10 {
+			return "", "", err
+		}
+	}
 }
 
 // Install turns the received copy into a volume of the given generation. It

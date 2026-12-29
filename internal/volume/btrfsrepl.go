@@ -59,7 +59,11 @@ func (b BtrfsStream) ReceiveInto(ctx context.Context, r io.Reader, destStaging, 
 	}
 	recv := destStaging + ".recv"
 	if err := os.Mkdir(recv, 0o700); err != nil {
-		return fmt.Errorf("receive: %w", err)
+		// StartReceive makes it ahead; what is in it would be another's.
+		ents, rerr := os.ReadDir(recv)
+		if !errors.Is(err, os.ErrExist) || rerr != nil || len(ents) > 0 {
+			return fmt.Errorf("receive: %w", err)
+		}
 	}
 	received := filepath.Join(recv, base)
 	defer func() {
