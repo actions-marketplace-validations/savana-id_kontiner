@@ -20,6 +20,7 @@ The `github.com/savana-id/kontiner/sdk` package is the public Go client for the 
 | `GetBox(ctx, name)`, `GetWorkload(ctx, box, workload)` | `GET /api/v1/boxes/{name}` | operator, deployer |
 | `PatchWorkload`, `SetEnv`, `UnsetEnv`, `SetImage`, `Scale` | `PATCH /api/v1/boxes/{name}/workloads/{workload}` | operator, deployer |
 | `ListRevisions(ctx, box, RevisionOptions)`, `GetRevision(ctx, box, revision)` | `GET /api/v1/boxes/{name}/revisions`, `.../revisions/{revision}` | operator, deployer (its Boxes) |
+| `GetManifest(ctx, box)` | `GET /api/v1/boxes/{name}/manifest` | operator, deployer (its Boxes) |
 | `Rollback(ctx, box, toRevision, ActionOptions)` | `POST /api/v1/boxes/{name}/rollback` | operator, deployer |
 | `RestartWorkload(ctx, box, workload, ActionOptions)` | `POST /api/v1/boxes/{name}/workloads/{workload}/restart` | operator, deployer |
 | `DeleteInstance(ctx, id, ActionOptions)` | `DELETE /api/v1/instances/{id}` | operator, deployer |
@@ -113,6 +114,18 @@ res, err = c.PatchWorkload(ctx, "shop", "web", map[string]any{
 - **A plugin's agent** cannot be changed (`ErrInvalid`). `GetWorkload` names its plugin in `Workload.Plugin`.
 - The patch result is validated like a manifest (`ErrInvalid` with `Problems`). A deployer can only change Boxes it is allowed to; system Boxes only by an operator.
 - The API: `PATCH /api/v1/boxes/{box}/workloads/{workload}` with a JSON merge patch body, and the optional headers `If-Match: REVISION` and `Idempotency-Key`.
+
+## Edit a Box's manifest
+
+```go
+m, err := c.GetManifest(ctx, "shop")      // the desired revision, as YAML
+p, err := c.PreviewApply(ctx, edited)     // what the edit would change
+res, err := c.Apply(ctx, edited, sdk.ApplyOptions{IfRevision: m.Revision})
+```
+
+- **Applying it unchanged changes nothing.** The master checks that before it answers; a Box that it cannot write without losing something is `ErrConflict`.
+- **It is written anew** from what the master keeps: comments and layout of the file that was applied are gone. An autoscaled workload has the replicas that were asked for, not the current number.
+- **It has the values of `env` and `files`**, but of Secrets and Configs only the references.
 
 ## Roll back, restart, delete
 
