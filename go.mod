@@ -11,7 +11,7 @@ require (
 	go.etcd.io/etcd/client/v3 v3.7.5
 	go.etcd.io/etcd/server/v3 v3.7.5
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
